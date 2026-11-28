@@ -1,0 +1,103 @@
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  annotations:
+{{#if (and (ctx_have_crd this "certificates.cert-manager.io") (ctx_have_crd this "issuers.cert-manager.io"))}}
+{{else}}
+    secret.reloader.stakater.com/reload: {{instance.appslug}}-envs
+{{/if}}
+  name: {{instance.appslug}}
+spec:
+  revisionHistoryLimit: 3
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 100%
+  selector:
+    matchLabels: {{json_to_str (selector_from_ctx this comp="mcp")}}
+  template:
+    metadata:
+      labels: {{json_to_str (selector_from_ctx this comp="mcp")}}
+    spec:
+      serviceAccountName: {{instance.appslug}}
+      securityContext:
+        runAsGroup: 1000
+        runAsUser: 1000
+        fsGroup: 1000
+      enableServiceLinks: true
+      terminationGracePeriodSeconds: 30
+      topologySpreadConstraints:
+      - labelSelector:
+          matchLabels: {{json_to_str (selector_from_ctx this comp="mcp")}}
+        maxSkew: 1
+        topologyKey: kubernetes.io/hostname
+        whenUnsatisfiable: ScheduleAnyway
+      restartPolicy: Always
+      containers:
+      - name: vynil-mcp
+        image: {{image_from_ctx this "mcp"}}
+        imagePullPolicy: IfNotPresent
+        resources: {{json_to_str (resources_from_ctx this "mcp")}}
+        env:
+        - name: VYNIL_NAMESPACE
+          value: "{{cluster.vynil_namespace}}"
+        - name: POD_NAMESPACE
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.namespace
+{{#if (and (ctx_have_crd this "certificates.cert-manager.io") (ctx_have_crd this "issuers.cert-manager.io"))}}
+        - name: LOCAL_JWT
+          value: "true"
+        - name: LOCAL_JWT_SIGNING_SECRET
+          value: "{{ instance.appslug }}-token-signer"
+        - name: LOCAL_JWT_SECRET_ADMIN
+          value: "{{ instance.appslug }}-token-admin"
+        - name: LOCAL_JWT_SECRET_READ
+          value: "{{ instance.appslug }}-token-read"
+        - name: LOCAL_JWT_TTL_SECS
+          value: "315360000"   # ~10 ans, aligné sur la durée du cert (re-mint au démarrage uniquement)
+{{else}}
+        - name: LOCAL_JWT
+          value: "false"
+        envFrom:
+        - secretRef:
+            name: {{instance.appslug}}-envs
+{{/if}}
+        ports:
+        - containerPort: 3000
+          name: http
+          protocol: TCP
+        - containerPort: 9090
+          name: metrics
+          protocol: TCP
+        readinessProbe:
+          failureThreshold: 3
+          httpGet:
+            path: /health
+            port: http
+          initialDelaySeconds: 5
+          periodSeconds: 10
+          successThreshold: 1
+          timeoutSeconds: 1
+        startupProbe:
+          failureThreshold: 60
+          httpGet:
+            path: /health
+            port: http
+          initialDelaySeconds: 5
+          periodSeconds: 10
+          successThreshold: 1
+          timeoutSeconds: 1
+        livenessProbe:
+          failureThreshold: 3
+          httpGet:
+            path: /health
+            port: http
+          initialDelaySeconds: 5
+          periodSeconds: 10
+          successThreshold: 1
+          timeoutSeconds: 1
+        securityContext:
+          runAsNonRoot: true
+          readOnlyRootFilesystem: true

@@ -6,11 +6,13 @@ members = [
     "common",
     "server",
     "kubectl-vynil",
+    "mcp",
 ]
 default-members = [
     "agent",
     "server",
     "operator",
+    "mcp",
 ]
 
 [workspace.dependencies]

@@ -1,0 +1,18 @@
+{{#if (ctx_have_crd this "servicemonitors.monitoring.coreos.com") }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: '{{ instance.appslug }}-mcp'
+spec:
+  endpoints:
+  - interval: 30s
+    path: /metrics
+    port: metrics
+    scrapeTimeout: 3s
+  namespaceSelector:
+    matchNames:
+    - {{ instance.namespace }}
+  selector:
+    matchLabels: {{json_to_str (selector_from_ctx this comp="metrics")}}
+{{/if}}
