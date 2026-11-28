@@ -1,0 +1,143 @@
+Spec: get_package_info
+
+Purpose:
+  Fournir l'outil MCP `get_package_info` : @call cherche un paquet par nom dans le statut de tous les
+    jukeboxes (filtrables), renvoie soit une liste de candidats quand plusieurs paquets correspondent,
+    soit le détail du paquet (version, description, fonctionnalités, prérequis évalués contre le
+    cluster, recommandations, options avec type et valeur par défaut).
+
+Owns:
+  ./get_package_info.rs
+
+References:
+  ./mod.rs — déclare le module ; le répartiteur `tools/call` de `../mcp.rs` appelle @call et publie le
+    schéma d'entrée via `tools/list`.
+  ../mcp.rs — @JsonRpcResponse (`err`, `tool_ok`, `tool_err`).
+  ../auth.rs — @AuthInfo, reçu mais jamais lu ici.
+  ../vynil/client.rs — @VynilClient : `list_jukeboxes`, `list_system_instances`, `list_service_instances`.
+  ../vynil/types.rs — @VynilPackage, @VynilPackageType, @VynilPackageRequirement,
+    @VynilPackageRecommandation, @StorageCapability.
+  ./list_packages.sdd — outil frère de découverte (`list_packages → get_package_info → upsert_instance`).
+
+Exposes:
+  @call — `pub async fn @call(id: @Option<@Value>, params: @Value, state: &@AppState, _auth: &@AuthInfo)
+    -> @JsonRpcResponse` ; unique point d'entrée.
+
+Accepts:
+  `params` : `name` (chaîne, requis), `category` (chaîne, filtre optionnel), `jukebox` (chaîne, filtre
+    optionnel). Une valeur non chaîne compte comme absente. @AuthInfo n'est pas inspecté.
+
+Returns:
+  Aucun candidat : erreur d'outil `VMP-202` (`No package found matching '{name}'`, avec conseils
+    `list_packages` et format `category/name`).
+  Plusieurs candidats : @JsonRpcResponse::tool_ok avec `Multiple packages match '{name}'. Specify
+    'jukebox' to narrow:` puis une ligne `  {category}/{name}  version: {tag}  jukebox: {jukebox}` par candidat.
+  Un seul candidat : @JsonRpcResponse::tool_ok avec, dans l'ordre :
+    `Package: {category}/{name} ({TenantInstance|SystemInstance|ServiceInstance})` selon `usage`,
+    `Jukebox: {jukebox}`, `Version: {tag}` suivi de ` (app: {app_version})` si connue,
+    `Description: {description}`, `Features: {f1, f2}` (formatage `Debug`, omise si vide), puis, chacune
+    omise si vide : `Requirements:`, `Recommendations:`, `Options:`.
+
+Raises:
+  Erreur de protocole `-32602` : `VMP-201: 'name' parameter is required`.
+  Erreurs d'outil : `VMP-101` si `list_jukeboxes` échoue ; `VMP-202` si aucun paquet ne correspond ;
+    `VMP-201` (« Internal error — no package matched despite non-empty results ») sur la branche
+    défensive d'un premier élément absent malgré une liste non vide.
+
+Handles:
+  Parcours (@call) : pour chaque jukebox (nom vide si absent), ignoré s'il ne correspond pas au filtre
+    `jukebox` ou s'il n'a pas de `status` ; pour chaque paquet du statut, correspondance (@name_matches) si
+    `metadata.name == name` ou `{category}/{name} == name` (jamais par catégorie seule) ;
+    le filtre `category` écarte ensuite les paquets d'une autre catégorie.
+  Prérequis (@format_requirement), une ligne par entrée :
+    - SystemPackage : vérification dans les SystemInstances de tous les namespaces
+      (@check_system_instance) → `✓ SystemPackage: {cat}/{name} — installed ({ns}/{inst})`,
+      `✗ SystemPackage: … — NOT INSTALLED (install this first)`, ou `SystemPackage: … — unable to check ({e})`
+      si la liste échoue ; la correspondance porte sur `spec.category` et `spec.package`.
+    - SystemService et TenantService : vérification dans les ServiceInstances de tous les namespaces
+      (@check_service_instance), correspondance sur `spec.package` seul → `✓ Service: {name} — installed
+      ({ns}/{inst})`, `✗ Service: {name} — NOT INSTALLED`, ou `Service: {name} — unable to check ({e})`.
+    - TenantPackage : `TenantPackage: {cat}/{name} — check your tenant namespace` (non vérifié).
+    - CustomResourceDefinition : `… (skipped)` (non vérifié).
+    - ClusterVersion, VynilVersion, Cpu (cores), Memory (MiB), Disk (GiB), MinimumPreviousVersion,
+      Prefly (nom et script), StorageCapability (`RWX`/`ROX`) : rendus informatifs sans évaluation.
+  Recommandations (@format_recommendation) : une ligne `{Variante}: {valeur}` par entrée.
+  Options (@describe_option) : valeur objet → type = `type` (chaîne, sinon `string`), valeur par défaut =
+    `default` si chaîne, sa représentation JSON si autre type, `(no default)` si absente, suivie de
+    ` — {description}` si présente ; valeur simple → type `string` et `default "{valeur}"` ; rendu
+    `  {clé} ({type}): {défaut}`.
+
+Must:
+  `name` est validé avant tout accès au cluster.
+  L'outil est en lecture seule.
+  Une évaluation de prérequis qui échoue n'échoue pas l'outil : elle produit une ligne « unable to check ».
+  Plusieurs correspondances (toutes jukeboxes confondues) ne renvoient jamais le détail : seulement la liste.
+
+Must not:
+  Ne pas inspecter @AuthInfo.
+  Ne pas évaluer ClusterVersion, VynilVersion, ressources ni CRD contre le cluster.
+
+Depends on:
+  serde_json — paramètres et schémas d'options.
+  tracing — journalisation de l'appel et des échecs de vérification.
+  @VynilClient (`../vynil/client.rs`) pour les lectures de jukeboxes et d'instances.
+
+Tasks:
+  [ ] Écrire les tests des scénarios ci-dessous.
+  [x] Corrigé : @name_matches ne compare plus le nom demandé à la catégorie ; seuls `name` et `category/name`
+      correspondent.
+  [?] La vérification des prérequis SystemPackage/Service lit les instances de tous les namespaces
+      (`list_*_instances(None)`) ; un service installé dans un namespace sans rapport est compté comme
+      satisfait. Décider si un périmètre est nécessaire.
+  [?] TenantService est vérifié comme un SystemService (instances de service, tous namespaces) ; confirmer.
+  [?] La branche « Internal error » avec code `VMP-201` est inatteignable (liste non vide) et réutilise
+      un code de paramètre invalide pour une erreur interne.
+  [?] Les fonctionnalités sont rendues via `Debug` et les options simples via `default "{valeur}"`
+      (une chaîne JSON y apparaît donc entre guillemets échappés) ; format non contractuel à confirmer.
+
+Done when:
+  Chaque Scenario correspond à un test vert, chaque `[!]`/`[?]` est résolu, et `cargo test -p vynil-mcp`
+    est vert.
+
+Scenario: Missing name is a protocol error
+  Given un appel sans `name`
+  When @call s'exécute
+  Then la réponse porte l'erreur `-32602` `VMP-201`
+  Aucun test mappé n'existe.
+
+Scenario: Cluster failure listing jukeboxes
+  Given `list_jukeboxes` en erreur
+  When @call s'exécute
+  Then la réponse est une erreur d'outil `VMP-101`
+  Aucun test mappé n'existe.
+
+Scenario: No package matches
+  Given aucun paquet correspondant (nom, `category/name`, filtres inclus)
+  When @call s'exécute
+  Then la réponse est une erreur d'outil `VMP-202`
+  Aucun test mappé n'existe.
+
+Scenario: Several packages match
+  Given deux jukeboxes exposant un paquet de même nom
+  When @call s'exécute sans filtre `jukebox`
+  Then la réponse est une liste de candidats invitant à préciser `jukebox`
+  Aucun test mappé n'existe.
+
+Scenario: Single package detail
+  Given un seul paquet correspondant avec prérequis, recommandations et options
+  When @call s'exécute
+  Then le détail contient les sections dans l'ordre de Returns
+  And un SystemPackage manquant est marqué `✗ … NOT INSTALLED (install this first)`
+  Aucun test mappé n'existe.
+
+Scenario: Option description
+  Given une option objet `{type: integer, default: 3, description: d}` et une option simple `x`
+  When @describe_option les décrit
+  Then la première donne `(integer)` avec `3 — d` et la seconde `(string)` avec `default "x"`
+  Aucun test mappé n'existe.
+
+Scenario: Name matching never matches a category alone
+  Given un nom demandé égal à une catégorie, ou à `category/name`
+  When @name_matches s'exécute
+  Then le nom de catégorie seul ne correspond à aucun paquet ; `name` et `category/name` correspondent
+  Tests : `name_matches_bare_name_and_full_name`, `category_name_does_not_match_its_packages`.

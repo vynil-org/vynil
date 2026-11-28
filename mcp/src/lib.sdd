@@ -1,0 +1,95 @@
+Spec: McpLib
+
+Purpose:
+  Ancrer le crate `vynil_mcp` : déclarer l'arborescence de modules, définir l'état partagé
+    @AppState et assembler les routeurs HTTP — le routeur MCP (`/mcp` protégé, routes publiques
+    `/health` et métadonnées OAuth) et le routeur interne de métriques — avec le middleware de
+    métriques HTTP.
+
+Owns:
+  ./lib.rs
+
+References:
+  ./main.sdd — seul binaire consommateur.
+  ./config.sdd — @Config.
+  ./auth.sdd — @AuthState et le middleware `require_auth`.
+  ./mcp.sdd — handlers `handle`, `intercept_ping`, `oauth_metadata`.
+  ./telemetry.sdd — `render_metrics` et le recorder Prometheus.
+  ./error.sdd, ./local_jwt.sdd, ./tools/mod.sdd, ./vynil/mod.sdd — modules déclarés ici.
+
+Exposes:
+  Modules publics : @auth, @config, @error, @local_jwt, @mcp, @telemetry, @tools, @vynil.
+  @AppState — `Clone`, champs publics `config: Arc<Config>`, `auth: Arc<AuthState>`,
+    `vynil: Arc<VynilClient>` ; son @Debug n'affiche que `config`.
+  @build_app — `(AppState) -> Router`.
+  @build_metrics_app — `() -> Router`.
+  @spawn_metrics_server — `async (SocketAddr)`.
+
+Returns:
+  @build_app expose :
+    `POST /mcp` : couches, de l'extérieur vers l'intérieur, `intercept_ping` puis `require_auth`,
+      puis @mcp::handle ;
+    `GET /health` : `200` JSON `{"status":"ok"}`, sans auth ;
+    `GET /.well-known/oauth-protected-resource` : @mcp::oauth_metadata, sans auth ;
+    puis sur l'ensemble : middleware de métriques HTTP et `TraceLayer` HTTP.
+  @build_metrics_app expose `GET /metrics` : `200` avec
+    `content-type: text/plain; version=0.0.4; charset=utf-8` et le rendu Prometheus, ou `503`
+    quand le recorder n'est pas installé (`render_metrics` renvoie `None`).
+
+Raises:
+  @spawn_metrics_server ne lève jamais : un échec de bind produit un `warn`
+    « could not bind metrics server on {addr}: {e} — /metrics unavailable » ; une erreur de
+    `serve` en tâche de fond produit un `warn` « metrics server error ».
+
+Handles:
+  Métriques HTTP : pour chaque requête, incrémenter `http_requests_total{method,path,status}`
+    et enregistrer `http_request_duration_seconds{method,path}` ; le chemin est la valeur brute
+    de l'URI (pas de normalisation, les routes étant statiques).
+
+Must:
+  Porter les attributs de crate `deny(clippy::unwrap_used, clippy::expect_used)` et
+    `warn(clippy::arithmetic_side_effects, clippy::indexing_slicing)` sous `not(test)`.
+  Faire passer `ping` avant l'authentification (ordre des couches) et laisser `/health` et les
+    métadonnées OAuth publics.
+  Servir `/metrics` uniquement via le routeur séparé, jamais via @build_app.
+  Spawner le serveur de métriques en tâche détachée.
+
+Must not:
+  Exposer `/metrics` sur le port MCP, ni afficher dans @Debug de @AppState autre chose que la config.
+  Bloquer le démarrage MCP sur un échec du serveur de métriques.
+
+Depends on:
+  @axum, @tower_http (TraceLayer), @metrics, modules du crate listés en References.
+
+Tasks:
+  [x] Comportement HTTP couvert par ./../tests/http.sdd.
+  [x] Le @Debug d'@AppState affiche la config, dont le @Debug manuel masque `static_token` et
+      `local_jwt_signing_secret` (test app_state_debug_masks_static_token).
+  [?] Le label `path` des métriques est le chemin brut : sûr tant que les routes sont statiques ;
+      à revoir si des routes paramétrées sont ajoutées.
+  [ ] Aucun test unitaire direct de @spawn_metrics_server (bind échoué).
+
+Scenario: Santé publique
+  Given une application sans authentification
+  When `GET /health` est appelé
+  Then `200` et `{"status":"ok"}`
+  Test: health_returns_200_ok (mcp/tests/http.rs)
+
+Scenario: MCP protégé
+  Given une application avec authentification
+  When `POST /mcp` arrive sans jeton
+  Then `401` avec `WWW-Authenticate`
+  Test: mcp_without_token_returns_401 (mcp/tests/http.rs)
+
+Scenario: Ping avant authentification
+  Given une application avec authentification
+  When `POST /mcp` `ping` arrive sans jeton
+  Then `200` avec résultat `{}`
+  Test: ping_without_token_returns_empty_result (mcp/tests/http.rs)
+
+Scenario: Métriques Prometheus
+  Given le recorder Prometheus installé
+  When `GET /metrics` est appelé sur @build_metrics_app
+  Then `200`, content-type `text/plain` version `0.0.4`, corps contenant les métriques émises
+  Test: metrics_returns_200_with_prometheus_content_type, metrics_body_is_valid_prometheus_text
+    (mcp/tests/http.rs)

@@ -31,6 +31,7 @@ endef
 .PHONY: agent-dev agent agent-alpha agent-beta
 .PHONY: operator operator-alpha operator-beta
 .PHONY: server server-alpha server-beta
+.PHONY: mcp mcp-alpha mcp-beta
 .PHONY: box deploy
 
 help:
@@ -55,6 +56,9 @@ help:
 	@echo "  server         Build and push server $(VERSION)"
 	@echo "  server-alpha   Build and push server $(NEXT_PATCH)-alpha"
 	@echo "  server-beta    Build and push server $(NEXT_PATCH)-beta"
+	@echo "  mcp            Build and push mcp $(VERSION)"
+	@echo "  mcp-alpha      Build and push mcp $(NEXT_PATCH)-alpha"
+	@echo "  mcp-beta       Build and push mcp $(NEXT_PATCH)-beta"
 	@echo ""
 	@echo "Box (checks images, builds if missing, then packages):"
 	@echo "  box            make box [VARIANT=alpha|beta]"
@@ -69,9 +73,10 @@ generate-crd:
 	cp box/vynil/crds/crd.yaml deploy/crd/crd.yaml
 
 generate: generate-crd
-	awk 'BEGIN{p=1}/profile.release/{p=0}p==1&&!/"operator",|"server",|"kubectl-vynil",/' <Cargo.toml >agent/parent.toml
-	awk 'BEGIN{p=1}/profile.release/{p=0}p==1&&!/"agent",|"server",|"kubectl-vynil",/' <Cargo.toml >operator/parent.toml
-	awk 'BEGIN{p=1}/profile.release/{p=0}p==1&&!/"agent",|"operator",|"kubectl-vynil",/' <Cargo.toml >server/parent.toml
+	awk 'BEGIN{p=1}/profile.release/{p=0}p==1&&!/"operator",|"server",|"kubectl-vynil",|"mcp",/' <Cargo.toml >agent/parent.toml
+	awk 'BEGIN{p=1}/profile.release/{p=0}p==1&&!/"agent",|"server",|"kubectl-vynil",|"mcp",/' <Cargo.toml >operator/parent.toml
+	awk 'BEGIN{p=1}/profile.release/{p=0}p==1&&!/"agent",|"operator",|"kubectl-vynil",|"mcp",/' <Cargo.toml >server/parent.toml
+	awk 'BEGIN{p=1}/profile.release/{p=0}p==1&&!/"agent",|"operator",|"server",|"kubectl-vynil",|"common",/' <Cargo.toml >mcp/parent.toml
 
 crd: generate-crd
 	$(KUBECTL) apply -f box/vynil/crds/crd.yaml
@@ -127,6 +132,15 @@ server-alpha: bump-version
 server-beta: bump-version
 	$(call img-build-push,server,$(NEXT_PATCH)-beta)
 
+mcp:
+	$(call img-build-push,mcp,$(VERSION))
+
+mcp-alpha: bump-version
+	$(call img-build-push,mcp,$(NEXT_PATCH)-alpha)
+
+mcp-beta: bump-version
+	$(call img-build-push,mcp,$(NEXT_PATCH)-beta)
+
 # ── Box ──────────────────────────────────────────────────────────────────────
 
 BOX_TMP = /tmp/vynil-box
@@ -135,7 +149,13 @@ box:
 	$(call img-build-push,agent,$(TAG))
 	$(call img-build-push,operator,$(TAG))
 	$(call img-build-push,server,$(TAG))
+	$(call img-build-push,mcp,$(TAG))
 	rm -rf $(BOX_TMP) && cp -r box/vynil $(BOX_TMP)
+	sed -i 's|app_version:.*|app_version: $(TAG)|' $(BOX_TMP)/package.yaml
+	cargo run --bin agent -- package build -o $(BOX_TMP)/ \
+		--tag $(TAG) -r ghcr.io -n vynil-org/vynil \
+		-u $(DOCKER_USER) -p $(DOCKER_PASS)
+	rm -rf $(BOX_TMP) && cp -r box/mcp $(BOX_TMP)
 	sed -i 's|app_version:.*|app_version: $(TAG)|' $(BOX_TMP)/package.yaml
 	cargo run --bin agent -- package build -o $(BOX_TMP)/ \
 		--tag $(TAG) -r ghcr.io -n vynil-org/vynil \

@@ -1,0 +1,83 @@
+Spec: McpMain
+
+Purpose:
+  Être le point d'entrée processus du binaire `vynil-mcp` : enchaîner dans un ordre fixe
+    l'installation du provider crypto, le parse de la configuration, la télémétrie, la
+    validation, le serveur de métriques, l'état d'authentification, le client Vynil,
+    l'éventuel bootstrap local JWT, puis servir l'application en HTTP ou HTTPS.
+
+Owns:
+  ./main.rs
+
+References:
+  ./lib.sdd — fournit @AppState, @build_app et @spawn_metrics_server.
+  ./config.sdd — @Config::parse et @Config::validate.
+  ./telemetry.sdd — @init et @shutdown_otel.
+  ./auth.sdd — @AuthState::new.
+  ./local_jwt.sdd — @bootstrap, appelé quand `local_jwt` est actif.
+  ./vynil/client.sdd — @VynilClient::new et `kube_client`.
+
+Platform: Rust (binaire tokio)
+
+Must:
+  @main est `#[tokio::main]` et renvoie @anyhow::Result<()> : une erreur finit en code de sortie
+    non nul avec l'erreur affichée par anyhow.
+  Porter les deux attributs de crate `deny(clippy::unwrap_used, clippy::expect_used)` et
+    `warn(clippy::arithmetic_side_effects, clippy::indexing_slicing)` sous `not(test)`.
+  Exécuter @main selon cette séquence, chaque étape une fois, la première erreur interrompt :
+    1. installer le provider rustls `ring` par défaut (erreur « unable to install rustls CryptoProvider ») ;
+    2. @Config::parse (sortie clap code `2` si invalide) ;
+    3. @init de la télémétrie avec `otel_endpoint` ;
+    4. @Config::validate (donc après le tracing, pour que les warnings soient visibles) ;
+    5. parser `metrics_listen` en @std::net::SocketAddr (erreur fatale si invalide) puis
+      @spawn_metrics_server (bind échoué : non fatal, warning) ;
+    6. @AuthState::new ; 7. @VynilClient::new avec `vynil_namespace`, contexte d'erreur
+      « VynilClient init failed — is KUBECONFIG set or are we in-cluster? » ;
+    8. si `local_jwt` : @bootstrap, contexte « self-signed JWT bootstrap failed » ;
+    9. construire @AppState puis @build_app ; parser `listen` en @std::net::SocketAddr.
+  Choisir le transport d'après `(tls_cert, tls_key)` :
+    les deux présents : TLS rustls depuis les fichiers PEM (log « TLS enabled »),
+    les deux absents : HTTP clair via @tokio::net::TcpListener,
+    un seul présent : erreur « Both --tls-cert and --tls-key must be provided together ».
+  Appeler @shutdown_otel puis renvoyer `Ok(())` quand le serveur se termine proprement.
+
+Must not:
+  Contenir de logique de routage, d'auth ou de protocole : tout vit dans la lib.
+  Faire échouer le démarrage sur un bind du serveur de métriques.
+
+Depends on:
+  @rustls — provider crypto ; @axum_server — TLS ; @axum — serveur HTTP clair ; @anyhow — erreurs.
+
+Tasks:
+  [?] Le serveur ne gère pas SIGTERM/arrêt gracieux : @shutdown_otel n'est atteint que si
+      `serve` retourne ; en pratique un signal tue le processus sans flush OTel.
+  [?] L'erreur « Both --tls-cert and --tls-key » est détectée après le bootstrap local JWT et
+      la création des clients ; décider de la valider plus tôt (dans @Config::validate).
+  [!] `use clap::Parser as _` est requis uniquement pour `Config::parse` ; pas de bug, mais
+      @Config::parse_and_validate (inutilisé) fait doublon avec la séquence de ce fichier.
+  [?] Les erreurs de ce fichier (parse d'adresse, TLS) n'ont pas d'identifiant `VMP-xxx`.
+  [ ] Aucun test automatisé du démarrage de bout en bout.
+
+Scenario: Démarrage en HTTP clair
+  Given ni `tls_cert` ni `tls_key`
+  When @main atteint le choix du transport
+  Then il écoute en HTTP sur `listen`
+  No mapped test exists.
+
+Scenario: Démarrage en TLS
+  Given `tls_cert` et `tls_key` fournis
+  When @main atteint le choix du transport
+  Then il écoute en HTTPS avec les PEM fournis
+  No mapped test exists.
+
+Scenario: Un seul fichier TLS
+  Given seul `tls_cert` ou seul `tls_key`
+  When @main atteint le choix du transport
+  Then il échoue avec « Both --tls-cert and --tls-key must be provided together »
+  No mapped test exists.
+
+Scenario: Bind des métriques impossible
+  Given `metrics_listen` déjà occupé
+  When @spawn_metrics_server s'exécute
+  Then un warning est loggé et le serveur MCP démarre quand même
+  No mapped test exists.

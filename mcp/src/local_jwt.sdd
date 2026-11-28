@@ -1,0 +1,129 @@
+Spec: local_jwt
+
+Purpose:
+  Mode d'authentification JWT auto-signé (cert-manager) : à partir d'un Secret TLS (`tls.key`,
+    `tls.crt`, paire ECDSA P-256), minter deux jetons de rôle ES256 (Admin, Read), les publier
+    dans deux Secrets du namespace du serveur MCP (Kubernetes RBAC gouverne qui les lit) et
+    installer la clé publique de validation dans @AuthState. Les jetons entrants sont validés
+    ailleurs, dans ./auth.rs.
+
+Owns:
+  ./local_jwt.rs
+
+References:
+  ./auth.sdd — @AuthState::set_local_jwt_cert, @AuthState::validate_local_token et
+    @AuthState::check_access consomment ce que ce fichier produit.
+  ./config.sdd — `mcp_namespace`, `local_jwt_signing_secret`, `local_jwt_issuer`,
+    `local_jwt_audience`, `local_jwt_ttl_secs`, `local_jwt_secret_admin`,
+    `local_jwt_secret_read`, @Config::admin_groups et @Config::read_groups.
+  ./main.sdd — appelle @bootstrap au démarrage quand le mode est actif.
+  ./error.sdd — espace d'ids `VMP-xxx` ; les ids `VMP-110` … `VMP-119` de ce fichier n'y figurent pas.
+  /mcp/docs/features/cert-manager-jwt.md — description fonctionnelle du mode.
+
+Exposes:
+  @mint_role_token — `pub fn(tls_key_pem: &[u8], role_group: &str, subject: &str, issuer: &str,
+    audience: &str, ttl_secs: u64) -> Result<String>`.
+  @read_signing_material — `pub async fn(&Client, namespace: &str, secret_name: &str) ->
+    Result<(Vec<u8>, Vec<u8>)>`, retourne `(tls.key, tls.crt)`.
+  @write_token_secret — `pub async fn(&Client, namespace: &str, secret_name: &str, token: &str)
+    -> Result<()>`.
+  @bootstrap — `pub async fn(&Client, &Config, &AuthState) -> Result<()>`.
+  Privés : `MintClaims` (@Serialize : `sub`, `iss`, `aud`, `groups`, `iat`, `exp`),
+    `mint_with_exp` (minter à `iat`/`exp` explicites, existe pour les tests), `FIELD_MANAGER`
+    (`vynil-mcp`).
+
+Accepts:
+  @mint_role_token : clé privée PKCS#8 EC en PEM, un groupe de rôle unique, sujet, émetteur,
+    audience et durée de vie en secondes.
+  @bootstrap : la @Config doit avoir `mcp_namespace` et `local_jwt_signing_secret`.
+
+Returns:
+  @mint_role_token : un JWT compact signé ES256 dont les claims sont `sub`, `iss`, `aud`,
+    `groups` = `[role_group]`, `iat` = maintenant (UTC), `exp` = `iat` + TTL.
+  @read_signing_material : les octets bruts de `tls.key` puis `tls.crt` du Secret.
+  @write_token_secret : `Ok(())` après un server-side apply (field manager `vynil-mcp`, forcé)
+    d'un Secret `Opaque` portant le jeton sous la clé `token`.
+  @bootstrap : `Ok(())` après les cinq étapes ci-dessous, avec un log `info` « self-signed JWT
+    mode active » (namespace et noms de Secrets, jamais les jetons).
+
+Raises:
+  Toutes les erreurs sont des @anyhow avec un id stable en préfixe du contexte :
+  `VMP-110` clé privée EC illisible ; `VMP-111` TTL hors plage, dépassement de l'expiration ou
+    échec de signature ; `VMP-112` lecture du Secret de signature ; `VMP-113` Secret sans
+    section `data` ; `VMP-114` `tls.key` absent ; `VMP-115` `tls.crt` absent ; `VMP-116` écriture
+    d'un Secret de jeton ; `VMP-117` namespace MCP non défini ; `VMP-118` secret de signature
+    non défini ; `VMP-119` aucun groupe admin ou lecture configuré (même id pour les deux).
+  `VMP-120` est levé dans ./auth.rs par @AuthState::set_local_jwt_cert et remonte de @bootstrap.
+
+Handles:
+  @bootstrap enchaîne : résoudre namespace et secret de signature, lire la paire, prendre le
+    premier groupe admin et le premier groupe lecture, minter deux jetons (sujets
+    `vynil-mcp-admin` et `vynil-mcp-read`), écrire les deux Secrets, installer le certificat
+    public ; la première erreur interrompt et rien n'est annulé.
+
+Must:
+  Le groupe de rôle est l'unique entrée de `groups` pour que @AuthState::check_access en déduise
+    le niveau d'accès.
+  Seuls le premier groupe admin et le premier groupe lecture sont utilisés pour minter.
+  L'expiration est calculée avec arithmétique vérifiée (aucun dépassement silencieux).
+  Les jetons ne sont jamais logués ; les Secrets sont recréés ou mis à jour à chaque démarrage,
+    donc les jetons sont ré-émis (nouveau `iat`/`exp`) à chaque lancement.
+  Les validations de @AuthState exigent émetteur et audience identiques à ceux de minting
+    (même @Config).
+
+Must not:
+  Pas de `unwrap`/`expect` en code produit.
+  Ne publie jamais la clé privée : seuls les jetons sont écrits.
+
+Depends on:
+  @jsonwebtoken — @EncodingKey, @Header, @encode (ES256).
+  @kube et @k8s_openapi — @Api<@Secret>, @Patch::Apply, @PatchParams.
+  @chrono — horloge UTC ; @anyhow — contextes ; @serde — sérialisation des claims.
+  @crate::auth::AuthState, @crate::config::Config.
+  Fixtures de test : /mcp/tests/fixtures/local_jwt_tls.key et local_jwt_tls.crt.
+
+Tasks:
+  [!] Le jeton publié a une durée de vie fixe (défaut de 90 jours dans la config de test) et
+      n'est pas renouvelé pendant la vie du processus ; la rotation n'a lieu qu'au redémarrage.
+  [!] `VMP-119` est partagé par les deux cas (admin, lecture) ; l'id seul ne distingue pas l'origine.
+  [!] Les ids `VMP-110` … `VMP-119` ne sont pas centralisés dans ./error.rs.
+  [?] Seul le premier groupe configuré est minté : décider si le multi-groupes doit produire
+      plusieurs jetons ou si c'est volontaire.
+  [?] @write_token_secret utilise `force()` : décider si l'écrasement des champs d'autres gestionnaires est voulu.
+  [ ] Couvrir @read_signing_material, @write_token_secret et @bootstrap (aucun test ne couvre
+      les chemins cluster ni les erreurs VMP-112…119).
+
+Done when:
+  Chaque Scenario correspond à un test vert et les décisions `[?]`/`[!]` sont prises.
+
+Scenario: mint_and_verify_round_trip
+  Given la paire de test et @mint_role_token pour `kubernetes-admin`, sujet `vynil-mcp-admin`
+  When le jeton est décodé avec la clé publique du certificat en ES256, émetteur et audience `vynil-mcp`
+  Then `sub` vaut `vynil-mcp-admin` et `groups` vaut `["kubernetes-admin"]`
+
+Scenario: token_carries_role_group
+  Given @mint_role_token pour le groupe `kubernetes-view`
+  When le jeton est décodé
+  Then `groups` vaut exactement `["kubernetes-view"]`
+
+Scenario: wrong_issuer_rejected
+  Given un jeton minté avec l'émetteur `someone-else`
+  When il est validé avec l'émetteur attendu `vynil-mcp`
+  Then le décodage échoue
+
+Scenario: expired_token_rejected
+  Given un jeton minté via `mint_with_exp` avec `exp` une heure dans le passé (au-delà de la marge)
+  When il est validé
+  Then le décodage échoue
+
+Scenario: Missing private key material fails with a stable id
+  Given une clé PEM invalide
+  When @mint_role_token s'exécute
+  Then l'erreur contient `VMP-110`
+  No mapped test exists.
+
+Scenario: Bootstrap requires namespace and signing secret
+  Given une @Config sans `mcp_namespace` puis sans `local_jwt_signing_secret`
+  When @bootstrap s'exécute
+  Then l'erreur contient respectivement `VMP-117` et `VMP-118`
+  No mapped test exists.

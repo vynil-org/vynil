@@ -1,0 +1,177 @@
+Spec: list_instances
+
+Purpose:
+  Implémenter l'outil MCP `list_instances` : lister les instances Vynil installées (`TenantInstance`,
+    `SystemInstance`, `ServiceInstance`) avec, pour chacune, l'espace de noms, le nom, la catégorie, le
+    paquet, le tag installé et un résumé d'état (`Ready` ou `NOT READY — …`), sous forme d'un texte
+    groupé par sorte. Filtres optionnels : espace de noms (`namespace`), sorte (`kind`) et
+    « seulement les instances en échec » (`errors_only`). L'outil est en lecture seule.
+
+Owns:
+  ./list_instances.rs
+
+References:
+  ../mcp.sdd — route l'appel `list_instances` vers @call, publie son schéma d'entrée et sa
+    description, et définit @JsonRpcResponse (`err`, `tool_ok`, `tool_err`).
+  ../vynil/client.sdd — @VynilClient::list_tenant_instances, list_system_instances et
+    list_service_instances.
+  ../vynil/types.sdd — @summarize_conditions et les types d'instance.
+
+Exposes:
+  @call(id, params, state, _auth) — async, seul item public ; rend une @JsonRpcResponse.
+  Privés : @instances_or_error, @display_lines, @build_instances_output, @format_instance_line,
+    @format_system_instance_line, @format_service_instance_line, @summarize_status,
+    @summarize_status_generic, @summarize_status_service, @tenant_is_ready, @system_is_ready,
+    @service_is_ready.
+
+Accepts:
+  `params` est un objet JSON dont trois clés sont lues, toutes optionnelles :
+    `namespace` (chaîne) — restreint chaque liste à cet espace de noms ; `kind` (chaîne parmi `tenant`,
+    `system`, `service`) — restreint à une sorte ; `errors_only` (booléen, `false` par défaut).
+    Une valeur du mauvais type (p.ex. `namespace` numérique, `errors_only` chaîne) est ignorée comme
+    si la clé était absente.
+  `_auth` n'est pas utilisé : tout appelant authentifié peut lister, quel que soit son niveau d'accès.
+
+Returns:
+  Succès : @JsonRpcResponse::tool_ok avec un texte, jamais d'erreur JSON-RPC.
+  En-tête : `Instances ({total} total):` ou, avec `errors_only`, `Failing instances ({total} total):`,
+    où `total` est le nombre d'instances affichées (APRÈS filtrage `errors_only`).
+  Sections, dans l'ordre fixe `TENANT INSTANCES ({n})`, `SYSTEM INSTANCES ({n})`,
+    `SERVICE INSTANCES ({n})`, chacune seulement si non vide après filtrage, où `{n}` compte les
+    lignes affichées. Une ligne d'instance : `  {ns}/{name}  {catégorie}/{paquet}:{tag}  {état}`,
+    avec `?` pour un nom, un espace de noms ou un tag absent. Une ligne vide sépare l'en-tête de la
+    première section ; deux lignes vides séparent deux sections consécutives.
+  `état` est @summarize_conditions des conditions du statut, ou `Unknown` si l'instance n'a pas de statut.
+  Sans aucune section : `No instances found.` ou, avec `errors_only`,
+    `No failing instances found — all instances are Ready.` (précédés d'une ligne vide, après l'en-tête).
+  Avec `kind` fourni et zéro instance affichée (aucune instance, ou toutes `Ready` avec `errors_only`) :
+    message court `No {tenant|system|service} instances found.` — ou `No failing {kind} instances found.`
+    avec `errors_only` — sans en-tête.
+
+Raises:
+  `kind` fourni et hors des trois valeurs : erreur JSON-RPC code `-32602`, message
+    `VMP-201: Invalid kind. Must be one of: 'tenant', 'system', 'service'.` ; validation faite avant tout appel
+    à l'API.
+  Échec de listage d'une sorte : résultat d'outil d'erreur (`isError: true`) avec
+    `VMP-101: Failed to query {kind} instances from the cluster: {erreur}` suivi de
+    `Check that the MCP server has access to the Kubernetes API and try again.`, et l'erreur est journalisée
+    (`tracing::error!`). Les sortes sont interrogées dans l'ordre tenant, system, service ; la première
+    erreur arrête l'appel.
+
+Handles:
+  `kind` absent : les trois sortes sont listées, dans cet ordre.
+  `kind` présent : seule la sorte demandée est interrogée ; les deux autres ne sont pas appelées.
+  `errors_only` : une instance est gardée ssi son état résumé est différent de `Ready` (donc aussi les
+    états `Unknown`, y compris les instances sans statut).
+  `namespace` absent : listage cluster-wide.
+
+Must:
+  Journaliser `tool called` (info, `tool = "list_instances"`) à chaque appel.
+  Valider `kind` avant d'interroger le cluster.
+  Considérer une instance comme prête exactement quand @summarize_conditions rend `Ready` (comparaison de
+    chaîne), pour les trois sortes de façon identique.
+  Construire une ligne avec la même mise en forme pour les trois sortes (seul le type de statut diffère).
+  Laisser l'ordre interne d'une section tel que rendu par l'API.
+
+Must not:
+  Écrire dans le cluster ni modifier la moindre ressource.
+  Appliquer un filtre d'espace de noms de tenant ou un contrôle de niveau d'accès (voir Tasks).
+  Rendre une erreur JSON-RPC pour un échec d'API : c'est un résultat d'outil `isError: true`.
+
+Depends on:
+  @crate::AppState (champ `vynil`), @crate::auth::AuthInfo (non lu), @crate::mcp::JsonRpcResponse,
+    @crate::vynil::types::summarize_conditions, @serde_json::Value, @std::fmt::Write, @tracing.
+
+Tasks:
+  [ ] Écrire les tests des scénarios ci-dessous : le fichier n'a aucun test aujourd'hui (le cœur est
+      couvert indirectement, au mieux, par ../../tests/http.rs qui ne vérifie que le schéma de l'outil).
+      @build_instances_output (pur, testé) prend désormais `kind: Option<&str>` et non `total` ; @call demande un @VynilClient mockable.
+  [x] Avec `errors_only`, le `total` de l'en-tête compte les instances affichées (après filtrage).
+  [x] Avec `kind` et `errors_only`, le message court « No failing {kind} instances found. » sort aussi
+      quand toutes les instances de la sorte sont `Ready`.
+  [x] Plus d'`unreachable!()` : le message court est formé directement depuis `kind` (déjà validé).
+  [?] `_auth` ignoré : aucun filtrage des instances par tenant ni par niveau d'accès, alors que
+      `upsert_instance` contrôle le label de tenant du namespace et que `delete_instance` /
+      `force_package_scan` exigent `Admin`. Confirmer que la lecture globale est voulue pour tout
+      jeton valide (fuite de noms entre tenants ?).
+  [?] Les trois `format_*_instance_line` et `summarize_status*` sont des copies par type de statut ;
+      factoriser par un trait ou une macro (le code partagé de /common a `instance_macros`).
+  [?] Deux lignes vides entre deux sections contre une seule entre l'en-tête et la première : voulu ?
+  [?] Pas de limite ni de pagination de la sortie : un cluster avec des milliers d'instances produit un
+      texte non borné.
+
+Done when:
+  Chaque Scenario a un test passant mappé, les `[!]` sont corrigés ou confirmés, les décisions `[?]`
+    consignées, et `cargo test -p vynil-mcp` avec clippy et fmt est vert.
+
+Scenario: Invalid kind is rejected before any query
+  Given `params` `{"kind":"bogus"}`
+  When @call est appelé
+  Then la réponse est une erreur JSON-RPC `-32602` de message `VMP-201: Invalid kind. …`
+  And aucune liste n'est demandée à l'API
+  Aucun test mappé n'existe.
+
+Scenario: All kinds listed in fixed order
+  Given des instances tenant, system et service, et aucun filtre
+  When @call est appelé
+  Then la sortie commence par `Instances ({total} total):` suivi des sections `TENANT INSTANCES`,
+    `SYSTEM INSTANCES`, `SERVICE INSTANCES` dans cet ordre
+  Test : `all_kinds_listed_in_fixed_order_with_blank_lines` (module `tests` du fichier).
+
+Scenario: Kind filter queries a single kind
+  Given `params` `{"kind":"system"}`
+  When @call est appelé
+  Then seul le listage des `SystemInstance` est appelé et seule la section `SYSTEM INSTANCES` peut
+    apparaître
+  Aucun test mappé n'existe.
+
+Scenario: Namespace filter scopes the listing
+  Given `params` `{"namespace":"ns1"}`
+  When @call est appelé
+  Then chaque listage est demandé dans l'espace de noms `ns1`
+  Aucun test mappé n'existe.
+
+Scenario: Instance line format
+  Given un @TenantInstance `ns1/app` de catégorie `apps`, paquet `foo`, tag `1.2` et condition `Ready=True`
+  When la ligne est formatée
+  Then elle vaut `ns1/app  apps/foo:1.2  Ready`
+  Aucun test mappé n'existe.
+
+Scenario: Missing metadata and status degrade to placeholders
+  Given une instance sans nom, sans espace de noms, sans tag et sans statut
+  When sa ligne est formatée
+  Then elle vaut `?/?  {catégorie}/{paquet}:?  Unknown`
+  Aucun test mappé n'existe.
+
+Scenario: errors_only keeps only non-ready instances
+  Given deux instances `Ready` et une `NOT READY — Installed: boom`, avec `errors_only` à `true`
+  When @call est appelé
+  Then l'en-tête est `Failing instances (1 total):` et seule l'instance en échec est listée
+  Test : `errors_only_keeps_only_non_ready_instances` (module `tests` du fichier).
+
+Scenario: errors_only with nothing failing
+  Given uniquement des instances `Ready`, avec `errors_only` à `true` et sans `kind`
+  When @call est appelé
+  Then la sortie se termine par `No failing instances found — all instances are Ready.`
+  Test : `errors_only_with_nothing_failing` (module `tests` du fichier).
+
+Scenario: Filtered kind with no instance
+  Given `params` `{"kind":"service"}` et aucune @ServiceInstance
+  When @call est appelé
+  Then le texte est `No service instances found.` (ou `No failing service instances found.` avec
+    `errors_only`, y compris quand toutes les instances de la sorte sont `Ready`)
+  Tests : `filtered_kind_without_instance_gives_short_message`,
+    `filtered_kind_all_ready_with_errors_only_gives_short_message` (module `tests` du fichier).
+
+Scenario: No instances at all
+  Given aucun filtre et aucune instance
+  When @call est appelé
+  Then le texte est `Instances (0 total):` puis une ligne vide et `No instances found.`
+  Test : `no_instances_at_all` (module `tests` du fichier).
+
+Scenario: Cluster failure becomes a tool error
+  Given un listage qui échoue
+  When @call est appelé
+  Then le résultat porte `isError: true` et un message commençant par
+    `VMP-101: Failed to query {kind} instances from the cluster:`
+  Aucun test mappé n'existe.
