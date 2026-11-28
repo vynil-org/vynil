@@ -1,0 +1,56 @@
+Spec: error
+
+Purpose:
+  Porte le vocabulaire des codes d'erreur MCP : la structure @McpError, couple d'un identifiant
+    stable `VMP-xxx` (corrélation de logs) et d'un code RPC JSON-RPC, et ses six constantes
+    associées. Le fichier ne construit, ne rend ni ne logge aucune erreur : il ne fournit que
+    les valeurs que les appelants attachent à leurs messages.
+
+Owns:
+  ./error.rs
+
+References:
+  ./auth.sdd — autre producteur d'erreurs du crate (@AuthError), qui n'utilise pas ce vocabulaire.
+  ./local_jwt.sdd — emploie des ids `VMP-110` … `VMP-119` hors de ce tableau.
+  /vynil.sdd — règle « chaque erreur produit porte un identifiant stable et unique ».
+
+Exposes:
+  @McpError — `pub struct` dérivant @Debug, @Clone, @Copy, @PartialEq et @Eq, avec deux champs
+    `pub` : `code` (`&'static str`) et `rpc_code` (`i32`).
+  @McpError::FORBIDDEN — `VMP-301`, rpc `-32003`.
+  @McpError::INSTANCE_NOT_FOUND — `VMP-204`, rpc `-32602`.
+  @McpError::INVALID_PARAM — `VMP-201`, rpc `-32602`.
+  @McpError::K8S_ERROR — `VMP-101`, rpc `-32603`.
+  @McpError::MISSING_LABEL — `VMP-205`, rpc `-32602`.
+  @McpError::NOT_FOUND — `VMP-202`, rpc `-32602`.
+
+Must:
+  Chaque constante porte un `code` unique ; les quatre erreurs de paramètre/ressource partagent
+    le rpc `-32602`, l'erreur Kubernetes `-32603` et l'erreur de permission `-32003`.
+  Le fichier n'a aucun comportement d'exécution : aucune fonction, aucun @Display, aucune
+    conversion, aucun log.
+  Le message textuel associé à un code n'est pas défini ici ; il appartient à l'appelant.
+
+Depends on:
+  Rien en dehors de la bibliothèque standard.
+
+Tasks:
+  [!] @McpError n'est référencé nulle part ailleurs dans le crate `mcp/` : aucune de ses
+      constantes n'est utilisée (le code `VMP-xxx` des erreurs réelles est écrit en littéral
+      dans les messages, p.ex. dans ./local_jwt.rs). Code mort ou intégration manquante.
+  [!] Le tableau de la doc du fichier ne liste pas `VMP-110` … `VMP-130` utilisés en littéral
+      dans ./local_jwt.rs et ./auth.rs ; l'espace d'identifiants n'est donc pas centralisé.
+  [?] @McpError n'implémente ni @Display ni @std::error::Error : décider si elle doit devenir
+      le type d'erreur des outils ou être supprimée.
+  [ ] Couvrir par un test l'unicité des `code` et les couples (code, rpc_code) des six constantes.
+
+Done when:
+  Les décisions `[?]`/`[!]` sont prises et les Scenario ci-dessous correspondent à un test vert.
+
+Scenario: Constants carry stable code pairs
+  Given les six constantes de @McpError
+  When leurs champs `code` et `rpc_code` sont lus
+  Then ils valent `VMP-301/-32003`, `VMP-204/-32602`, `VMP-201/-32602`, `VMP-101/-32603`,
+    `VMP-205/-32602` et `VMP-202/-32602`
+  And les six `code` sont deux à deux distincts
+  No mapped test exists.

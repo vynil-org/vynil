@@ -1,0 +1,211 @@
+Spec: types
+
+Purpose:
+  Définir côté serveur MCP la copie locale des types Vynil : les CRD `vynil.solidite.fr/v1`
+    (@JukeBox cluster-scoped ; @TenantInstance, @SystemInstance et @ServiceInstance namespacées) avec
+    leurs specs et statuts, les types partagés (conditions, enfants, services publiés,
+    `InitFrom`, métadonnées et prérequis de paquet), deux fonctions pures (@summarize_conditions et
+    @InstanceConditionType::label) et les types d'attente de Jobs (@JobStatus, @JobRun,
+    @JobWaitOutcome, @DeleteWaitOutcome) que ./client.rs et les outils partagent. Ces formes sont
+    des structures serde / schemars et dérivations @kube::CustomResource ; hormis les deux fonctions
+    et @JobRun::is_fresh_terminal, aucune logique.
+
+Owns:
+  ./types.rs
+
+References:
+  ./client.sdd — construit et rend ces types (listes d'instances, @JobRun, issues d'attente).
+  ../tools/list_instances.sdd, ../tools/list_packages.sdd, ../tools/get_instance_status.sdd,
+    ../tools/get_package_info.sdd, ../tools/upsert_instance.sdd, ../tools/delete_instance.sdd,
+    ../tools/force_package_scan.sdd — consommateurs.
+  /common/src/instancetenant.sdd, /common/src/instanceservice.sdd, /common/src/instancesystem.sdd,
+    /common/src/jukebox.sdd, /common/src/vynilpackage.sdd — les définitions de référence que ce
+    fichier duplique (voir Tasks).
+
+Exposes:
+  Conditions : @ConditionsStatus (`True` | `False` | `Unknown`, défaut `True`, valeurs sérialisées
+    avec leur casse exacte), @InstanceConditionType (seize variantes dont `Ready` par défaut),
+    @InstanceCondition, @JukeBoxConditionType (`Ready` | `Updated`) et @JukeBoxCondition.
+  @InstanceConditionType::label(&self) — `const fn` rendant le nom de la variante en `&'static str`
+    (`Ready`, `Installed`, `Backuped`, `Restored`, `AgentStarted`, `TofuInstalled`, `BeforeApplied`,
+    `VitalApplied`, `ScalableApplied`, `InitFrom`, `ScheduleBackup`, `OtherApplied`, `RhaiApplied`,
+    `PostApplied`, `CrdApplied`, `SystemApplied`).
+  @summarize_conditions(conditions) — fonction libre pure, rend @String.
+  Partagés : @Children (`apiVersion?`, `kind`, `name`, `namespace?`), @GlobalPublished (`fqdn`,
+    `port`), @Published (`key`, `tenant?`, `service?`, `definition?`), @InitFrom (`secretName?`,
+    `subPath?`, `snapshot`, `version?`).
+  Jukebox : @JukeBoxDef (enum `snake_case` : `list`, `harbor`, `gitlab`, `script`, `http`, `s3`),
+    @JukeBoxMaturity (`stable` par défaut, `beta`, `alpha`, @Copy), @JukeBoxSpec (`source?`,
+    `maturity?`, `pull_secret?`, `schedule`), @JukeBoxStatus (`conditions`, `packages` ; @Default) et la
+    ressource @JukeBox (@kube::CustomResource, groupe `vynil.solidite.fr`, version `v1`, cluster).
+  Paquet : @VynilPackageType (`tenant` par défaut, `system`, `service`), @VynilPackageFeature
+    (`upgrade` par défaut, `backup`, `monitoring`, `high_availability`, `auto_config`,
+    `auto_scaling`, `deprecated`), @StorageCapability (`RWX` par défaut, `ROX`, sans renommage),
+    @VynilPackageMeta, @VynilPackageRequirement, @VynilPackageRecommandation, @VynilPackage.
+  Instances : @TenantInstanceSpec / @TenantInstanceStatus (ressource @TenantInstance),
+    @SystemInstanceSpec / @SystemInstanceStatus (ressource @SystemInstance),
+    @ServiceInstanceSpec / @ServiceInstanceStatus (ressource @ServiceInstance), toutes namespacées,
+    groupe `vynil.solidite.fr`, version `v1`.
+  Exécution de Job : @JobStatus (`Pending`, `Running`, `Complete`, `Failed` ; @Copy, @Eq, sans
+    serde), @JobRun, @JobRun::is_fresh_terminal(&self, baseline), @JobWaitOutcome (`Completed`,
+    `Failed`, `TimedOut`) et @DeleteWaitOutcome (`Deleted`, `JobFailed`, `TimedOut`).
+
+Accepts:
+  @summarize_conditions reçoit un @slice de @InstanceCondition (éventuellement vide).
+  @JobRun::is_fresh_terminal reçoit `baseline: &Option<@JobRun>`, le run observé avant le
+    déclenchement.
+  Désérialisation des CRD depuis l'API : les structs de statut et de condition utilisent
+    `camelCase` (`lastTransitionTime`, `secretName`, `subPath`, `apiVersion`), `type` est renommé en
+    `condition_type` / `usage` ; @JukeBoxDef, @VynilPackageType, @VynilPackageFeature,
+    @JukeBoxMaturity, @VynilPackageRequirement et @VynilPackageRecommandation utilisent `snake_case`
+    (variantes unitaires en chaîne, variantes à données en objet à clé unique, p.ex.
+    `{"cluster_version":{"major":1,"minor":30}}`) ; @ConditionsStatus et @StorageCapability gardent la
+    casse Rust ; @VynilPackageMeta, @VynilPackage, les specs de CRD et les statuts d'instance gardent
+    les noms snake_case Rust (`app_version`, `backup_affinity`, `value_script`, `init_from`,
+    `pull_secret`, `tfstate`, `rhaistate`).
+
+Returns:
+  @summarize_conditions rend : `Unknown` si la liste est vide ; sinon `Ready` si une condition
+    `Ready` a le statut `True` ; sinon `NOT READY — {label}: {message}` pour la première condition
+    non-`Ready` au statut `False` ; sinon `NOT READY — {message}` pour la première condition `Ready`
+    au statut `False` ; sinon `Unknown`.
+  @JobRun::is_fresh_terminal rend `false` si le statut n'est ni `Complete` ni `Failed` ; sinon `true`
+    sans baseline, ou quand `uid`, `start_time` ou `completion_time` diffère de celui de la baseline.
+
+Raises:
+  Rien — pas d'erreur propre. Les échecs de (dé)sérialisation sont ceux de @serde_json / @kube pour les
+    dérivations (variante inconnue, champ requis manquant), chez l'appelant.
+
+Handles:
+  @summarize_conditions : l'ordre de priorité ci-dessus est évalué en trois passes indépendantes sur
+    la liste dans son ordre ; `Ready=True` l'emporte donc même si une autre condition est `False`.
+  @summarize_conditions : une condition au statut `Unknown` ne produit jamais `NOT READY`.
+  @JobRun::is_fresh_terminal : un run `Running` ou `Pending` n'est jamais frais, même avec un uid
+    différent de la baseline.
+
+Must:
+  Dériver @Serialize, @Deserialize et @JsonSchema sur tous les types de CRD et de conditions ;
+    @kube::CustomResource génère @JukeBox, @TenantInstance, @SystemInstance et @ServiceInstance avec
+    un champ `status: Option<…Status>` (les structs de statut dérivent @Default) ; @JukeBox est
+    cluster-scoped, les trois instances sont namespacées.
+  Garder @JobStatus, @JobRun, @JobWaitOutcome et @DeleteWaitOutcome sans serde ni schemars : types
+    internes de contrôle, jamais sérialisés. Les horodatages d'un @JobRun sont des @String comparées par
+    seule égalité.
+  Faire de la fraîcheur d'un run une question d'identité, pas d'ordre : seule l'inégalité d'un des trois
+    champs (`uid`, `start_time`, `completion_time`) par rapport à la baseline suffit.
+  Laisser @VynilPackageRequirement dériver @PartialEq mais pas @Eq (sa variante `Cpu` porte un @f64) ;
+    @VynilPackageRecommandation, qui n'a que des chaînes, dérive @Eq.
+  Orthographier le champ `recommandations` (et le type @VynilPackageRecommandation) comme le CRD de
+    référence : c'est le nom filaire, pas une faute à corriger ici.
+
+Must not:
+  Contenir de la logique Kubernetes (appels réseau) ou de formatage d'outil : le seul comportement
+    est celui de @summarize_conditions, @InstanceConditionType::label et @JobRun::is_fresh_terminal.
+  Faire dépendre @JobStatus ou @JobRun du type de temps de l'API : les horodatages restent des chaînes.
+
+Depends on:
+  @serde, @schemars::JsonSchema, @kube::CustomResource, @chrono::{DateTime, Utc} (horodatage
+    `last_transition_time`), @std::collections::BTreeMap, @serde_json::{Value, Map} — versions
+    verrouillées par les manifestes du workspace.
+
+Tasks:
+  [ ] Couvrir les scénarios de @summarize_conditions et des (dé)sérialisations : seul
+      @JobRun::is_fresh_terminal a des tests aujourd'hui.
+  [?] Ce fichier duplique les types de /common (le crate `vynil-mcp` ne dépend pas de `common`) :
+      risque de dérive silencieuse des schémas de CRD (p.ex. un champ ajouté dans /common). Décider
+      d'un test de conformité, d'une dépendance sur `common` ou de l'exception assumée.
+  [?] @StorageCapability n'a pas de `rename_all` alors que les autres enums de paquet sont en
+      `snake_case` : confirmer que c'est aligné sur /common (`RWX` / `ROX` sur le fil).
+  [?] @InstanceConditionType::label rend le nom Rust de la variante, identique à la sérialisation
+      serde : décider si une des deux représentations peut dériver de l'autre.
+  [?] @JukeBoxCondition et @InstanceCondition ne diffèrent que par le type de condition : factoriser ?
+  [?] @JukeBoxStatus ne porte pas de `#[serde(default)]` par champ : un statut partiel de l'API (sans
+      `packages`) échouerait à la désérialisation. Vérifier que le contrôleur écrit toujours les deux.
+
+Done when:
+  Chaque Scenario a un test passant mappé, les décisions `[?]` sont consignées, et
+    `cargo test -p vynil-mcp` avec clippy et fmt est vert.
+
+Scenario: summarize empty is unknown
+  Given une liste de conditions vide
+  When @summarize_conditions est appelé
+  Then le résultat est `Unknown`
+  Aucun test mappé n'existe.
+
+Scenario: summarize ready wins
+  Given une condition `Ready=True` et une autre condition `Installed=False`
+  When @summarize_conditions est appelé
+  Then le résultat est `Ready`
+  Aucun test mappé n'existe.
+
+Scenario: summarize reports first failing detail
+  Given `Ready=False` (message `m0`) puis `Installed=False` (message `m1`)
+  When @summarize_conditions est appelé
+  Then le résultat est `NOT READY — Installed: m1`
+  Aucun test mappé n'existe.
+
+Scenario: summarize falls back to the Ready message
+  Given seule `Ready=False` avec le message `m0`
+  When @summarize_conditions est appelé
+  Then le résultat est `NOT READY — m0`
+  Aucun test mappé n'existe.
+
+Scenario: summarize with only unknown statuses
+  Given `Ready=Unknown` et `Installed=Unknown`
+  When @summarize_conditions est appelé
+  Then le résultat est `Unknown`
+  Aucun test mappé n'existe.
+
+Scenario: Condition type labels match variant names
+  Given chaque variante de @InstanceConditionType
+  When @InstanceConditionType::label est appelé
+  Then le résultat est le nom exact de la variante
+  Aucun test mappé n'existe.
+
+Scenario: Package type wire format
+  Given `"system"` et `{"cluster_version":{"major":1,"minor":30}}`
+  When ils se désérialisent en @VynilPackageType et @VynilPackageRequirement
+  Then on obtient @VynilPackageType::System et @VynilPackageRequirement::ClusterVersion
+  Aucun test mappé n'existe.
+
+Scenario: no baseline terminal run is fresh
+  Given un run `Complete` et aucune baseline
+  When @JobRun::is_fresh_terminal est appelé
+  Then le résultat est `true`
+  Test : `no_baseline_terminal_run_is_fresh`.
+
+Scenario: no baseline running run is not fresh
+  Given un run `Running` et aucune baseline
+  When @JobRun::is_fresh_terminal est appelé
+  Then le résultat est `false`
+  Test : `no_baseline_running_run_is_not_fresh`.
+
+Scenario: identical stale complete job is not fresh
+  Given une baseline `Complete` et un run `Complete` de mêmes uid, début et fin
+  When @JobRun::is_fresh_terminal est appelé
+  Then le résultat est `false` (le faux positif « 0s »)
+  Test : `identical_stale_complete_job_is_not_fresh`.
+
+Scenario: recreated job new uid is fresh
+  Given une baseline `Complete` et un run `Complete` d'uid différent
+  When @JobRun::is_fresh_terminal est appelé
+  Then le résultat est `true`
+  Test : `recreated_job_new_uid_is_fresh`.
+
+Scenario: reused job new completion time is fresh
+  Given une baseline et un run `Complete` de même uid mais de `completion_time` postérieur
+  When @JobRun::is_fresh_terminal est appelé
+  Then le résultat est `true`
+  Test : `reused_job_new_completion_time_is_fresh`.
+
+Scenario: fresh but still running is not terminal
+  Given une baseline `Complete` et un nouveau run `Running` d'uid différent
+  When @JobRun::is_fresh_terminal est appelé
+  Then le résultat est `false`
+  Test : `fresh_but_still_running_is_not_terminal`.
+
+Scenario: fresh failed run is terminal
+  Given une baseline `Complete` et un nouveau run `Failed` d'uid différent
+  When @JobRun::is_fresh_terminal est appelé
+  Then le résultat est `true`
+  Test : `fresh_failed_run_is_terminal`.

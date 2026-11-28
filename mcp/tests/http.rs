@@ -25,7 +25,7 @@ fn ensure_prometheus() {
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
-async fn no_auth_state() -> AppState {
+fn no_auth_state() -> AppState {
     ensure_prometheus();
     let config = Arc::new(Config {
         listen: "0.0.0.0:3000".into(),
@@ -52,15 +52,11 @@ async fn no_auth_state() -> AppState {
         mcp_namespace: None,
     });
     let auth = Arc::new(AuthState::new(config.clone()).expect("auth state"));
-    let vynil = Arc::new(
-        vynil_mcp::vynil::VynilClient::new(config.vynil_namespace.clone())
-            .await
-            .expect("VynilClient init failed — is KUBECONFIG set or are we in-cluster?"),
-    );
+    let vynil = Arc::new(offline_vynil_client(&config.vynil_namespace));
     AppState { config, auth, vynil }
 }
 
-async fn auth_state() -> AppState {
+fn auth_state() -> AppState {
     ensure_prometheus();
     let config = Arc::new(Config {
         listen: "0.0.0.0:3000".into(),
@@ -87,11 +83,7 @@ async fn auth_state() -> AppState {
         mcp_namespace: None,
     });
     let auth = Arc::new(AuthState::new(config.clone()).expect("auth state"));
-    let vynil = Arc::new(
-        vynil_mcp::vynil::VynilClient::new(config.vynil_namespace.clone())
-            .await
-            .expect("VynilClient init failed — is KUBECONFIG set or are we in-cluster?"),
-    );
+    let vynil = Arc::new(offline_vynil_client(&config.vynil_namespace));
     AppState { config, auth, vynil }
 }
 
@@ -130,11 +122,7 @@ async fn local_jwt_state() -> AppState {
     auth.set_local_jwt_cert(LOCAL_JWT_CRT.as_bytes())
         .await
         .expect("installing fixture validation cert");
-    let vynil = Arc::new(
-        vynil_mcp::vynil::VynilClient::new(config.vynil_namespace.clone())
-            .await
-            .expect("VynilClient init failed — is KUBECONFIG set or are we in-cluster?"),
-    );
+    let vynil = Arc::new(offline_vynil_client(&config.vynil_namespace));
     AppState { config, auth, vynil }
 }
 
@@ -194,7 +182,7 @@ async fn body_json(body: axum::body::Body) -> serde_json::Value {
 
 #[tokio::test]
 async fn health_returns_200_ok() {
-    let app = build_app(no_auth_state().await);
+    let app = build_app(no_auth_state());
     let resp = app
         .oneshot(Request::builder().uri("/health").body(Body::empty()).unwrap())
         .await
@@ -209,7 +197,7 @@ async fn health_returns_200_ok() {
 
 #[tokio::test]
 async fn mcp_without_token_returns_401() {
-    let app = build_app(auth_state().await);
+    let app = build_app(auth_state());
     let resp = app.oneshot(mcp_request("tools/list")).await.unwrap();
 
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
@@ -222,7 +210,7 @@ async fn mcp_without_token_returns_401() {
 
 #[tokio::test]
 async fn mcp_with_malformed_bearer_returns_401() {
-    let app = build_app(auth_state().await);
+    let app = build_app(auth_state());
     let req = Request::builder()
         .method(Method::POST)
         .uri("/mcp")
@@ -298,7 +286,7 @@ async fn local_jwt_unknown_group_token_returns_403() {
 
 #[tokio::test]
 async fn initialize_returns_protocol_version() {
-    let app = build_app(no_auth_state().await);
+    let app = build_app(no_auth_state());
     let resp = app.oneshot(mcp_request("initialize")).await.unwrap();
 
     assert_eq!(resp.status(), StatusCode::OK);
@@ -312,7 +300,7 @@ async fn initialize_returns_protocol_version() {
 
 #[tokio::test]
 async fn tools_list_returns_seven_tools() {
-    let app = build_app(no_auth_state().await);
+    let app = build_app(no_auth_state());
     let resp = app.oneshot(mcp_request("tools/list")).await.unwrap();
 
     assert_eq!(resp.status(), StatusCode::OK);
@@ -332,7 +320,7 @@ async fn tools_list_returns_seven_tools() {
 
 #[tokio::test]
 async fn tools_list_packages_has_search_and_category_params() {
-    let app = build_app(no_auth_state().await);
+    let app = build_app(no_auth_state());
     let resp = app.oneshot(mcp_request("tools/list")).await.unwrap();
 
     assert_eq!(resp.status(), StatusCode::OK);
@@ -375,7 +363,7 @@ async fn tools_list_packages_has_search_and_category_params() {
 
 #[tokio::test]
 async fn tools_list_get_instance_status_mentions_options() {
-    let app = build_app(no_auth_state().await);
+    let app = build_app(no_auth_state());
     let resp = app.oneshot(mcp_request("tools/list")).await.unwrap();
 
     assert_eq!(resp.status(), StatusCode::OK);
@@ -396,7 +384,7 @@ async fn tools_list_get_instance_status_mentions_options() {
 
 #[tokio::test]
 async fn tools_call_unknown_tool_returns_error() {
-    let app = build_app(no_auth_state().await);
+    let app = build_app(no_auth_state());
     let req = Request::builder()
         .method(Method::POST)
         .uri("/mcp")
@@ -421,7 +409,7 @@ async fn tools_call_unknown_tool_returns_error() {
 
 #[tokio::test]
 async fn unknown_method_returns_rpc_error() {
-    let app = build_app(no_auth_state().await);
+    let app = build_app(no_auth_state());
     let resp = app.oneshot(mcp_request("unknown/method")).await.unwrap();
 
     assert_eq!(resp.status(), StatusCode::OK);
@@ -437,7 +425,7 @@ async fn unknown_method_returns_rpc_error() {
 
 #[tokio::test]
 async fn notification_without_id_returns_202() {
-    let app = build_app(no_auth_state().await);
+    let app = build_app(no_auth_state());
     let req = Request::builder()
         .method(Method::POST)
         .uri("/mcp")
@@ -453,7 +441,7 @@ async fn notification_without_id_returns_202() {
 
 #[tokio::test]
 async fn response_id_matches_request_id() {
-    let app = build_app(no_auth_state().await);
+    let app = build_app(no_auth_state());
     let req = Request::builder()
         .method(Method::POST)
         .uri("/mcp")
@@ -473,7 +461,7 @@ async fn response_id_matches_request_id() {
 #[tokio::test]
 async fn ping_without_token_returns_empty_result() {
     // auth is enabled here; ping must still succeed without a bearer token.
-    let app = build_app(auth_state().await);
+    let app = build_app(auth_state());
     let resp = app.oneshot(mcp_request("ping")).await.unwrap();
 
     assert_eq!(resp.status(), StatusCode::OK);
@@ -506,7 +494,7 @@ async fn ping_echoes_request_id_under_local_jwt() {
 
 #[tokio::test]
 async fn oauth_metadata_contains_resource_and_auth_servers() {
-    let app = build_app(auth_state().await);
+    let app = build_app(auth_state());
     let resp = app
         .oneshot(
             Request::builder()
@@ -533,7 +521,7 @@ async fn oauth_metadata_contains_resource_and_auth_servers() {
 
 #[tokio::test]
 async fn oauth_metadata_defaults_to_localhost_without_public_url() {
-    let app = build_app(no_auth_state().await);
+    let app = build_app(no_auth_state());
     let resp = app
         .oneshot(
             Request::builder()
@@ -590,4 +578,12 @@ async fn metrics_body_is_valid_prometheus_text() {
         text.contains("test_counter_total"),
         "metric not found in output:\n{text}"
     );
+}
+
+/// Client Kubernetes pointant sur une adresse injoignable : les tests HTTP n'ont besoin ni de
+/// kubeconfig ni de cluster, tant qu'ils n'appellent pas l'API Kubernetes.
+fn offline_vynil_client(namespace: &str) -> vynil_mcp::vynil::VynilClient {
+    let config = kube::Config::new("http://127.0.0.1:1".parse().expect("static uri"));
+    let client = kube::Client::try_from(config).expect("offline kube client");
+    vynil_mcp::vynil::VynilClient::from_client(client, namespace.to_owned())
 }

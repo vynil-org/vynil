@@ -1,0 +1,80 @@
+Spec: tools
+
+Purpose:
+  Déclarer les sept modules d'outils MCP (`delete_instance`, `force_package_scan`,
+    `get_instance_status`, `get_package_info`, `list_instances`, `list_packages`, `upsert_instance`)
+    et porter l'assistant partagé @format_job_logs, qui met en forme la fin des logs d'un Job pour
+    les messages d'erreur d'installation, de teardown et de scan, avec son helper privé
+    @strip_ansi.
+
+Owns:
+  ./mod.rs
+
+References:
+  ./delete_instance.sdd, ./force_package_scan.sdd, ./get_instance_status.sdd,
+    ./get_package_info.sdd, ./list_instances.sdd, ./list_packages.sdd, ./upsert_instance.sdd —
+    chaque outil ; @format_job_logs est consommé par ./delete_instance.sdd,
+    ./force_package_scan.sdd et ./upsert_instance.sdd.
+  ../mcp.sdd — le dispatcher qui route un appel d'outil vers la fonction `call` du module.
+
+Exposes:
+  Sept `pub mod` : `delete_instance`, `force_package_scan`, `get_instance_status`,
+    `get_package_info`, `list_instances`, `list_packages`, `upsert_instance`.
+  @format_job_logs(logs: &[@String]) -> @String — visibilité `pub(crate)`.
+  @strip_ansi(s: &str) -> @String — privé.
+
+Accepts:
+  @format_job_logs reçoit les lignes brutes d'un Job (p.ex. issues de
+    @VynilClient::get_job_run_logs), possiblement vides, possiblement chargées de séquences ANSI.
+
+Returns:
+  @format_job_logs rend `(no logs available from the job)` si la liste est vide ; sinon les 30 dernières
+    lignes, dans l'ordre d'origine, chacune préfixée de deux espaces et débarrassée des séquences ANSI,
+    jointes par `\n` (sans retour à la ligne final).
+  @strip_ansi rend le texte sans séquence CSI.
+
+Must:
+  Dans @strip_ansi, retirer toute séquence `ESC [` suivie d'octets de paramètre jusqu'à la première
+    lettre ASCII incluse (octet final) ; conserver intacts les autres caractères, y compris Unicode.
+  Dans @strip_ansi, un `ESC` non suivi de `[` est supprimé seul (le caractère suivant est conservé) ;
+    une séquence CSI non terminée consomme le reste de la ligne.
+  Dans @format_job_logs, retirer les séquences ANSI de chaque ligne conservée, pas des lignes écartées.
+
+Must not:
+  Contenir de la logique d'outil : chaque outil vit dans son module et sa spec.
+  Élargir la visibilité de @format_job_logs ou de @strip_ansi au-delà du crate.
+
+Depends on:
+  @std seul.
+
+Tasks:
+  [ ] Couvrir @format_job_logs par des tests : seul @strip_ansi est testé aujourd'hui.
+  [?] @strip_ansi ne gère que les séquences CSI (`ESC [`) ; les séquences OSC (`ESC ]`) et les
+      échappements à deux octets passent partiellement. Suffisant pour les logs tracing colorisés ?
+
+Done when:
+  Chaque Scenario a un test passant mappé, et `cargo test -p vynil-mcp` avec clippy et fmt est vert.
+
+Scenario: strips csi color codes
+  Given `"\x1b[2m2026\x1b[0m \x1b[33mWARN\x1b[0m message"`
+  When @strip_ansi est appelé
+  Then le résultat est `2026 WARN message`
+  Test : `strips_csi_color_codes`.
+
+Scenario: leaves plain text untouched
+  Given `plain line`
+  When @strip_ansi est appelé
+  Then le résultat est `plain line`
+  Test : `leaves_plain_text_untouched`.
+
+Scenario: empty logs yield a placeholder
+  Given une liste vide
+  When @format_job_logs est appelé
+  Then le résultat est `(no logs available from the job)`
+  Aucun test mappé n'existe.
+
+Scenario: only the last thirty lines are kept
+  Given quarante lignes numérotées de 1 à 40
+  When @format_job_logs est appelé
+  Then le résultat contient les lignes 11 à 40, préfixées de deux espaces, dans l'ordre
+  Aucun test mappé n'existe.

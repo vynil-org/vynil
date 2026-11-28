@@ -1,0 +1,45 @@
+# Spec de la box livrée du paquet `vynil-mcp`.
+
+Spec: box/mcp
+
+Platform: Vynil package/Handlebars/Rhai
+
+Purpose:
+  Le paquet `service` `vynil-mcp` : déploie le serveur MCP de Vynil dans un namespace, avec son
+  RBAC sur les ressources Vynil, son service, son monitoring optionnel et son authentification
+  par JWT auto-signé cert-manager, ou à défaut par token statique généré.
+
+Structure:
+  ./package.yaml: Manifeste du paquet — nom, type `service`, catégorie `apps`, image, ressources,
+    recommendations
+  ./scalables/Deployment_mcp.yaml.hbs: Le Deployment du serveur
+  ./others/*.yaml.hbs: Service, RBAC, ServiceAccount, certificats cert-manager, ServiceMonitor,
+    Secret de token statique
+  ./scripts/context_extra.rhai: Génération ou relecture du token statique
+  ./tests/: Manifestes test du paquet exécutés par `agent package test`
+
+Owns:
+  ./package.yaml
+  ./scalables/**
+  ./others/**
+  ./scripts/**
+  ./tests/**
+
+Must:
+  Garder `app_version` cohérent avec la version du workspace dans /Cargo.toml et l'image
+    publiée `ghcr.io/vynil-org/vynil-mcp`.
+  Référencer l'image depuis le registry `ghcr.io`, dépôt `vynil-org/vynil-mcp`.
+  Rendre chaque manifeste avec les helpers de contexte Handlebars Vynil et `instance.appslug`.
+  Ne rendre les ressources cert-manager que si les CRD `certificates` et `issuers` existent ;
+    sinon utiliser le token statique.
+  Passer `agent package lint` et `agent package test` sans erreur.
+
+Must not:
+  Contenir de donnée propre à un cluster ou à un tenant (domaines, registry privé).
+  Référencer une clé de ressource absente de `package.yaml`.
+
+References:
+  /mcp/mcp.sdd
+
+Done when:
+  `agent package lint -p box/mcp` ne renvoie aucune erreur et `agent package test -p box/mcp` passe.

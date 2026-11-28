@@ -1,0 +1,151 @@
+Spec: McpProtocol
+
+Purpose:
+  Implémenter la couche protocole MCP (JSON-RPC 2.0 sur HTTP, transport POST `/mcp`) : types
+    de requête/réponse, interception de `ping` avant l'authentification, dispatch des méthodes
+    `initialize`, `tools/list`, `tools/call`, définitions statiques des sept tools, et document
+    de métadonnées OAuth RFC 9728.
+
+Owns:
+  ./mcp.rs
+
+References:
+  ./lib.sdd — monte @intercept_ping, @handle et @oauth_metadata dans le routeur.
+  ./auth.sdd — fournit @AuthInfo (extension de requête) injecté dans @handle.
+  ./config.sdd — @DEFAULT_PUBLIC_URL pour `resource`.
+  ./tools/mod.sdd — les sept tools appelés par le dispatch.
+
+Exposes:
+  @JsonRpcRequest — `jsonrpc` (ignoré), `id: Option<Value>`, `method`, `params` (défaut `null`).
+  @JsonRpcResponse — `jsonrpc: "2.0"`, `id`, `result`, `error` ; `id`, `result` et `error`
+    sont omis de la sérialisation quand absents. Constructeurs `pub(crate)` : `ok`, `err`,
+    `tool_ok`, `tool_err`.
+  @RpcError — `code: i32`, `message: String`.
+  @intercept_ping — middleware axum.
+  @handle — handler `POST /mcp`.
+  @handle_initialize, @handle_tools_list — `pub(crate)`.
+  @oauth_metadata — handler `GET /.well-known/oauth-protected-resource`.
+
+Accepts:
+  @handle : corps JSON-RPC (extraction `Json`, donc rejet axum standard si le JSON est invalide
+    ou si `jsonrpc`/`method` manquent) ; extension @AuthInfo ; état @AppState.
+  @intercept_ping : tout corps jusqu'à 2 MiB ; au-delà ou illisible, voir Raises.
+
+Returns:
+  `initialize` : `protocolVersion` `2024-11-05`, `capabilities: {"tools": {}}`, `serverInfo`
+    avec `name` et `version` du package.
+  `tools/list` : `{"tools": [...]}` — sept tools dans cet ordre : `list_packages`,
+    `get_package_info`, `list_instances`, `get_instance_status` (découverte), puis
+    `upsert_instance`, `delete_instance`, `force_package_scan` (mutation), chacun avec `name`,
+    `description` et `inputSchema` JSON Schema.
+  `ping` : résultat `{}` avec l'`id` de la requête.
+  `tools/call` : délègue à `tools::<nom>::call(id, arguments, state, auth)` ; `arguments`
+    absent donne `null`.
+  Résultats de tool au format MCP : `tool_ok` = `{content:[{type:"text",text}], isError:false}`,
+    `tool_err` = même forme avec `isError:true` (erreur côté tool, pas côté JSON-RPC).
+  @oauth_metadata : `{"resource": public_url ou @DEFAULT_PUBLIC_URL, "authorization_servers":
+    [oidc_issuer] ou [], "bearer_methods_supported": ["header"]}`.
+
+Raises:
+  Erreur JSON-RPC (HTTP `200`, champ `error`) :
+    `-32601 "Method not found: <method>"` pour toute méthode inconnue ;
+    `-32601 "Unknown tool: <nom>"` pour un tool inconnu (nom absent ou non texte : nom vide).
+  @intercept_ping, corps illisible ou > 2 MiB : HTTP `200`, erreur JSON-RPC `-32700` avec
+    `id` nul et message `VMP-121: request body could not be read`.
+
+Handles:
+  Notification (requête sans `id`) : HTTP `202` sans corps, métrique `mcp_requests_total{method="notification"}`.
+  `notifications/initialized` avec `id` : `202` sans corps.
+  `ping` : intercepté avant `require_auth` par @intercept_ping, sans authentification,
+    métrique `mcp_requests_total{method="ping"}` ; si le corps n'est pas du JSON-RPC valide
+    ou n'est pas un `ping`, la requête est transmise intacte à la couche suivante.
+  Chaque requête traitée incrémente `mcp_requests_total{method=<method>}`.
+
+Must:
+  Répondre en JSON-RPC « 2.0 » en reprenant l'`id` de la requête à l'identique (nombre ou chaîne).
+  Garder `tools/list` et le `match` de dispatch synchronisés : sept noms, mêmes noms.
+  Ne pas appliquer de contrôle de rôle dans ce fichier : l'autorisation par tool est faite dans
+    chaque tool avec @AuthInfo.
+
+Must not:
+  Exiger l'authentification pour `ping`, ni l'omettre pour les autres méthodes.
+  Répondre avec un corps à une notification.
+
+Depends on:
+  @axum, @serde, @serde_json, @metrics, @tools::*, @AuthInfo, @AppState.
+
+Tasks:
+  [x] Tests unitaires existants (initialize, tools_list, constructeurs de réponses) et
+      tests HTTP dans ./../tests/http.sdd.
+  [?] `protocolVersion` figé à `2024-11-05` sans négociation avec la version demandée par le
+      client (`params` ignoré dans @handle_initialize).
+  [!] `tools/call` : `-32601` pour un tool inconnu alors que MCP préconise `-32602` (paramètres invalides).
+  [!] Les erreurs « Method not found » et « Unknown tool » n'ont pas d'identifiant `VMP-xxx`.
+  [!] La doc de @DEFAULT_PUBLIC_URL (dans ./config.rs) évoque `mcp::oauth_metadata`, cohérent ;
+      mais un JSON-RPC invalide (hors `ping`) produit le rejet axum, pas une erreur `-32700/-32600`.
+  [?] Pas de support des requêtes batch JSON-RPC (tableau) ni du transport SSE (GET `/mcp`).
+  [?] Une requête dont le corps JSON a `"method":"ping"` mais sans `id` est répondue avec `id`
+      absent (résultat `{}`) au lieu d'un `202` de notification.
+
+Scenario: Initialize
+  Given une requête `initialize` avec `id` 1
+  When le handler répond
+  Then `protocolVersion` vaut `2024-11-05`, `capabilities.tools` est un objet, `serverInfo.name`
+    est une chaîne, `id` vaut 1
+  Test: initialize_returns_correct_protocol_version, initialize_echoes_request_id (unitaires),
+    initialize_returns_protocol_version (mcp/tests/http.rs)
+
+Scenario: Sept tools listés
+  Given `tools/list`
+  When le handler répond
+  Then sept tools nommés comme dans Returns, sans erreur ; `list_packages` expose `jukebox`,
+    `search`, `category` (enum tenant/system/service) ; la description de `get_instance_status`
+    mentionne les options
+  Test: tools_list_returns_seven_tools, tools_list_packages_has_search_and_category_params,
+    tools_list_get_instance_status_mentions_options (mcp/tests/http.rs et unitaire)
+
+Scenario: Tool inconnu
+  Given `tools/call` avec `name` `foo`
+  When le handler répond
+  Then HTTP `200`, `error.code` -32601, message contenant `Unknown tool: foo`, pas de `result`
+  Test: tools_call_unknown_tool_returns_error
+
+Scenario: Méthode inconnue
+  Given la méthode `unknown/method`
+  When le handler répond
+  Then HTTP `200`, `error.code` -32601, message contenant `unknown/method`
+  Test: unknown_method_returns_rpc_error
+
+Scenario: Notification
+  Given `notifications/initialized` sans `id`
+  When le handler répond
+  Then HTTP `202`
+  Test: notification_without_id_returns_202
+
+Scenario: Écho de l'id
+  Given `id` `"req-xyz"`
+  When le handler répond
+  Then `id` vaut `"req-xyz"`
+  Test: response_id_matches_request_id
+
+Scenario: Ping sans authentification
+  Given l'authentification active et aucun jeton
+  When `ping` est reçu, avec `id` numérique ou `"ping-7"`, y compris en mode local JWT
+  Then HTTP `200`, `result` `{}`, `id` repris, pas d'erreur
+  Test: ping_without_token_returns_empty_result, ping_echoes_request_id_under_local_jwt
+
+Scenario: Constructeurs de réponses
+  Given les constructeurs `ok`, `err`, `tool_ok`, `tool_err`
+  When ils sont utilisés
+  Then `ok` n'a pas d'erreur, `err` pas de résultat, `tool_ok`/`tool_err` produisent le contenu
+    texte MCP avec `isError` faux/vrai
+  Test: rpc_ok_has_no_error, rpc_err_has_no_result, rpc_err_code_method_not_found,
+    tool_ok_has_mcp_content_format, tool_err_has_mcp_error_format
+
+Scenario: Métadonnées OAuth
+  Given une configuration avec `public_url` et `oidc_issuer`, puis sans
+  When `GET /.well-known/oauth-protected-resource`
+  Then `resource` et `authorization_servers` reflètent la config, sinon `http://localhost:3000` et `[]` ;
+    `bearer_methods_supported` vaut `["header"]`
+  Test: oauth_metadata_contains_resource_and_auth_servers,
+    oauth_metadata_defaults_to_localhost_without_public_url
