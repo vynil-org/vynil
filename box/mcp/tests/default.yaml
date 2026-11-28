@@ -1,0 +1,46 @@
+---
+apiVersion: vinyl.solidite.fr/v1beta1
+kind: Test
+metadata:
+  name: default
+  description: "vynil-mcp nominal test — service without cert-manager or prometheus"
+instance:
+  name: vynil-mcp
+  namespace: mytest-apps
+asserts:
+- name: Deployment existe
+  selector:
+    kind: Deployment
+    name: "{{instance.appslug}}"
+  matcher:
+    exact: 1
+- name: Service mcp existe
+  selector:
+    kind: Service
+    name: "{{instance.appslug}}-mcp"
+  matcher:
+    exact: 1
+- name: Service metrics existe
+  selector:
+    kind: Service
+    name: "{{instance.appslug}}-metrics"
+  matcher:
+    exact: 1
+- name: ServiceAccount existe
+  selector:
+    kind: ServiceAccount
+    name: "{{instance.appslug}}"
+  matcher:
+    exact: 1
+- name: No-Certificate-token
+  description: "Pas de Certificate quand cert-manager absent"
+  selector:
+    kind: Certificate
+    name: "{{instance.appslug}}-token"
+  matcher: none
+- name: No-Issuer-token
+  description: "Pas d'Issuer quand cert-manager absent"
+  selector:
+    kind: Issuer
+    name: "{{instance.appslug}}-token"
+  matcher: none

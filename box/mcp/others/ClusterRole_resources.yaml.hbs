@@ -1,0 +1,15 @@
+---
+kind: ClusterRole
+apiVersion: rbac.authorization.k8s.io/v1
+metadata:
+  name: {{instance.namespace}}-{{instance.appslug}}-resources
+rules:
+- apiGroups: ["vynil.solidite.fr"]
+  resources: ["jukeboxes", "jukeboxes/status", "systeminstances", "systeminstances/status", "serviceinstances", "serviceinstances/status", "tenantinstances", "tenantinstances/status"]
+  verbs: ["*"]
+- apiGroups: [""]
+  resources: ["events"]
+  verbs: ["get", "list"]
+- apiGroups: [""]
+  resources: ["namespaces"]
+  verbs: ["get"]

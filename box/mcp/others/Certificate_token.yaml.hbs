@@ -1,0 +1,24 @@
+{{#if (and (ctx_have_crd this "certificates.cert-manager.io") (ctx_have_crd this "issuers.cert-manager.io"))}}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: '{{ instance.appslug }}-token'
+spec:
+  isCA: true
+  duration: 87660h   # 10 years
+  issuerRef:
+    group: cert-manager.io
+    kind: Issuer
+    name: "{{ instance.appslug }}-token"
+  commonName: "{{ instance.appslug }}.{{ instance.namespace }}.token.ca"
+  secretName: "{{ instance.appslug }}-token-signer"
+  subject:
+    organizations:
+    - mcp.vynil.solidite.fr
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+  dnsNames:
+  - "{{ instance.appslug }}.{{ instance.namespace }}.mcp.vynil.solidite.fr"
+{{/if}}

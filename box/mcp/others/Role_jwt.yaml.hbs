@@ -1,0 +1,13 @@
+{{#if (and (ctx_have_crd this "certificates.cert-manager.io") (ctx_have_crd this "issuers.cert-manager.io"))}}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: "{{instance.appslug}}-jwt"
+rules:
+- apiGroups:
+  - ''
+  resources:
+  - secrets
+  verbs: ["get", "create", "patch"]
+{{/if}}

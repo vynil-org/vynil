@@ -1,0 +1,29 @@
+---
+apiVersion: vinyl.solidite.fr/v1beta1
+kind: Package
+metadata:
+  name: vynil-mcp
+  type: service
+  category: apps
+  description: "MCP server for Vynil: lets your agents interact with Vynil instances and packages"
+  features:
+  - upgrade
+  - auto_config
+  app_version: 0.7.11
+requirements: []
+recommandations:
+- custom_resource_definition: certificates.cert-manager.io
+- custom_resource_definition: issuers.cert-manager.io
+- custom_resource_definition: servicemonitors.monitoring.coreos.com
+images:
+  mcp:
+    registry: ghcr.io
+    repository: vynil-org/vynil-mcp
+resources:
+  mcp:
+    requests:
+      cpu: 20m
+      memory: 64Mi
+    limits:
+      cpu: 1000m
+      memory: 320Mi
