@@ -40,6 +40,18 @@ impl VynilClient {
         })
     }
 
+    /// Build a `VynilClient` around an already constructed kube client.
+    ///
+    /// Lets callers (notably tests) provide a client that does not depend on
+    /// ambient kubeconfig or in-cluster discovery.
+    #[must_use]
+    pub const fn from_client(client: Client, vynil_namespace: String) -> Self {
+        Self {
+            client,
+            vynil_namespace,
+        }
+    }
+
     /// Clone of the underlying kube client, for callers needing raw API access
     /// (e.g. the self-signed JWT bootstrap reading/writing Secrets).
     #[must_use]

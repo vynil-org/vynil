@@ -15,6 +15,7 @@ Structure:
   ./agent.yml: Construit et publie l'image de l'agent sur tag
   ./operator.yml: Construit et publie l'image de l'opérateur sur tag
   ./server.yml: Construit et publie l'image du server sur tag
+  ./mcp.yml: Construit et publie l'image du serveur MCP sur tag
   ./cli.yml: Construit et publie la release du plugin kubectl-vynil sur tag
   ./docker-agent-test.yml: Test fumée limité au build des Dockerfiles de l'agent et de l'opérateur
   ./docs.yml: Contrôle de parité de la documentation anglais/français
@@ -47,7 +48,7 @@ Must:
     `x86_64-pc-windows-msvc`, en limitant cargo à `kubectl-vynil/Cargo.toml`.
   Construire chaque image depuis le Dockerfile de sa propre crate sous `/`.
   Vérifier sur chaque push et chaque pull request de test.yml que `/agent/parent.toml`,
-    `/operator/parent.toml` et `/server/parent.toml` sont exactement ceux que régénère
+    `/operator/parent.toml`, `/server/parent.toml` et `/mcp/parent.toml` sont exactement ceux que régénère
     `cargo cmd generate` : ../scripts/check-parent-manifests.sh lit les commandes de
     `[package.metadata.commands].generate` du `/Cargo.toml` qui écrivent un `parent.toml`, les
     rejoue dans un répertoire temporaire sur une copie de `/Cargo.toml`, et échoue en
@@ -75,6 +76,7 @@ Depends on:
   /agent/Dockerfile.sdd
   /operator/Dockerfile.sdd
   /server/Dockerfile.sdd
+  /mcp/Dockerfile.sdd
 
 Tasks:
   [x] #0 Passer `cargo clippy -- -D warnings` au vert sous le harness strict pour que le job Clippy

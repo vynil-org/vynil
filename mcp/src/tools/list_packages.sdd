@@ -1,0 +1,207 @@
+Spec: list_packages
+
+Purpose:
+  Implémenter l'outil MCP `list_packages` : lister les paquets Vynil disponibles dans tous les
+    `JukeBox` du cluster, groupés par type (`Tenant`, `System`, `Service`), avec nom complet
+    (`catégorie/nom`), jukebox d'origine, version (tag), fonctionnalités et description. Filtres
+    optionnels : `jukebox` (nom exact), `category` (type de paquet) et `search` (mots-clés). Les
+    paquets identiques exposés par plusieurs jukeboxes sont dédupliqués en gardant la maturité la
+    plus haute. L'outil est en lecture seule.
+
+Owns:
+  ./list_packages.rs
+
+References:
+  ../mcp.sdd — route l'appel `list_packages` vers @call, publie son schéma d'entrée et sa
+    description (« Stable > Beta > Alpha ») et définit @JsonRpcResponse.
+  ../vynil/client.sdd — @VynilClient::list_jukeboxes.
+  ../vynil/types.sdd — @JukeBox, @VynilPackage, @VynilPackageType, @JukeBoxMaturity.
+
+Exposes:
+  @call(id, params, state, _auth) — async, seul item public ; rend une @JsonRpcResponse.
+  Privés : @apply_search, @build_packages_output, @package_matches_word, @dedup_entries,
+    @maturity_rank (`const fn`), et les structs @RawPackageEntry (paquet, nom de jukebox, maturité),
+    @DedupedEntry (paquet, noms de jukebox joints) et @PackageEntry (champs d'affichage).
+
+Accepts:
+  `params` est un objet JSON dont trois clés sont lues, toutes optionnelles et de type chaîne :
+    `jukebox` (nom exact d'un JukeBox) ; `search` (mots séparés par des blancs) ; `category` (`tenant`,
+    `system` ou `service`). Une valeur d'un autre type est ignorée comme une clé absente.
+  `_auth` n'est pas utilisé.
+
+Returns:
+  Succès : @JsonRpcResponse::tool_ok avec du texte.
+  Sortie normale : `Available packages ({total} total from {n} jukebox(es)):` puis, pour chaque type
+    non vide dans l'ordre `Tenant`, `System`, `Service`, une ligne vide, `[{Type}]` et par paquet quatre
+    lignes : `  {catégorie}/{nom}  jukebox: {jukeboxes}`, `    Version: {tag}`,
+    `    Features: {fonctionnalités}`, `    {description}`. Les fonctionnalités sont le format
+    @std::fmt::Debug de chaque @VynilPackageFeature (p.ex. `HighAvailability`) séparées par un espace ;
+    les retours à la ligne de la description sont remplacés par des espaces.
+  `n` est le nombre de JukeBox ayant passé le filtre `jukebox` (qu'ils aient un statut ou non) ;
+    `total` est le nombre d'entrées après déduplication.
+  Repli de recherche : si aucun paquet ne contient TOUS les mots, la sortie commence par
+    `No exact match. Showing packages matching at least one keyword:` et une ligne vide, avant l'en-tête.
+  Aucun JukeBox : `No packages found.` suivi d'une explication invitant à créer un JukeBox.
+  Aucun paquet après les filtres `jukebox` / `category`, ou après recherche / déduplication :
+    `No packages found matching the specified filters.`
+
+Raises:
+  `category` fourni et hors des trois valeurs : erreur JSON-RPC `-32602`, message
+    `VMP-201: Invalid category. Must be one of: 'tenant', 'system', 'service'.`, avant tout appel à l'API.
+  Échec de @VynilClient::list_jukeboxes : résultat d'outil d'erreur (`isError: true`)
+    `VMP-101: Failed to query the cluster for available packages: {erreur}` suivi de
+    `Check that the MCP server has access to the Kubernetes API and try again.` ; l'erreur est journalisée.
+
+Handles:
+  `jukebox` ne correspond à aucun JukeBox : aucune entrée, donc `No packages found matching the specified filters.`
+  JukeBox sans `status` : compté dans `n` mais sans paquet.
+  Maturité absente : `Stable` (valeur par défaut de @JukeBoxMaturity).
+  `search` vide ou fait de blancs : aucun mot, tous les paquets passent, pas de repli.
+  `search` : mots en minuscules ; un mot correspond si le nom, la catégorie ou la description du paquet,
+    mis en minuscules, le contient comme sous-chaîne. Mode ET d'abord (tous les mots) ; seulement s'il ne
+    donne aucun résultat, repli OU (au moins un mot).
+
+Must:
+  Journaliser `tool called` (info, `tool = "list_packages"`) à chaque appel.
+  Valider `category` avant d'interroger le cluster ; comparer `category` au `metadata.usage` du paquet.
+  Dédupliquer par la clé (catégorie, nom, tag, description) — le type n'en fait pas partie ; dans un
+    groupe, ne garder que les jukeboxes de rang de maturité maximal (`Stable` 3 > `Beta` 2 > `Alpha` 1),
+    triés alphabétiquement, sans doublon, joints par `, ` ; le paquet représentant est celui de la
+    première entrée du groupe.
+  Ne rendre que les sections non vides, dans l'ordre Tenant, System, Service.
+  Considérer deux versions (tags) différentes d'un même paquet comme deux entrées distinctes.
+
+Must not:
+  Écrire dans le cluster.
+  Chercher dans autre chose que le nom, la catégorie et la description (ni les `features` ni le jukebox).
+  Appliquer de contrôle d'accès par niveau ou par tenant.
+
+Depends on:
+  @crate::AppState (champ `vynil`), @crate::auth::AuthInfo (non lu), @crate::mcp::JsonRpcResponse,
+    @crate::vynil::types::{JukeBoxMaturity, VynilPackageType, VynilPackage}, @serde_json::Value,
+    @std::fmt::Write, @std::collections::{BTreeMap, BTreeSet, HashMap}, @tracing.
+
+Tasks:
+  [ ] Compléter les tests : @call, @apply_search, @build_packages_output et la validation de `category`
+      n'ont pas de test ; les tests existants n'exercent que @package_matches_word, @dedup_entries et
+      @maturity_rank, et recalculent eux-mêmes les modes ET / OU au lieu d'appeler @apply_search.
+  [!] @dedup_entries groupe dans un @HashMap puis itère `into_values()` : l'ordre des paquets au sein
+      d'un type est non déterministe d'un appel à l'autre. Trier (par nom complet) ou documenter.
+  [!] Dans @dedup_entries, le paquet représentant est celui de la première entrée du groupe, mais la
+      clé n'inclut ni le type, ni les fonctionnalités, ni les prérequis : deux paquets de même
+      (catégorie, nom, tag, description) et de types différents fusionnent sous le type du premier.
+  [?] `n jukebox(es)` compte les JukeBox filtrés par nom, pas ceux contribuant des paquets ; avec
+      `category` ou `search`, le décompte peut être trompeur.
+  [?] @package_matches_word met le mot en minuscules alors que @apply_search l'a déjà fait (double
+      conversion inoffensive).
+  [?] `_auth` ignoré et sortie non bornée : confirmer que la lecture globale du catalogue est voulue.
+  [?] `unreachable!()` dans le filtre `category` et dans @dedup_entries (groupe vide) : inatteignables
+      aujourd'hui, mais des paniques si les invariants changent.
+
+Done when:
+  Chaque Scenario a un test passant mappé, les `[!]` sont corrigés ou confirmés, les décisions `[?]`
+    consignées, et `cargo test -p vynil-mcp` avec clippy et fmt est vert.
+
+Scenario: search matches name
+  Given un paquet `stirling-pdf`
+  When @package_matches_word est appelé avec `pdf` puis `stirling`
+  Then il rend `true` les deux fois
+  Test : `search_matches_name`.
+
+Scenario: search matches description
+  Given un paquet `linkding` de description `A minimal bookmark manager`
+  When @package_matches_word est appelé avec `bookmark` puis `minimal`
+  Then il rend `true`
+  Test : `search_matches_description`.
+
+Scenario: search is case insensitive
+  Given un paquet `stirling-pdf` de description `PDF tools`
+  When @package_matches_word est appelé avec `PDF` puis `STIRLING`
+  Then il rend `true`
+  Test : `search_case_insensitive`.
+
+Scenario: search no match
+  Given un paquet `vaultwarden`
+  When @package_matches_word est appelé avec `nextcloud` puis `photos`
+  Then il rend `false`
+  Test : `search_no_match`.
+
+Scenario: dedup keeps stable over alpha
+  Given deux entrées identiques de `vaultwarden`, l'une du jukebox `main-alpha` (Alpha), l'autre de `main` (Stable)
+  When @dedup_entries est appelé
+  Then un seul résultat reste, de jukebox `main`
+  Test : `dedup_keeps_stable_over_alpha`.
+
+Scenario: dedup merges same maturity
+  Given deux entrées identiques Stable des jukeboxes `main` et `custom-jb`
+  When @dedup_entries est appelé
+  Then un seul résultat reste, de jukeboxes `custom-jb, main`
+  Test : `dedup_merges_same_maturity`.
+
+Scenario: dedup no change when unique
+  Given une seule entrée
+  When @dedup_entries est appelé
+  Then le résultat contient cette entrée de jukebox `main`
+  Test : `dedup_no_change_when_unique`.
+
+Scenario: dedup different versions not merged
+  Given deux entrées de `vaultwarden` aux tags `1.0.26` et `1.0.27`
+  When @dedup_entries est appelé
+  Then deux résultats sont rendus
+  Test : `dedup_different_versions_not_merged`.
+
+Scenario: maturity rank ordering
+  Given les trois maturités
+  When @maturity_rank est appelé
+  Then `Stable` > `Beta` > `Alpha`
+  Test : `maturity_rank_ordering`.
+
+Scenario: search and mode
+  Given trois paquets dont un seul contient à la fois `pdf` et `tools`
+  When la recherche `pdf tools` est évaluée en mode ET
+  Then seul `stirling-pdf` correspond
+  Test : `search_and_mode` (n'appelle que @package_matches_word, pas @apply_search).
+
+Scenario: search or fallback
+  Given trois paquets et la recherche `mail pdf` dont aucun paquet ne contient les deux mots
+  When la recherche est évaluée
+  Then le mode ET est vide et le repli OU rend deux paquets (`stirling-pdf` et `maildev`)
+  Test : `search_or_fallback` (n'appelle que @package_matches_word, pas @apply_search ni son
+    indicateur de repli).
+
+Scenario: Invalid category is rejected before any query
+  Given `params` `{"category":"bogus"}`
+  When @call est appelé
+  Then la réponse est une erreur JSON-RPC `-32602` de message `VMP-201: Invalid category. …`
+  Aucun test mappé n'existe.
+
+Scenario: No jukebox configured
+  Given aucun JukeBox sur le cluster
+  When @call est appelé
+  Then le texte commence par `No packages found.` et mentionne qu'aucun JukeBox n'est configuré
+  Aucun test mappé n'existe.
+
+Scenario: Cluster failure becomes a tool error
+  Given un @VynilClient::list_jukeboxes en échec
+  When @call est appelé
+  Then le résultat porte `isError: true` et un message commençant par
+    `VMP-101: Failed to query the cluster for available packages:`
+  Aucun test mappé n'existe.
+
+Scenario: Filters leaving nothing
+  Given un filtre `jukebox` inconnu, ou une `category` sans paquet
+  When @call est appelé
+  Then le texte est `No packages found matching the specified filters.`
+  Aucun test mappé n'existe.
+
+Scenario: Output grouped by type in fixed order
+  Given des paquets Service, Tenant et System
+  When @call est appelé
+  Then les sections apparaissent `[Tenant]`, `[System]`, `[Service]` et chaque paquet rend ses quatre lignes
+  Aucun test mappé n'existe.
+
+Scenario: Fallback banner
+  Given une recherche sans correspondance ET mais avec correspondance OU
+  When @call est appelé
+  Then le texte commence par `No exact match. Showing packages matching at least one keyword:`
+  Aucun test mappé n'existe.

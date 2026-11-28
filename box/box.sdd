@@ -4,11 +4,13 @@ Spec: box
 
 Purpose:
   Contient les arborescences sources paquets Vynil maintenues avec le code : le paquet
-  système `vynil` livré, installe la pile contrôleur dans un cluster, et un paquet `test`
+  système `vynil` livré, installe la pile contrôleur dans un cluster, le paquet `vynil-mcp`
+  qui déploie le serveur MCP, et un paquet `test`
   minimal, fixture de build/aller-retour.
 
 Structure:
   ./vynil/: Le paquet système `vynil` livré (via ./vynil/vynil.sdd)
+  ./mcp/: Le paquet `service` `vynil-mcp` (via ./mcp/mcp.sdd)
   ./test/: Exemple paquet minimal exerçant allers-retours build/update/lint
 
 Owns:

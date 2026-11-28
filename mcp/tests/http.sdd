@@ -1,0 +1,100 @@
+Spec: McpHttpTests
+
+Purpose:
+  Décrire les tests d'intégration HTTP du crate `vynil_mcp` : ils pilotent les routeurs de
+    @build_app et @build_metrics_app en mémoire (`tower::ServiceExt::oneshot`, sans socket) pour
+    vérifier santé, authentification, protocole MCP, ping, métadonnées OAuth et métriques.
+
+Owns:
+  ./http.rs
+
+References:
+  ../src/lib.sdd — routeurs testés.
+  ../src/mcp.sdd — protocole et métadonnées OAuth.
+  ../src/auth.sdd, ../src/local_jwt.sdd — authentification, mint des jetons de test.
+
+Platform: Rust (tests tokio)
+
+Must:
+  Construire le @VynilClient de chaque état d'application via @VynilClient::from_client sur un
+    client kube pointant vers une adresse injoignable : les tests n'exigent ni kubeconfig ni
+    cluster et ne doivent appeler aucune API Kubernetes.
+  Installer une seule fois par processus (@std::sync::OnceLock) le recorder Prometheus global
+    et le provider rustls `ring`.
+  Fournir trois configurations : sans authentification (`no_auth`), OIDC (issuer
+    `https://authentik.example.com/application/o/mcp/`, audience `mcp-client`, `public_url`
+    `https://mcp.example.com`) et local JWT (certificat/clé de fixtures
+    `tests/fixtures/local_jwt_tls.{crt,key}`, jetons émis en test par @mint_role_token, issuer et
+    audience `vynil-mcp`, TTL 3600 s).
+  Ne contacter ni IdP ni cluster pour authentifier ; ne tester aucun tool réel
+    (aucun test n'appelle un tool via `tools/call` hormis le tool inconnu).
+
+Must not:
+  Dépendre d'un port réseau réel.
+
+Tasks:
+  [x] Les tests s'exécutent sans cluster (client hors ligne) : indispensable à la CI GitHub.
+  [ ] Aucun test des tools (`tools/call` valide), du `-32700` de @intercept_ping (corps illisible),
+      du rejet de JSON invalide, ni du `503` de `/metrics` sans recorder.
+  [ ] Aucun test de lecture seule vs admin sur un tool de mutation en local JWT.
+
+Scenario: Santé
+  Given un état sans authentification
+  When `GET /health`
+  Then `200` et `status` `ok`
+  Test: health_returns_200_ok
+
+Scenario: Rejet sans jeton (OIDC)
+  Given un état OIDC
+  When `POST /mcp` `tools/list` sans jeton
+  Then `401` et `WWW-Authenticate: Bearer error="invalid_token", resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource"`
+  Test: mcp_without_token_returns_401
+
+Scenario: Schéma d'autorisation invalide
+  Given un état OIDC
+  When l'en-tête `Authorization` vaut `NotBearer token`
+  Then `401`
+  Test: mcp_with_malformed_bearer_returns_401
+
+Scenario: Local JWT accepté
+  Given un état local JWT
+  When un jeton du groupe `kubernetes-admin` puis `kubernetes-view` appelle `tools/list`
+  Then `200` dans les deux cas
+  Test: local_jwt_valid_admin_token_is_accepted, local_jwt_valid_read_token_is_accepted
+
+Scenario: Local JWT refusé
+  Given un état local JWT
+  When aucun jeton, un jeton `not-a-jwt`, ou un jeton d'un groupe non mappé
+  Then `401`, `401`, puis `403`
+  Test: local_jwt_without_token_returns_401, local_jwt_garbage_token_returns_401,
+    local_jwt_unknown_group_token_returns_403
+
+Scenario: Protocole MCP
+  Given un état sans authentification
+  When `initialize`, `tools/list`, tool inconnu, méthode inconnue, notification sans `id`, `id` chaîne
+  Then les réponses décrites dans ../src/mcp.sdd (version `2024-11-05`, sept tools, `-32601`
+    pour tool et méthode inconnus, `202`, `id` repris)
+  Test: initialize_returns_protocol_version, tools_list_returns_seven_tools,
+    tools_list_packages_has_search_and_category_params, tools_list_get_instance_status_mentions_options,
+    tools_call_unknown_tool_returns_error, unknown_method_returns_rpc_error,
+    notification_without_id_returns_202, response_id_matches_request_id
+
+Scenario: Ping avant authentification
+  Given un état OIDC puis un état local JWT, sans jeton
+  When `ping`
+  Then `200`, `result` `{}`, `id` repris
+  Test: ping_without_token_returns_empty_result, ping_echoes_request_id_under_local_jwt
+
+Scenario: Métadonnées OAuth
+  Given un état OIDC puis un état sans `public_url`
+  When `GET /.well-known/oauth-protected-resource`
+  Then `resource` et `authorization_servers` de la config, puis `http://localhost:3000` et `[]` ;
+    `bearer_methods_supported` `["header"]`
+  Test: oauth_metadata_contains_resource_and_auth_servers,
+    oauth_metadata_defaults_to_localhost_without_public_url
+
+Scenario: Endpoint de métriques
+  Given le recorder Prometheus installé
+  When `GET /metrics` sur @build_metrics_app
+  Then `200`, content-type `text/plain` contenant `0.0.4`, corps Prometheus contenant un compteur émis
+  Test: metrics_returns_200_with_prometheus_content_type, metrics_body_is_valid_prometheus_text

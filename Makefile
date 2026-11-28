@@ -73,9 +73,9 @@ generate-crd:
 	cp box/vynil/crds/crd.yaml deploy/crd/crd.yaml
 
 generate: generate-crd
-	awk 'BEGIN{p=1}/profile.release/{p=0}p==1&&!/"operator",|"server",|"kubectl-vynil",/' <Cargo.toml >agent/parent.toml
-	awk 'BEGIN{p=1}/profile.release/{p=0}p==1&&!/"agent",|"server",|"kubectl-vynil",/' <Cargo.toml >operator/parent.toml
-	awk 'BEGIN{p=1}/profile.release/{p=0}p==1&&!/"agent",|"operator",|"kubectl-vynil",/' <Cargo.toml >server/parent.toml
+	awk 'BEGIN{p=1}/profile.release/{p=0}p==1&&!/"operator",|"server",|"kubectl-vynil",|"mcp",/' <Cargo.toml >agent/parent.toml
+	awk 'BEGIN{p=1}/profile.release/{p=0}p==1&&!/"agent",|"server",|"kubectl-vynil",|"mcp",/' <Cargo.toml >operator/parent.toml
+	awk 'BEGIN{p=1}/profile.release/{p=0}p==1&&!/"agent",|"operator",|"kubectl-vynil",|"mcp",/' <Cargo.toml >server/parent.toml
 	awk 'BEGIN{p=1}/profile.release/{p=0}p==1&&!/"agent",|"operator",|"server",|"kubectl-vynil",|"common",/' <Cargo.toml >mcp/parent.toml
 
 crd: generate-crd

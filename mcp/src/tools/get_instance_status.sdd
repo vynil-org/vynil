@@ -1,0 +1,168 @@
+Spec: get_instance_status
+
+Purpose:
+  Fournir l'outil MCP `get_instance_status` : @call valide `name`, `namespace` et `kind`, lit
+    l'instance Tenant/System/Service correspondante, rend un rapport texte (en-tête, résumé de
+    statut, conditions présentes puis en attente, options, services publiés) et, dès qu'une
+    condition est `False`, y ajoute les diagnostics (logs du job d'install, logs du contrôleur,
+    événements Warning) afin que le LLM client n'ait pas à lire le cluster lui-même.
+
+Owns:
+  ./get_instance_status.rs
+
+References:
+  ./mod.rs — déclare le module ; le répartiteur `tools/call` de `../mcp.rs` appelle @call sous le nom
+    `get_instance_status`, et le schéma d'entrée de l'outil est publié par `tools/list` dans `../mcp.rs`.
+  ../mcp.rs — @JsonRpcResponse (`err` pour les erreurs de protocole, `tool_ok`/`tool_err` pour les
+    résultats d'outil) et l'enregistrement du schéma ; seule l'existence du mot « options » dans la
+    description est épinglée par un test d'intégration.
+  ../auth.rs — @AuthInfo, reçu mais jamais lu ici.
+  ../vynil/client.rs — @VynilClient (`state.vynil`) : lectures d'instances et diagnostics.
+  ../vynil/types.rs — @InstanceCondition, @InstanceConditionType (et son `label`), @ConditionsStatus,
+    @Published.
+  ./list_instances.sdd — outil frère qui oriente vers celui-ci pour le diagnostic.
+
+Exposes:
+  @call — `pub async fn @call(id: @Option<@Value>, params: @Value, state: &@AppState, _auth: &@AuthInfo)
+    -> @JsonRpcResponse` ; unique point d'entrée, appelé par le répartiteur MCP.
+
+Accepts:
+  `params` est l'objet `arguments` de l'appel d'outil ; clés lues :
+    `name` (chaîne, requis), `namespace` (chaîne, requis), `kind` (chaîne requise, parmi
+    `tenant`, `system`, `service`). Toute valeur non chaîne compte comme absente. Les clés
+    inconnues sont ignorées. Les paramètres sont validés dans l'ordre `name`, `namespace`, `kind`.
+  @AuthInfo n'est pas inspecté : tout appelant authentifié (lecture ou admin) peut appeler l'outil.
+
+Returns:
+  Succès : @JsonRpcResponse::tool_ok dont le texte contient, dans l'ordre :
+    1. `Instance: {namespace}/{name} ({kind_label})` où `kind_label` vaut `TenantInstance`,
+      `SystemInstance` ou `ServiceInstance` ;
+    2. `Package: {category}/{package}@{tag} from jukebox "{jukebox}"` (`tag` vaut `?` si absent du statut) ;
+    3. `Status: {READY | NOT READY | Unknown}` ;
+    4. une ligne vide puis `Conditions:` avec les conditions présentes dans l'ordre de l'API
+      (`  ✓ {label}` si `True`, `  ✗ {label} — "{message}"` si `False`, `  ✗ {label}` sans
+      message pour tout autre statut), puis une ligne `  · {label} (pending)` par type attendu
+      absent ;
+    5. si les options sont présentes et non vides : `Options:` puis `  {clé}: {valeur}` par entrée ;
+    6. si des services publiés existent et sont non vides : `Published services:` puis
+      `  {key} → https://{fqdn}` ou `  {key} (no URL)` quand l'entrée n'a pas de service global ;
+    7. si au moins une condition vaut `False` : les sections de diagnostics (voir Handles).
+  Les services publiés ne sont lus que pour `tenant` et `service` ; pour `system` ils valent toujours
+    absents.
+
+Raises:
+  Erreurs de protocole JSON-RPC (@JsonRpcResponse::err, code `-32602`) :
+    `VMP-201: 'name' parameter required`, `VMP-201: 'namespace' parameter required`,
+    `VMP-201: Missing required parameter: 'kind'.` et
+    `VMP-201: Invalid kind. Must be one of: 'tenant', 'system', 'service'.`.
+  Erreurs d'outil (@JsonRpcResponse::tool_err, `isError` vrai) :
+    `VMP-202` quand l'instance n'existe pas (le texte renvoie vers `list_instances`) ;
+    `VMP-101` quand la lecture de l'instance échoue côté cluster (cause incluse).
+  Les échecs des trois lectures de diagnostics ne remontent jamais : ils sont journalisés
+    (`tracing::error`) et la section correspondante est omise.
+
+Handles:
+  Résumé de statut (@summarize_status) : liste vide → `Unknown` ; condition `Ready` à `True` →
+    `READY` ; sinon (y compris `Ready` à `False` ou `Ready` absente) → `NOT READY`.
+  Conditions attendues (@get_expected_condition_types) : `tenant` et `service` attendent, dans
+    l'ordre, `Ready`, `Installed`, `TofuInstalled`, `BeforeApplied`, `VitalApplied`, `ScalableApplied`,
+    `OtherApplied`, `RhaiApplied`, `PostApplied`.
+  Diagnostics (@append_diagnostics), seulement si une condition est `False`, chaque section étant
+    omise si elle est vide :
+    `Install job logs ({kind}--{namespace}--{name} in {vynil_namespace})`,
+    `Controller logs (lines mentioning {namespace}/{name})` et
+    `Warning events in namespace "{namespace}" (objects matching "{name}")`, chaque ligne indentée
+    de deux espaces.
+  Aiguillage de lecture (@fetch_instance) : `tenant` et `system` lisent leur type d'instance ; toute
+    autre valeur (donc `service`) lit une ServiceInstance.
+  Absence de `status` : conditions vides, `tag` à `?`, pas de services.
+
+Must:
+  Les trois paramètres et la valeur de `kind` sont validés avant tout accès au cluster.
+  Un échec de diagnostic n'altère ni ne masque le rapport de base.
+  Les diagnostics ne sont demandés que si une condition est exactement `False` ; une condition
+    `Unknown` seule ne déclenche pas de diagnostic.
+  L'outil est en lecture seule : il ne modifie aucun objet.
+
+Must not:
+  Ne pas inspecter @AuthInfo ni dépendre d'un niveau d'accès.
+  Ne pas lever d'erreur de protocole pour une instance introuvable ou un échec cluster : ce sont des
+    erreurs d'outil.
+
+Depends on:
+  serde_json — lecture des paramètres et valeurs d'options.
+  tracing — journalisation de l'appel et des échecs de diagnostics.
+  Le client Vynil de ../vynil/client.rs : @VynilClient::get_tenant_instance, `get_system_instance`,
+    `get_service_instance`, `get_install_job_logs`, `get_controller_logs`, `get_warning_events`.
+
+Tasks:
+  [ ] Écrire les tests des scénarios ci-dessous (aucun test unitaire ne vit dans ce fichier).
+  [!] @get_expected_condition_types ne gère que `tenant` et `service` et fait `unreachable!()` pour
+      toute autre valeur : `kind = "system"` passe la validation et @fetch_instance, puis déclenche un
+      panic dès qu'une SystemInstance existe. L'outil est donc inutilisable pour `system`.
+  [!] @summarize_status contient une seconde boucle (`Ready` à `False` → `NOT READY`) redondante : elle
+      renvoie la même valeur que le repli final.
+  [?] Une condition `Unknown` est rendue `✗` sans message et ne déclenche pas les diagnostics.
+      Décider si c'est voulu.
+  [?] @fetch_instance traite toute valeur inconnue comme `service` (branche `_`), alors que la
+      validation amont l'exclut ; décider si une branche explicite est préférable.
+  [?] `VMP-202` (introuvable) est une erreur d'outil ici mais une erreur de protocole `-32602` dans
+      `./upsert_instance.sdd` et `./force_package_scan.sdd`, et `VMP-204` dans `./delete_instance.sdd` ;
+      harmoniser ou confirmer.
+  [?] Les `options` sont rendues via l'affichage JSON de chaque valeur, sans masquage : des valeurs
+      sensibles (secrets en option) seraient exposées au LLM. Décider d'un éventuel masquage.
+
+Done when:
+  Chaque Scenario correspond à un test vert, chaque `[!]`/`[?]` est résolu, et `cargo test -p vynil-mcp`
+    est vert.
+
+Scenario: Missing or invalid parameters are protocol errors
+  Given un appel sans `name`, sans `namespace`, sans `kind` ou avec `kind` hors liste
+  When @call s'exécute
+  Then la réponse porte l'erreur `-32602` avec le message `VMP-201` correspondant
+  And aucun accès au cluster n'a lieu
+  Aucun test mappé n'existe.
+
+Scenario: Instance not found
+  Given un `kind` valide et une instance absente
+  When @call s'exécute
+  Then la réponse est une erreur d'outil `VMP-202` renvoyant vers `list_instances`
+  Aucun test mappé n'existe.
+
+Scenario: Cluster query failure
+  Given une lecture d'instance en erreur
+  When @call s'exécute
+  Then la réponse est une erreur d'outil `VMP-101` incluant la cause
+  Aucun test mappé n'existe.
+
+Scenario: Ready instance has no diagnostics
+  Given une instance dont la condition `Ready` vaut `True` et aucune condition `False`
+  When @call s'exécute
+  Then le texte contient `Status: READY`, les conditions et les types attendus manquants marqués `(pending)`
+  And aucune section de diagnostic n'est présente
+  Aucun test mappé n'existe.
+
+Scenario: False condition appends diagnostics
+  Given une instance avec une condition `False` et des logs de job, de contrôleur et des événements Warning
+  When @call s'exécute
+  Then le texte contient `Status: NOT READY`, la condition `✗ {label} — "{message}"` et les trois sections
+  And un échec de lecture d'une section l'omet sans erreur
+  Aucun test mappé n'existe.
+
+Scenario: Empty conditions give Unknown
+  Given une instance sans statut
+  When @call s'exécute
+  Then le texte contient `Status: Unknown` et un tag rendu `?`
+  Aucun test mappé n'existe.
+
+Scenario: System kind
+  Given `kind = system` et une SystemInstance existante
+  When @call s'exécute
+  Then le comportement actuel est un panic (voir le `[!]` de Tasks) ; le comportement attendu reste à décider
+  Aucun test mappé n'existe.
+
+Scenario: Tool description mentions options
+  Given le schéma publié par `tools/list`
+  When le client lit la description de `get_instance_status`
+  Then elle mentionne les options
+  Test : `tools_list_get_instance_status_mentions_options` dans `../../tests/http.rs`.

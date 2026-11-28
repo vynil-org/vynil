@@ -1,0 +1,158 @@
+Spec: McpConfig
+
+Purpose:
+  Porter la configuration de démarrage du serveur MCP : une structure @Config dérivée de clap
+    (flag long, variable d'environnement, défaut par option, précédence CLI > env > défaut),
+    sa validation de cohérence du mode d'authentification (@Config::validate), deux helpers de
+    découpage des groupes d'accès et le calcul de l'URL des métadonnées OAuth.
+
+Owns:
+  ./config.rs
+
+References:
+  ./main.sdd — appelle @Config::parse puis @Config::validate dans cet ordre.
+  ./mcp.sdd — @oauth_metadata utilise @DEFAULT_PUBLIC_URL comme valeur de repli de `resource`.
+  ./auth.sdd — consomme @oauth_metadata_url, @Config::admin_groups et @Config::read_groups.
+  ./local_jwt.sdd — consomme les champs `local_jwt_*` et `mcp_namespace`.
+
+Exposes:
+  @DEFAULT_PUBLIC_URL — constante `http://localhost:3000`, URL publique quand `public_url` est absente.
+  @oauth_metadata_url — fonction `(Option<&str>) -> String`.
+  @Config — `pub struct` dérivant @clap::Parser, @Debug, @Clone ; nom de commande `vynil-mcp`.
+  Champs (flag long = nom du champ en kebab-case ; env ; défaut) :
+    `listen` @String ; `MCP_LISTEN` ; `0.0.0.0:3000`.
+    `tls_cert` @Option<@String> ; `MCP_TLS_CERT` ; absent.
+    `tls_key` @Option<@String> ; `MCP_TLS_KEY` ; absent.
+    `oidc_issuer` @Option<@String> ; `OIDC_ISSUER` ; absent.
+    `oidc_audience` @Option<@String> ; `OIDC_AUDIENCE` ; absent.
+    `auth_groups_admin` @String ; `AUTH_GROUPS_ADMIN` ; `kubernetes-admin`.
+    `auth_groups_read` @String ; `AUTH_GROUPS_READ` ; `kubernetes-view,kubernetes-edit`.
+    `no_auth` @bool (flag de présence) ; `NO_AUTH` ; `false`.
+    `public_url` @Option<@String> ; `MCP_PUBLIC_URL` ; absent.
+    `oidc_ca_cert` @Option<@String> ; `OIDC_CA_CERT` ; absent.
+    `metrics_listen` @String ; `METRICS_LISTEN` ; `0.0.0.0:9090`.
+    `otel_endpoint` @Option<@String> ; `OTEL_EXPORTER_OTLP_ENDPOINT` ; absent.
+    `static_token` @Option<@String> ; `STATIC_TOKEN` ; absent.
+    `vynil_namespace` @String ; `VYNIL_NAMESPACE` ; `vynil-system`.
+    `local_jwt` @bool (flag de présence) ; `LOCAL_JWT` ; `false`.
+    `local_jwt_signing_secret` @Option<@String> ; `LOCAL_JWT_SIGNING_SECRET` ; absent.
+    `local_jwt_issuer` @String ; `LOCAL_JWT_ISSUER` ; `vynil-mcp`.
+    `local_jwt_audience` @String ; `LOCAL_JWT_AUDIENCE` ; `vynil-mcp`.
+    `local_jwt_ttl_secs` @u64 ; `LOCAL_JWT_TTL_SECS` ; `7776000` (90 jours).
+    `local_jwt_secret_admin` @String ; `LOCAL_JWT_SECRET_ADMIN` ; `vynil-mcp-token-admin`.
+    `local_jwt_secret_read` @String ; `LOCAL_JWT_SECRET_READ` ; `vynil-mcp-token-read`.
+    `mcp_namespace` @Option<@String> ; `POD_NAMESPACE` ; absent.
+  @Config::parse_and_validate — `parse` puis `validate`, renvoie @anyhow::Result<@Config>.
+  @Config::validate — `&self -> @anyhow::Result<()>`.
+  @Config::admin_groups, @Config::read_groups — `&self -> Vec<&str>`.
+
+Accepts:
+  L'argv et l'environnement du processus (via clap) ; pour @oauth_metadata_url, une URL
+    publique optionnelle.
+
+Returns:
+  @oauth_metadata_url renvoie `<base>/.well-known/oauth-protected-resource`, où `base` est
+    l'URL fournie ou @DEFAULT_PUBLIC_URL, débarrassée de tous ses `/` finaux.
+  @Config::admin_groups / @Config::read_groups découpent le champ texte sur `,` et appliquent
+    @str::trim à chaque élément, sans filtrer les éléments vides (une chaîne vide donne un
+    seul élément vide).
+
+Raises:
+  @Config::validate renvoie une erreur @anyhow dans les cas suivants (premier cas qui matche) :
+    `VMP-101: --local-jwt requires --local-jwt-signing-secret (or LOCAL_JWT_SIGNING_SECRET)` ;
+    `VMP-102: --local-jwt requires --mcp-namespace (or POD_NAMESPACE via the downward API)` ;
+    `--oidc-issuer (or OIDC_ISSUER) is required. Use --no-auth or STATIC_TOKEN for local dev.` ;
+    `--oidc-audience (or OIDC_AUDIENCE) is required. Use --no-auth or STATIC_TOKEN for local dev.`
+  @Config::parse sort le processus avec une erreur clap (code `2`) sur argument invalide.
+
+Handles:
+  `validate` évalue dans cet ordre, le premier mode actif court-circuite les suivants :
+    1. `no_auth` : log `warn` « Authentication disabled », succès.
+    2. `static_token` présent : log `warn`, succès.
+    3. `local_jwt` : exige `local_jwt_signing_secret` puis `mcp_namespace`, sinon erreur ; succès.
+    4. sinon mode OIDC : exige `oidc_issuer` puis `oidc_audience`, sinon erreur.
+
+Must:
+  Résoudre chaque option depuis son flag, sinon sa variable d'environnement, sinon son défaut.
+  Ne jamais valider dans @Config::parse : la validation n'a lieu que dans @Config::validate.
+  Porter des identifiants d'erreur `VMP-xxx` stables pour les erreurs de local JWT.
+
+Must not:
+  Lire un fichier (certificats, clés) ni contacter le cluster : seuls les chemins/valeurs sont portés.
+  Valider la forme des adresses `listen`/`metrics_listen` ni l'existence des fichiers TLS/CA :
+    c'est le rôle de ./main.rs et des modules consommateurs.
+
+Depends on:
+  @clap (features derive et env, voir `/mcp/Cargo.toml`) — dérivation du parseur.
+  @anyhow — type d'erreur de validation.
+  @tracing — logs `warn` des modes sans OIDC.
+
+Tasks:
+  [x] Tests unitaires existants : groupes, validation par mode, URL de métadonnées.
+  [!] Les erreurs OIDC (issuer/audience) n'ont pas d'identifiant `VMP-xxx`, contrairement aux
+      deux erreurs local JWT et à la règle « chaque erreur produit porte un identifiant stable ».
+  [!] La doc de `metrics_listen` dit « Omit to disable the metrics server entirely » alors que
+      l'option a un défaut `0.0.0.0:9090` et que ./main.rs la parse toujours : aucune voie
+      de désactivation n'existe.
+  [!] @Config::parse_and_validate n'a aucun appelant (./main.rs appelle `parse` et `validate`
+      séparément pour initialiser la télémétrie entre les deux) : code mort.
+  [?] `static_token` prime sur `local_jwt` et OIDC dans `validate` : confirmer qu'un token
+      statique défini par erreur en prod ne doit pas être refusé en plus du simple `warn`.
+  [?] `no_auth` et `local_jwt` sont des flags de présence : `NO_AUTH`/`LOCAL_JWT` acceptent
+      les littéraux booléens de clap ; confirmer la rigueur voulue (cf. spec Config du serveur).
+  [?] @Config dérive @Debug et `AppState` le logue : `static_token` apparaîtrait en clair
+      dans tout `{:?}` de la config ; décider d'un masquage.
+  [?] `admin_groups` ne filtre pas les éléments vides : `AUTH_GROUPS_ADMIN=""` produirait
+      un groupe vide ; confirmer le comportement d'autorisation en aval.
+
+Scenario: Groupe unique
+  Given `auth_groups_admin` vaut `kubernetes-admin`
+  When @Config::admin_groups est appelé
+  Then le résultat est `["kubernetes-admin"]`
+  Test: admin_groups_single
+
+Scenario: Groupes multiples
+  Given `auth_groups_read` vaut `kubernetes-view,kubernetes-edit`
+  When @Config::read_groups est appelé
+  Then le résultat est `["kubernetes-view", "kubernetes-edit"]`
+  Test: read_groups_multiple
+
+Scenario: Groupes rognés
+  Given `auth_groups_read` vaut ` group-a , group-b `
+  When @Config::read_groups est appelé
+  Then le résultat est `["group-a", "group-b"]`
+  Test: groups_trimmed
+
+Scenario: no_auth court-circuite OIDC
+  Given `no_auth` est vrai et aucun paramètre OIDC
+  When @Config::validate s'exécute
+  Then il réussit
+  Test: validate_no_auth_skips_oidc_check
+
+Scenario: static_token court-circuite OIDC
+  Given `static_token` défini et aucun paramètre OIDC
+  When @Config::validate s'exécute
+  Then il réussit
+  Test: validate_static_token_skips_oidc_check
+
+Scenario: OIDC exige issuer et audience
+  Given aucun mode dérogatoire
+  When seul l'audience, seul l'issuer, ou aucun des deux est fourni
+  Then @Config::validate échoue ; il réussit quand les deux sont fournis
+  Test: validate_requires_issuer, validate_requires_audience,
+    validate_fails_without_oidc_and_without_static_token, validate_passes_with_both_oidc_params
+
+Scenario: Local JWT exige secret de signature et namespace
+  Given `local_jwt` vrai
+  When le secret de signature manque, puis quand le namespace manque, puis quand les deux sont fournis
+  Then @Config::validate échoue (VMP-101), échoue (VMP-102), puis réussit
+  Test: validate_local_jwt_requires_signing_secret, validate_local_jwt_requires_namespace,
+    validate_local_jwt_ok_with_secret_and_namespace
+
+Scenario: URL de métadonnées OAuth
+  Given une URL publique absente, `https://mcp.example.com`, ou `https://mcp.example.com/`
+  When @oauth_metadata_url est appelé
+  Then le résultat est respectivement `http://localhost:3000/.well-known/oauth-protected-resource`
+    puis `https://mcp.example.com/.well-known/oauth-protected-resource` dans les deux autres cas
+  Test: oauth_metadata_url_uses_default_when_none, oauth_metadata_url_uses_public_url,
+    oauth_metadata_url_trims_trailing_slash
