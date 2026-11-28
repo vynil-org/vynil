@@ -275,7 +275,16 @@ fn get_expected_condition_types(kind: &str) -> Vec<InstanceConditionType> {
             InstanceConditionType::RhaiApplied,
             InstanceConditionType::PostApplied,
         ],
-        _ => unreachable!(),
+        "system" => vec![
+            InstanceConditionType::Ready,
+            InstanceConditionType::Installed,
+            InstanceConditionType::AgentStarted,
+            InstanceConditionType::CrdApplied,
+            InstanceConditionType::TofuInstalled,
+            InstanceConditionType::SystemApplied,
+            InstanceConditionType::RhaiApplied,
+        ],
+        _ => Vec::new(),
     }
 }
 
@@ -322,11 +331,65 @@ fn summarize_status(conditions: &[InstanceCondition]) -> String {
         }
     }
 
-    for c in conditions {
-        if c.condition_type == InstanceConditionType::Ready && c.status == ConditionsStatus::False {
-            return "NOT READY".into();
+    "NOT READY".into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cond(t: InstanceConditionType, status: ConditionsStatus) -> InstanceCondition {
+        InstanceCondition {
+            condition_type: t,
+            status,
+            message: String::new(),
+            last_transition_time: None,
+            generation: 1,
         }
     }
 
-    "NOT READY".into()
+    #[test]
+    fn system_kind_expects_system_conditions() {
+        assert_eq!(get_expected_condition_types("system"), vec![
+            InstanceConditionType::Ready,
+            InstanceConditionType::Installed,
+            InstanceConditionType::AgentStarted,
+            InstanceConditionType::CrdApplied,
+            InstanceConditionType::TofuInstalled,
+            InstanceConditionType::SystemApplied,
+            InstanceConditionType::RhaiApplied,
+        ]);
+    }
+
+    #[test]
+    fn tenant_and_service_kinds_expect_the_same_conditions() {
+        let tenant = get_expected_condition_types("tenant");
+        assert_eq!(tenant.len(), 9);
+        assert_eq!(tenant, get_expected_condition_types("service"));
+    }
+
+    #[test]
+    fn unknown_kind_expects_no_condition() {
+        assert_eq!(get_expected_condition_types("bogus").len(), 0);
+    }
+
+    #[test]
+    fn system_conditions_render_pending_ones() {
+        let mut out = String::new();
+        let present = [cond(InstanceConditionType::Ready, ConditionsStatus::True)];
+        format_conditions(&mut out, &present, &get_expected_condition_types("system"));
+        assert!(out.contains("  ✓ Ready\n"), "{out}");
+        assert!(out.contains("  · SystemApplied (pending)\n"), "{out}");
+    }
+
+    #[test]
+    fn summarize_status_cases() {
+        assert_eq!(summarize_status(&[]), "Unknown");
+        let ready = [cond(InstanceConditionType::Ready, ConditionsStatus::True)];
+        assert_eq!(summarize_status(&ready), "READY");
+        let ready_false = [cond(InstanceConditionType::Ready, ConditionsStatus::False)];
+        assert_eq!(summarize_status(&ready_false), "NOT READY");
+        let other_only = [cond(InstanceConditionType::Installed, ConditionsStatus::True)];
+        assert_eq!(summarize_status(&other_only), "NOT READY");
+    }
 }

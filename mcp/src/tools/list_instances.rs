@@ -56,36 +56,11 @@ pub async fn call(id: Option<Value>, params: Value, state: &AppState, _auth: &Au
         Err(msg) => return JsonRpcResponse::tool_err(id, msg),
     };
 
-    // If kind was filtered and no instances, return early message
-    if let Some(ref kind) = filter_kind {
-        let count = tenant_instances
-            .as_ref()
-            .map_or(0, std::vec::Vec::len)
-            .saturating_add(system_instances.as_ref().map_or(0, std::vec::Vec::len))
-            .saturating_add(service_instances.as_ref().map_or(0, std::vec::Vec::len));
-        if count == 0 {
-            let prefix = if errors_only { "No failing " } else { "No " };
-            let msg = match kind.as_str() {
-                "tenant" => format!("{prefix}tenant instances found."),
-                "system" => format!("{prefix}system instances found."),
-                "service" => format!("{prefix}service instances found."),
-                _ => unreachable!(),
-            };
-            return JsonRpcResponse::tool_ok(id, msg);
-        }
-    }
-
-    let total = tenant_instances
-        .as_ref()
-        .map_or(0, std::vec::Vec::len)
-        .saturating_add(system_instances.as_ref().map_or(0, std::vec::Vec::len))
-        .saturating_add(service_instances.as_ref().map_or(0, std::vec::Vec::len));
-
     let output = build_instances_output(
         tenant_instances.as_deref(),
         system_instances.as_deref(),
         service_instances.as_deref(),
-        total,
+        filter_kind.as_deref(),
         errors_only,
     );
 
@@ -110,96 +85,92 @@ fn instances_or_error<T, E: std::fmt::Display>(
     }
 }
 
+/// Keep the lines of the instances to display: all of them, or only the not-Ready ones with `errors_only`.
+fn display_lines<T>(
+    instances: Option<&[T]>,
+    errors_only: bool,
+    is_ready: impl Fn(&T) -> bool,
+    format_line: impl Fn(&T) -> String,
+) -> Vec<String> {
+    instances
+        .unwrap_or_default()
+        .iter()
+        .filter(|i| !errors_only || !is_ready(i))
+        .map(format_line)
+        .collect()
+}
+
 /// Build the instances-list output string.
+///
+/// `total` in the header counts the displayed instances (after the `errors_only` filter). When `kind`
+/// is filtered and nothing is displayed, a short message is returned instead of the header.
 fn build_instances_output(
     tenant_instances: Option<&[crate::vynil::types::TenantInstance]>,
     system_instances: Option<&[crate::vynil::types::SystemInstance]>,
     service_instances: Option<&[crate::vynil::types::ServiceInstance]>,
-    total: usize,
+    kind: Option<&str>,
     errors_only: bool,
 ) -> String {
-    let header = if errors_only {
+    let sections: Vec<(&str, Vec<String>)> = [
+        (
+            "TENANT INSTANCES",
+            display_lines(
+                tenant_instances,
+                errors_only,
+                tenant_is_ready,
+                format_instance_line,
+            ),
+        ),
+        (
+            "SYSTEM INSTANCES",
+            display_lines(
+                system_instances,
+                errors_only,
+                system_is_ready,
+                format_system_instance_line,
+            ),
+        ),
+        (
+            "SERVICE INSTANCES",
+            display_lines(
+                service_instances,
+                errors_only,
+                service_is_ready,
+                format_service_instance_line,
+            ),
+        ),
+    ]
+    .into_iter()
+    .filter(|(_, lines)| !lines.is_empty())
+    .collect();
+
+    let total: usize = sections.iter().map(|(_, lines)| lines.len()).sum();
+
+    if let Some(kind) = kind
+        && total == 0
+    {
+        let prefix = if errors_only { "No failing " } else { "No " };
+        return format!("{prefix}{kind} instances found.");
+    }
+
+    let mut output = if errors_only {
         format!("Failing instances ({total} total):\n")
     } else {
         format!("Instances ({total} total):\n")
     };
-    let mut output = header;
 
-    let mut has_sections = false;
-
-    if let Some(instances) = tenant_instances {
-        let instances: Vec<_> = if errors_only {
-            instances
-                .iter()
-                .filter(|i| !tenant_is_ready(i))
-                .cloned()
-                .collect()
-        } else {
-            instances.to_vec()
-        };
-        if !instances.is_empty() {
-            if has_sections {
-                output.push('\n');
-            }
+    for (index, (title, lines)) in sections.iter().enumerate() {
+        if index > 0 {
             output.push('\n');
-            let _ = writeln!(output, "TENANT INSTANCES ({})", instances.len());
-            for inst in &instances {
-                let line = format_instance_line(inst);
-                let _ = writeln!(output, "  {line}");
-            }
-            has_sections = true;
+        }
+        output.push('\n');
+        let _ = writeln!(output, "{title} ({})", lines.len());
+        for line in lines {
+            let _ = writeln!(output, "  {line}");
         }
     }
 
-    if let Some(instances) = system_instances {
-        let instances: Vec<_> = if errors_only {
-            instances
-                .iter()
-                .filter(|i| !system_is_ready(i))
-                .cloned()
-                .collect()
-        } else {
-            instances.to_vec()
-        };
-        if !instances.is_empty() {
-            if has_sections {
-                output.push('\n');
-            }
-            output.push('\n');
-            let _ = writeln!(output, "SYSTEM INSTANCES ({})", instances.len());
-            for inst in &instances {
-                let line = format_system_instance_line(inst);
-                let _ = writeln!(output, "  {line}");
-            }
-            has_sections = true;
-        }
-    }
-
-    if let Some(instances) = service_instances {
-        let instances: Vec<_> = if errors_only {
-            instances
-                .iter()
-                .filter(|i| !service_is_ready(i))
-                .cloned()
-                .collect()
-        } else {
-            instances.to_vec()
-        };
-        if !instances.is_empty() {
-            if has_sections {
-                output.push('\n');
-            }
-            output.push('\n');
-            let _ = writeln!(output, "SERVICE INSTANCES ({})", instances.len());
-            for inst in &instances {
-                let line = format_service_instance_line(inst);
-                let _ = writeln!(output, "  {line}");
-            }
-            has_sections = true;
-        }
-    }
-
-    if !has_sections {
+    if sections.is_empty() {
         if errors_only {
             output.push_str("\nNo failing instances found — all instances are Ready.");
         } else {
@@ -278,4 +249,128 @@ fn system_is_ready(inst: &crate::vynil::types::SystemInstance) -> bool {
 /// Check if a service instance is Ready.
 fn service_is_ready(inst: &crate::vynil::types::ServiceInstance) -> bool {
     summarize_status_service(inst.status.as_ref()) == "Ready"
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vynil::types::{
+        ConditionsStatus, InstanceCondition, InstanceConditionType, ServiceInstance, ServiceInstanceSpec,
+        SystemInstance, SystemInstanceSpec, TenantInstance, TenantInstanceSpec, TenantInstanceStatus,
+    };
+
+    fn ready_cond(status: ConditionsStatus) -> InstanceCondition {
+        InstanceCondition {
+            condition_type: InstanceConditionType::Ready,
+            status,
+            message: "boom".into(),
+            last_transition_time: None,
+            generation: 1,
+        }
+    }
+
+    fn tenant(name: &str, ready: bool) -> TenantInstance {
+        let mut inst = TenantInstance::new(name, TenantInstanceSpec {
+            jukebox: "jb".into(),
+            category: "apps".into(),
+            package: "foo".into(),
+            init_from: None,
+            options: None,
+        });
+        inst.metadata.namespace = Some("ns1".into());
+        let status = if ready {
+            ConditionsStatus::True
+        } else {
+            ConditionsStatus::False
+        };
+        inst.status = Some(TenantInstanceStatus {
+            conditions: vec![ready_cond(status)],
+            tag: Some("1.2".into()),
+            ..Default::default()
+        });
+        inst
+    }
+
+    fn system(name: &str) -> SystemInstance {
+        SystemInstance::new(name, SystemInstanceSpec {
+            jukebox: "jb".into(),
+            category: "core".into(),
+            package: "sys".into(),
+            options: None,
+        })
+    }
+
+    fn service(name: &str) -> ServiceInstance {
+        ServiceInstance::new(name, ServiceInstanceSpec {
+            jukebox: "jb".into(),
+            category: "svc".into(),
+            package: "s".into(),
+            init_from: None,
+            options: None,
+        })
+    }
+
+    #[test]
+    fn errors_only_keeps_only_non_ready_instances() {
+        let tenants = [tenant("a", true), tenant("b", true), tenant("c", false)];
+        let out = build_instances_output(Some(&tenants), None, None, None, true);
+        assert!(out.starts_with("Failing instances (1 total):\n"), "{out}");
+        assert!(out.contains("TENANT INSTANCES (1)"), "{out}");
+        assert!(out.contains("ns1/c  apps/foo:1.2  NOT READY"), "{out}");
+        assert!(!out.contains("ns1/a"), "{out}");
+    }
+
+    #[test]
+    fn errors_only_with_nothing_failing() {
+        let tenants = [tenant("a", true)];
+        let out = build_instances_output(Some(&tenants), None, None, None, true);
+        assert!(out.starts_with("Failing instances (0 total):\n"), "{out}");
+        assert!(
+            out.ends_with("No failing instances found — all instances are Ready."),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn filtered_kind_all_ready_with_errors_only_gives_short_message() {
+        let tenants = [tenant("a", true)];
+        let out = build_instances_output(Some(&tenants), None, None, Some("tenant"), true);
+        assert_eq!(out, "No failing tenant instances found.");
+    }
+
+    #[test]
+    fn filtered_kind_without_instance_gives_short_message() {
+        let out = build_instances_output(None, None, Some(&[]), Some("service"), false);
+        assert_eq!(out, "No service instances found.");
+    }
+
+    #[test]
+    fn no_instances_at_all() {
+        let out = build_instances_output(Some(&[]), Some(&[]), Some(&[]), None, false);
+        assert_eq!(out, "Instances (0 total):\n\nNo instances found.");
+    }
+
+    #[test]
+    fn all_kinds_listed_in_fixed_order_with_blank_lines() {
+        let out = build_instances_output(
+            Some(&[tenant("a", true)]),
+            Some(&[system("s")]),
+            Some(&[service("v")]),
+            None,
+            false,
+        );
+        assert!(
+            out.starts_with("Instances (3 total):\n\nTENANT INSTANCES (1)\n"),
+            "{out}"
+        );
+        let t = out.find("TENANT INSTANCES").expect("tenant");
+        let s = out.find("SYSTEM INSTANCES").expect("system");
+        let v = out.find("SERVICE INSTANCES").expect("service");
+        assert!(t < s && s < v, "{out}");
+        assert!(
+            out.contains("ns1/a  apps/foo:1.2  Ready\n\n\nSYSTEM INSTANCES (1)\n"),
+            "{out}"
+        );
+        assert!(out.contains("?/s  core/sys:?  Unknown"), "{out}");
+    }
 }

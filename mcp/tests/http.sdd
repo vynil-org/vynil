@@ -98,3 +98,8 @@ Scenario: Endpoint de métriques
   When `GET /metrics` sur @build_metrics_app
   Then `200`, content-type `text/plain` contenant `0.0.4`, corps Prometheus contenant un compteur émis
   Test: metrics_returns_200_with_prometheus_content_type, metrics_body_is_valid_prometheus_text
+
+Scenario: app_state_debug_masks_static_token
+  Given un @AppState dont la config porte un `static_token`
+  When il est formaté avec `{:?}`
+  Then le secret n'apparaît pas

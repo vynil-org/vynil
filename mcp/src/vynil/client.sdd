@@ -101,7 +101,8 @@ Raises:
   @VynilClient::new échoue si @kube::Client::try_default ne trouve ni configuration in-cluster ni
     kubeconfig valide.
   @VynilClient::upsert_instance, @VynilClient::delete_instance et @VynilClient::annotate_instance
-    exécutent `unreachable!()` (panic) sur un `kind` hors des trois valeurs — aucune erreur typée.
+    rendent une erreur @anyhow (`unknown instance kind '{kind}': …`) sur un `kind` hors des trois valeurs,
+    avant tout appel réseau ; aucun panic.
   @VynilClient::wait_for_instance_deletion ne rend jamais d'erreur : @DeleteWaitOutcome encode les
     trois issues.
 
@@ -174,14 +175,10 @@ Tasks:
   [ ] Couvrir par des tests les scénarios ci-dessous : le fichier n'a aucun test aujourd'hui (le
       @VynilClient exige un client kube ; prévoir un double @tower / mock HTTP pour @kube::Client, ou
       extraire les parties pures — dérivation du statut de Job, filtre d'événements, filtre de logs).
-  [!] @VynilClient::upsert_instance, @VynilClient::delete_instance et @VynilClient::annotate_instance
-      paniquent (`unreachable!()`) sur un `kind` inconnu, alors que @VynilClient::instance_exists et
-      @VynilClient::get_instance_conditions le tolèrent (`false` / @None). La sécurité dépend de la
-      validation en amont dans chaque outil : confirmer qu'elle est systématique, ou rendre une erreur typée.
-  [!] Le commentaire doc de @VynilClient::annotate_instance dit « via Server-Side Apply » alors que le
-      corps (et son commentaire interne) utilise un JSON Merge Patch.
-  [!] Le commentaire de @VynilClient::get_install_job_logs dit « most recent pod (or first failed one) » mais
-      seul le pod le plus récent est retenu ; aucun traitement spécifique du pod échoué.
+  [x] @VynilClient::upsert_instance, @VynilClient::delete_instance et @VynilClient::annotate_instance
+      rendent une erreur (@instance_kind_name / @unknown_kind) sur un `kind` inconnu au lieu de paniquer.
+  [x] Le commentaire doc de @VynilClient::annotate_instance indique désormais JSON Merge Patch.
+  [x] Le commentaire de @VynilClient::get_install_job_logs indique que seul le pod le plus récent est lu.
   [?] @VynilClient::wait_for_fresh_job : la signature rend @Result mais le sondage n'échoue jamais (les
       erreurs sont avalées) ; décider d'un @Result inutile ou d'une erreur après N échecs consécutifs.
   [?] @VynilClient::wait_for_instance_deletion ignore sans journal les échecs de `get_job_run`.
@@ -284,3 +281,10 @@ Scenario: Unknown kind is tolerated by read helpers
   When @VynilClient::instance_exists et @VynilClient::get_instance_conditions sont appelés
   Then ils rendent `Ok(false)` et `Ok(None)` ; mais @VynilClient::upsert_instance paniquerait
   Aucun test mappé n'existe.
+
+Scenario: Unknown kind is an error for write helpers
+  Given un @VynilClient hors ligne et un `kind` inconnu
+  When `upsert_instance`, `delete_instance` ou `annotate_instance` est appelé
+  Then un @anyhow::Error nommant le `kind` est rendu, sans panic ni appel réseau
+  Test : `upsert_unknown_kind_is_an_error`, `delete_unknown_kind_is_an_error`,
+    `annotate_unknown_kind_is_an_error`, `instance_kind_names_are_resolved` (module `tests` du fichier).

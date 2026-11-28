@@ -215,24 +215,25 @@ fn build_packages_output(
 }
 
 /// Check if a search word matches any searchable field of a package.
+/// The word must already be lowercase ([`apply_search`] lowercases it).
 fn package_matches_word(entry: &RawPackageEntry, word: &str) -> bool {
-    let word = word.to_lowercase();
     let name_lower = entry.pkg.metadata.name.to_lowercase();
     let cat_lower = entry.pkg.metadata.category.to_lowercase();
     let desc_lower = entry.pkg.metadata.description.to_lowercase();
 
-    name_lower.contains(&word) || cat_lower.contains(&word) || desc_lower.contains(&word)
+    name_lower.contains(word) || cat_lower.contains(word) || desc_lower.contains(word)
 }
 
-/// Dedup entries by (category, name, tag, description), keeping highest maturity jukebox.
-/// When same maturity, merge jukebox names.
+/// Dedup entries by (type, category, name, tag, description), keeping highest maturity jukebox.
+/// When same maturity, merge jukebox names. The result is sorted by (type, category, name, tag).
 fn dedup_entries(entries: Vec<RawPackageEntry>) -> Vec<DedupedEntry> {
-    use std::collections::HashMap;
+    use std::collections::BTreeMap;
 
-    let mut groups: HashMap<String, Vec<RawPackageEntry>> = HashMap::new();
+    let mut groups: BTreeMap<String, Vec<RawPackageEntry>> = BTreeMap::new();
     for entry in entries {
         let key = format!(
-            "{}/{}/{}|{}",
+            "{}|{}/{}/{}|{}",
+            type_rank(&entry.pkg.metadata.usage),
             entry.pkg.metadata.category,
             entry.pkg.metadata.name,
             entry.pkg.tag,
@@ -269,6 +270,14 @@ fn dedup_entries(entries: Vec<RawPackageEntry>) -> Vec<DedupedEntry> {
             }
         })
         .collect()
+}
+
+const fn type_rank(usage: &VynilPackageType) -> u8 {
+    match usage {
+        VynilPackageType::Tenant => 0,
+        VynilPackageType::System => 1,
+        VynilPackageType::Service => 2,
+    }
 }
 
 const fn maturity_rank(maturity: JukeBoxMaturity) -> u8 {
@@ -374,8 +383,10 @@ mod tests {
             "main",
             JukeBoxMaturity::Stable,
         );
-        assert!(package_matches_word(&entry, "PDF"));
-        assert!(package_matches_word(&entry, "STIRLING"));
+        let (matched, _) = apply_search(vec![entry.clone()], Some("PDF"));
+        assert_eq!(matched.len(), 1);
+        let (matched, _) = apply_search(vec![entry], Some("STIRLING"));
+        assert_eq!(matched.len(), 1);
     }
 
     #[test]
@@ -517,11 +528,8 @@ mod tests {
         ];
 
         // "pdf tools" should match only stirling-pdf (has both words)
-        let words = ["pdf".to_string(), "tools".to_string()];
-        let matched: Vec<_> = entries
-            .iter()
-            .filter(|e| words.iter().all(|w| package_matches_word(e, w)))
-            .collect();
+        let (matched, fallback) = apply_search(entries.to_vec(), Some("pdf tools"));
+        assert!(!fallback);
         assert_eq!(matched.len(), 1);
         assert_eq!(matched[0].pkg.metadata.name, "stirling-pdf");
     }
@@ -556,19 +564,40 @@ mod tests {
         ];
 
         // "mail pdf" - no single package has both words → OR fallback
-        let words = ["mail".to_string(), "pdf".to_string()];
-        assert!(
-            !entries
-                .iter()
-                .any(|e| words.iter().all(|w| package_matches_word(e, w)))
-        );
+        let (matched, fallback) = apply_search(entries.to_vec(), Some("mail pdf"));
+        assert!(fallback);
+        assert_eq!(matched.len(), 2); // stirling-pdf and maildev
+    }
 
-        assert_eq!(
-            entries
-                .iter()
-                .filter(|e| words.iter().any(|w| package_matches_word(e, w)))
-                .count(),
-            2
-        ); // stirling-pdf and maildev
+    #[test]
+    fn dedup_output_is_sorted_and_deterministic() {
+        let mk = |n: &str| make_entry(n, "apps", "d", "1.0", "main", JukeBoxMaturity::Stable);
+        let result = dedup_entries(vec![mk("zeta"), mk("alpha"), mk("mid")]);
+        let names: Vec<_> = result.iter().map(|e| e.pkg.metadata.name.as_str()).collect();
+        assert_eq!(names, ["alpha", "mid", "zeta"]);
+    }
+
+    #[test]
+    fn dedup_keeps_distinct_types_apart() {
+        let mut system = make_entry("pkg", "apps", "d", "1.0", "main", JukeBoxMaturity::Stable);
+        system.pkg.metadata.usage = VynilPackageType::System;
+        let tenant = make_entry("pkg", "apps", "d", "1.0", "main", JukeBoxMaturity::Stable);
+        let result = dedup_entries(vec![system, tenant]);
+        assert_eq!(result.len(), 2);
+    }
+
+    #[test]
+    fn search_lowercases_words() {
+        let entries = vec![make_entry(
+            "stirling-pdf",
+            "apps",
+            "PDF tools",
+            "1.0",
+            "main",
+            JukeBoxMaturity::Stable,
+        )];
+        let (matched, fallback) = apply_search(entries, Some("PDF STIRLING"));
+        assert_eq!(matched.len(), 1);
+        assert!(!fallback);
     }
 }

@@ -63,7 +63,8 @@ Depends on:
 
 Tasks:
   [x] Comportement HTTP couvert par ./../tests/http.sdd.
-  [?] Le @Debug d'@AppState affiche la config entière, dont `static_token` : décider du masquage.
+  [x] Le @Debug d'@AppState affiche la config, dont le @Debug manuel masque `static_token` et
+      `local_jwt_signing_secret` (test app_state_debug_masks_static_token).
   [?] Le label `path` des métriques est le chemin brut : sûr tant que les routes sont statiques ;
       à revoir si des routes paramétrées sont ajoutées.
   [ ] Aucun test unitaire direct de @spawn_metrics_server (bind échoué).

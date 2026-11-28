@@ -38,7 +38,7 @@ Exposes:
     expired token », `JwksFetchFailed` « could not fetch JWKS from identity provider »,
     `KeyNotFound` « signing key not found in JWKS », `UnsupportedAlgorithm` « unsupported
     signing algorithm (RS256 required) », `InsufficientPermissions` « insufficient permissions
-    — check group membership in Authentik ».
+    — check your group membership ».
   @IntoResponse for @AuthError — rendu avec `public_url` absent (défaut localhost).
   @require_auth — `pub async fn(State<AppState>, Request, Next) -> Response`, le middleware.
 
@@ -54,7 +54,7 @@ Returns:
     réussissent, avec un @AuthInfo inséré ; sinon la réponse d'erreur (voir Raises).
   Ordre de décision, le premier qui s'applique gagne :
     1. `no_auth` : @AuthInfo `dev-no-auth`, @AccessLevel::Admin, aucun jeton lu.
-    2. `static_token` défini : jeton Bearer requis ; égal (@==) au secret → `static-token`,
+    2. `static_token` défini : jeton Bearer requis ; égal (comparaison en temps constant) au secret → `static-token`,
       Admin ; sinon @AuthError::InvalidToken. Aucun contrôle de groupes.
     3. `local_jwt` : jeton Bearer validé par @AuthState::validate_local_token puis
       @AuthState::check_access ; sujet = `sub`.
@@ -125,12 +125,12 @@ Depends on:
   Versions : voir /mcp/Cargo.toml.
 
 Tasks:
-  [!] Le jeton statique est comparé avec `==` (non constant-time) ; risque d'attaque par
-      timing, le mode est annoncé comme dev/démo.
-  [!] `check_access` : si `auth_groups_admin` ou `auth_groups_read` est vide, le découpage
-      produit `[""]` ; un jeton portant un groupe vide recevrait alors l'accès.
-  [!] Le message de @AuthError::InsufficientPermissions cite « Authentik », propre à un
-      fournisseur d'identité, et est renvoyé au client dans `error_description`.
+  [x] Le jeton statique est comparé en temps constant (@constant_time_eq : longueur puis XOR
+      cumulatif ; test constant_time_eq_compares_exactly).
+  [x] `check_access` ignore les groupes vides (config filtrée, groupes du jeton trimés/filtrés ;
+      test empty_configured_group_never_matches).
+  [x] Message de @AuthError::InsufficientPermissions neutre (test
+      insufficient_permissions_message_is_neutral).
   [!] @AuthError n'a pas d'identifiant stable `VMP-xxx` (règle produit) ; seul `VMP-120` et
       l'invariant `VMP-130` (commentaire sur l'en-tête `WWW-Authenticate`) existent dans le fichier.
   [!] Un `kid` inconnu après un cache valide donne @AuthError::KeyNotFound sans rafraîchissement
@@ -216,3 +216,18 @@ Scenario: no_auth bypasses everything
   When @require_auth s'exécute
   Then la couche suivante est appelée avec @AuthInfo `dev-no-auth` Admin
   No mapped test exists.
+
+Scenario: empty_configured_group_never_matches
+  Given des groupes configurés vides et un jeton portant un groupe vide
+  When check_access s'exécute
+  Then le résultat est @AuthError::InsufficientPermissions
+
+Scenario: insufficient_permissions_message_is_neutral
+  Given @AuthError::InsufficientPermissions
+  When son message est lu
+  Then il ne cite aucun produit
+
+Scenario: constant_time_eq_compares_exactly
+  Given des paires d'octets égales, différentes, de longueurs différentes
+  When constant_time_eq compare
+  Then seule la paire égale donne vrai

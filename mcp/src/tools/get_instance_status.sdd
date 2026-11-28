@@ -66,7 +66,8 @@ Handles:
     `READY` ; sinon (y compris `Ready` à `False` ou `Ready` absente) → `NOT READY`.
   Conditions attendues (@get_expected_condition_types) : `tenant` et `service` attendent, dans
     l'ordre, `Ready`, `Installed`, `TofuInstalled`, `BeforeApplied`, `VitalApplied`, `ScalableApplied`,
-    `OtherApplied`, `RhaiApplied`, `PostApplied`.
+    `OtherApplied`, `RhaiApplied`, `PostApplied` ; `system` attend `Ready`, `Installed`, `AgentStarted`,
+    `CrdApplied`, `TofuInstalled`, `SystemApplied`, `RhaiApplied` ; toute autre valeur : aucune.
   Diagnostics (@append_diagnostics), seulement si une condition est `False`, chaque section étant
     omise si elle est vide :
     `Install job logs ({kind}--{namespace}--{name} in {vynil_namespace})`,
@@ -96,12 +97,12 @@ Depends on:
     `get_service_instance`, `get_install_job_logs`, `get_controller_logs`, `get_warning_events`.
 
 Tasks:
-  [ ] Écrire les tests des scénarios ci-dessous (aucun test unitaire ne vit dans ce fichier).
-  [!] @get_expected_condition_types ne gère que `tenant` et `service` et fait `unreachable!()` pour
-      toute autre valeur : `kind = "system"` passe la validation et @fetch_instance, puis déclenche un
-      panic dès qu'une SystemInstance existe. L'outil est donc inutilisable pour `system`.
-  [!] @summarize_status contient une seconde boucle (`Ready` à `False` → `NOT READY`) redondante : elle
-      renvoie la même valeur que le repli final.
+  [ ] Tests des scénarios nécessitant un cluster (paramètres, introuvable, échec cluster, diagnostics) :
+      seuls les helpers purs (@get_expected_condition_types, @format_conditions, @summarize_status) sont
+      testés (module `tests` du fichier).
+  [x] @get_expected_condition_types gère désormais `system` (conditions réelles d'une SystemInstance) ;
+      plus aucun `unreachable!()` : une valeur inconnue (inatteignable après validation) rend une liste vide.
+  [x] La seconde boucle redondante de @summarize_status est supprimée (résultat inchangé).
   [?] Une condition `Unknown` est rendue `✗` sans message et ne déclenche pas les diagnostics.
       Décider si c'est voulu.
   [?] @fetch_instance traite toute valeur inconnue comme `service` (branche `_`), alors que la
@@ -158,8 +159,10 @@ Scenario: Empty conditions give Unknown
 Scenario: System kind
   Given `kind = system` et une SystemInstance existante
   When @call s'exécute
-  Then le comportement actuel est un panic (voir le `[!]` de Tasks) ; le comportement attendu reste à décider
-  Aucun test mappé n'existe.
+  Then le rapport est rendu sans panic, avec les conditions attendues d'une SystemInstance (`AgentStarted`,
+    `CrdApplied`, `SystemApplied`… marquées `(pending)` si absentes) et sans services publiés
+  Tests : `system_kind_expects_system_conditions`, `system_conditions_render_pending_ones`,
+    `unknown_kind_expects_no_condition`, `summarize_status_cases` (module `tests` du fichier).
 
 Scenario: Tool description mentions options
   Given le schéma publié par `tools/list`

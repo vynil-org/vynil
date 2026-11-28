@@ -46,8 +46,8 @@ Raises:
 
 Handles:
   Parcours (@call) : pour chaque jukebox (nom vide si absent), ignoré s'il ne correspond pas au filtre
-    `jukebox` ou s'il n'a pas de `status` ; pour chaque paquet du statut, correspondance si
-    `metadata.name == name`, ou `{category}/{name} == name`, ou `name == metadata.category` ;
+    `jukebox` ou s'il n'a pas de `status` ; pour chaque paquet du statut, correspondance (@name_matches) si
+    `metadata.name == name` ou `{category}/{name} == name` (jamais par catégorie seule) ;
     le filtre `category` écarte ensuite les paquets d'une autre catégorie.
   Prérequis (@format_requirement), une ligne par entrée :
     - SystemPackage : vérification dans les SystemInstances de tous les namespaces
@@ -84,9 +84,8 @@ Depends on:
 
 Tasks:
   [ ] Écrire les tests des scénarios ci-dessous.
-  [!] La condition `name == pkg.metadata.category` fait correspondre TOUS les paquets d'une catégorie
-      quand le nom demandé est un nom de catégorie : le commentaire du code ne mentionne que `category/name`
-      ou `name`. Probable erreur ; à confirmer.
+  [x] Corrigé : @name_matches ne compare plus le nom demandé à la catégorie ; seuls `name` et `category/name`
+      correspondent.
   [?] La vérification des prérequis SystemPackage/Service lit les instances de tous les namespaces
       (`list_*_instances(None)`) ; un service installé dans un namespace sans rapport est compté comme
       satisfait. Décider si un périmètre est nécessaire.
@@ -136,3 +135,9 @@ Scenario: Option description
   When @describe_option les décrit
   Then la première donne `(integer)` avec `3 — d` et la seconde `(string)` avec `default "x"`
   Aucun test mappé n'existe.
+
+Scenario: Name matching never matches a category alone
+  Given un nom demandé égal à une catégorie, ou à `category/name`
+  When @name_matches s'exécute
+  Then le nom de catégorie seul ne correspond à aucun paquet ; `name` et `category/name` correspondent
+  Tests : `name_matches_bare_name_and_full_name`, `category_name_does_not_match_its_packages`.

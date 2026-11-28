@@ -15,7 +15,7 @@ pub fn oauth_metadata_url(public_url: Option<&str>) -> String {
     format!("{base}/.well-known/oauth-protected-resource")
 }
 
-#[derive(Parser, Debug, Clone)]
+#[derive(Parser, Clone)]
 #[command(
     name = "vynil-mcp",
     about = "MCP HTTP Streamable server — OAuth2/OIDC secured"
@@ -67,7 +67,7 @@ pub struct Config {
 
     /// Address for the internal metrics server exposing GET /metrics (Prometheus format).
     /// Intentionally separate from the MCP port so it is never reachable from the internet.
-    /// Omit to disable the metrics server entirely.
+    /// Defaults to `0.0.0.0:9090`; the metrics server cannot be disabled.
     #[arg(long, default_value = "0.0.0.0:9090", env = "METRICS_LISTEN")]
     pub metrics_listen: String,
 
@@ -123,6 +123,42 @@ pub struct Config {
     pub mcp_namespace: Option<String>,
 }
 
+/// Split a comma-separated group list, trimming and dropping empty elements.
+fn split_groups(raw: &str) -> Vec<&str> {
+    raw.split(',').map(str::trim).filter(|g| !g.is_empty()).collect()
+}
+
+/// Secrets (`static_token`, `local_jwt_signing_secret`) are masked.
+impl std::fmt::Debug for Config {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mask = |o: &Option<String>| o.as_ref().map(|_| "<redacted>");
+        f.debug_struct("Config")
+            .field("listen", &self.listen)
+            .field("tls_cert", &self.tls_cert)
+            .field("tls_key", &self.tls_key)
+            .field("oidc_issuer", &self.oidc_issuer)
+            .field("oidc_audience", &self.oidc_audience)
+            .field("auth_groups_admin", &self.auth_groups_admin)
+            .field("auth_groups_read", &self.auth_groups_read)
+            .field("no_auth", &self.no_auth)
+            .field("public_url", &self.public_url)
+            .field("oidc_ca_cert", &self.oidc_ca_cert)
+            .field("metrics_listen", &self.metrics_listen)
+            .field("otel_endpoint", &self.otel_endpoint)
+            .field("static_token", &mask(&self.static_token))
+            .field("vynil_namespace", &self.vynil_namespace)
+            .field("local_jwt", &self.local_jwt)
+            .field("local_jwt_signing_secret", &mask(&self.local_jwt_signing_secret))
+            .field("local_jwt_issuer", &self.local_jwt_issuer)
+            .field("local_jwt_audience", &self.local_jwt_audience)
+            .field("local_jwt_ttl_secs", &self.local_jwt_ttl_secs)
+            .field("local_jwt_secret_admin", &self.local_jwt_secret_admin)
+            .field("local_jwt_secret_read", &self.local_jwt_secret_read)
+            .field("mcp_namespace", &self.mcp_namespace)
+            .finish()
+    }
+}
+
 impl Config {
     /// Parse CLI/env and validate the resulting configuration.
     ///
@@ -171,12 +207,14 @@ impl Config {
         Ok(())
     }
 
+    #[must_use]
     pub fn admin_groups(&self) -> Vec<&str> {
-        self.auth_groups_admin.split(',').map(str::trim).collect()
+        split_groups(&self.auth_groups_admin)
     }
 
+    #[must_use]
     pub fn read_groups(&self) -> Vec<&str> {
-        self.auth_groups_read.split(',').map(str::trim).collect()
+        split_groups(&self.auth_groups_read)
     }
 }
 
@@ -219,6 +257,25 @@ mod tests {
     #[test]
     fn read_groups_multiple() {
         assert_eq!(base().read_groups(), vec!["kubernetes-view", "kubernetes-edit"]);
+    }
+
+    #[test]
+    fn empty_groups_are_filtered() {
+        let mut c = base();
+        c.auth_groups_admin = String::new();
+        c.auth_groups_read = " , ,a,, ".into();
+        assert_eq!(c.admin_groups(), Vec::<&str>::new());
+        assert_eq!(c.read_groups(), vec!["a"]);
+    }
+
+    #[test]
+    fn debug_masks_secrets() {
+        let mut c = base();
+        c.static_token = Some("s3cret-token".into());
+        c.local_jwt_signing_secret = Some("s3cret-sign".into());
+        let d = format!("{c:?}");
+        assert!(!d.contains("s3cret-token") && !d.contains("s3cret-sign"));
+        assert!(d.contains("redacted"));
     }
 
     #[test]

@@ -162,7 +162,7 @@ pub async fn handle(
                 "force_package_scan" => {
                     crate::tools::force_package_scan::call(req.id, args, &state, &auth).await
                 }
-                _ => JsonRpcResponse::err(req.id, -32601, format!("Unknown tool: {tool_name}")),
+                _ => JsonRpcResponse::err(req.id, -32602, format!("Unknown tool: {tool_name}")),
             }
         }
         _ => JsonRpcResponse::err(req.id, -32601, format!("Method not found: {}", req.method)),

@@ -51,10 +51,7 @@ pub async fn call(id: Option<Value>, params: Value, state: &AppState, _auth: &Au
             continue;
         };
         for pkg in &status.packages {
-            // Match by full name "category/name" or just "name"
-            let full = format!("{}/{}", pkg.metadata.category, pkg.metadata.name);
-            let name_match = pkg.metadata.name == name || full == name || name == pkg.metadata.category;
-            if !name_match {
+            if !name_matches(&name, &pkg.metadata.category, &pkg.metadata.name) {
                 continue;
             }
             if let Some(ref fc) = filter_category
@@ -110,6 +107,15 @@ pub async fn call(id: Option<Value>, params: Value, state: &AppState, _auth: &Au
     let output = build_package_info_output(jukebox_name, pkg, type_label, state).await;
 
     JsonRpcResponse::tool_ok(id, output)
+}
+
+/// A requested name matches a package by its bare name or its full `category/name`
+/// (never by category alone).
+fn name_matches(requested: &str, category: &str, pkg_name: &str) -> bool {
+    pkg_name == requested
+        || requested
+            .split_once('/')
+            .is_some_and(|(c, n)| c == category && n == pkg_name)
 }
 
 /// Build the detailed package-info text output.
@@ -321,4 +327,21 @@ fn describe_option(val: &Value) -> (String, String) {
     }
     // Simple value (the default itself)
     ("string".into(), format!("default \"{val}\""))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn name_matches_bare_name_and_full_name() {
+        assert!(name_matches("vaultwarden", "apps", "vaultwarden"));
+        assert!(name_matches("apps/vaultwarden", "apps", "vaultwarden"));
+    }
+
+    #[test]
+    fn category_name_does_not_match_its_packages() {
+        assert!(!name_matches("apps", "apps", "vaultwarden"));
+        assert!(!name_matches("other/vaultwarden", "apps", "vaultwarden"));
+    }
 }

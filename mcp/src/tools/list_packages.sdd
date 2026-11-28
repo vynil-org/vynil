@@ -64,7 +64,7 @@ Handles:
 Must:
   Journaliser `tool called` (info, `tool = "list_packages"`) à chaque appel.
   Valider `category` avant d'interroger le cluster ; comparer `category` au `metadata.usage` du paquet.
-  Dédupliquer par la clé (catégorie, nom, tag, description) — le type n'en fait pas partie ; dans un
+  Dédupliquer par la clé (type, catégorie, nom, tag, description) ; sortie triée par cette clé ; dans un
     groupe, ne garder que les jukeboxes de rang de maturité maximal (`Stable` 3 > `Beta` 2 > `Alpha` 1),
     triés alphabétiquement, sans doublon, joints par `, ` ; le paquet représentant est celui de la
     première entrée du groupe.
@@ -82,18 +82,14 @@ Depends on:
     @std::fmt::Write, @std::collections::{BTreeMap, BTreeSet, HashMap}, @tracing.
 
 Tasks:
-  [ ] Compléter les tests : @call, @apply_search, @build_packages_output et la validation de `category`
-      n'ont pas de test ; les tests existants n'exercent que @package_matches_word, @dedup_entries et
-      @maturity_rank, et recalculent eux-mêmes les modes ET / OU au lieu d'appeler @apply_search.
-  [!] @dedup_entries groupe dans un @HashMap puis itère `into_values()` : l'ordre des paquets au sein
-      d'un type est non déterministe d'un appel à l'autre. Trier (par nom complet) ou documenter.
-  [!] Dans @dedup_entries, le paquet représentant est celui de la première entrée du groupe, mais la
-      clé n'inclut ni le type, ni les fonctionnalités, ni les prérequis : deux paquets de même
-      (catégorie, nom, tag, description) et de types différents fusionnent sous le type du premier.
+  [ ] Compléter les tests : @call, @build_packages_output et la validation de `category` n'ont pas de
+      test (@apply_search est désormais exercé par `search_and_mode`, `search_or_fallback`).
+  [x] @dedup_entries groupe dans un @BTreeMap : sortie triée de façon déterministe par (type, catégorie,
+      nom, tag, description).
+  [x] La clé de dédup inclut le type : deux paquets de types différents ne fusionnent plus.
   [?] `n jukebox(es)` compte les JukeBox filtrés par nom, pas ceux contribuant des paquets ; avec
       `category` ou `search`, le décompte peut être trompeur.
-  [?] @package_matches_word met le mot en minuscules alors que @apply_search l'a déjà fait (double
-      conversion inoffensive).
+  [x] Double conversion supprimée : @package_matches_word attend un mot déjà en minuscules.
   [?] `_auth` ignoré et sortie non bornée : confirmer que la lecture globale du catalogue est voulue.
   [?] `unreachable!()` dans le filtre `category` et dans @dedup_entries (groupe vide) : inatteignables
       aujourd'hui, mais des paniques si les invariants changent.
@@ -105,7 +101,7 @@ Done when:
 Scenario: search matches name
   Given un paquet `stirling-pdf`
   When @package_matches_word est appelé avec `pdf` puis `stirling`
-  Then il rend `true` les deux fois
+  Then il rend `true` les deux fois (mots en minuscules)
   Test : `search_matches_name`.
 
 Scenario: search matches description
@@ -116,8 +112,8 @@ Scenario: search matches description
 
 Scenario: search is case insensitive
   Given un paquet `stirling-pdf` de description `PDF tools`
-  When @package_matches_word est appelé avec `PDF` puis `STIRLING`
-  Then il rend `true`
+  When @apply_search est appelé avec `PDF` puis `STIRLING`
+  Then le paquet est retenu les deux fois
   Test : `search_case_insensitive`.
 
 Scenario: search no match
@@ -160,14 +156,13 @@ Scenario: search and mode
   Given trois paquets dont un seul contient à la fois `pdf` et `tools`
   When la recherche `pdf tools` est évaluée en mode ET
   Then seul `stirling-pdf` correspond
-  Test : `search_and_mode` (n'appelle que @package_matches_word, pas @apply_search).
+  Test : `search_and_mode` (via @apply_search).
 
 Scenario: search or fallback
   Given trois paquets et la recherche `mail pdf` dont aucun paquet ne contient les deux mots
   When la recherche est évaluée
   Then le mode ET est vide et le repli OU rend deux paquets (`stirling-pdf` et `maildev`)
-  Test : `search_or_fallback` (n'appelle que @package_matches_word, pas @apply_search ni son
-    indicateur de repli).
+  Test : `search_or_fallback` (via @apply_search, indicateur de repli vérifié).
 
 Scenario: Invalid category is rejected before any query
   Given `params` `{"category":"bogus"}`
@@ -205,3 +200,21 @@ Scenario: Fallback banner
   When @call est appelé
   Then le texte commence par `No exact match. Showing packages matching at least one keyword:`
   Aucun test mappé n'existe.
+
+Scenario: dedup output is deterministic
+  Given trois paquets dans le désordre
+  When @dedup_entries est appelé
+  Then le résultat est trié par nom
+  Test : `dedup_output_is_sorted_and_deterministic`.
+
+Scenario: dedup keeps distinct types apart
+  Given deux paquets de même (catégorie, nom, tag, description) mais de types différents
+  When @dedup_entries est appelé
+  Then deux résultats sont rendus
+  Test : `dedup_keeps_distinct_types_apart`.
+
+Scenario: search lowercases words
+  Given la recherche `PDF STIRLING`
+  When @apply_search est appelé
+  Then `stirling-pdf` est retenu sans repli
+  Test : `search_lowercases_words`.

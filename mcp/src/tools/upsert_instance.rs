@@ -24,6 +24,8 @@ struct UpsertParams {
     category: String,
     package: String,
     options: Option<Value>,
+    /// `options` was supplied but normalized away (not an object, or an empty object).
+    options_ignored: bool,
     wait: bool,
     timeout_secs: u64,
 }
@@ -50,6 +52,7 @@ struct ReconcileParams<'a> {
     jukebox: &'a str,
     category: &'a str,
     package: &'a str,
+    notice: Option<&'a str>,
     timeout_secs: u64,
 }
 
@@ -145,6 +148,8 @@ fn parse_upsert_params(id: Option<Value>, params: &Value) -> Result<UpsertParams
         }
     });
 
+    let options_ignored = options.is_none() && params.get("options").is_some_and(|v| !v.is_null());
+
     let wait = params
         .get("wait")
         .and_then(serde_json::Value::as_bool)
@@ -163,6 +168,7 @@ fn parse_upsert_params(id: Option<Value>, params: &Value) -> Result<UpsertParams
         category,
         package,
         options,
+        options_ignored,
         wait,
         timeout_secs,
     })
@@ -171,13 +177,64 @@ fn parse_upsert_params(id: Option<Value>, params: &Value) -> Result<UpsertParams
 /// Check if a namespace has the tenant label required for `TenantInstance`.
 ///
 /// Returns `Ok(true)` if the label is present, `Ok(false)` if missing, and `Err` on API failure.
-async fn ensure_tenant_label(state: &AppState, namespace: &str) -> anyhow::Result<()> {
-    if !state.vynil.namespace_has_tenant_label(namespace).await? {
-        anyhow::bail!(
-            "VMP-205: Cannot install TenantInstance in namespace \"{namespace}\": namespace does not have the tenant label.\nThe tenant label key is: vynil.solidite.fr/tenant (or TENANT_LABEL env var on the cluster).\nLabel the namespace first, or use a namespace that already has this label.\nUse list_instances to see existing tenant namespaces."
+async fn ensure_tenant_label(state: &AppState, namespace: &str) -> anyhow::Result<bool> {
+    state.vynil.namespace_has_tenant_label(namespace).await
+}
+
+/// Map the tenant-label check to a response: `Ok(())` to continue, `Err(response)` otherwise.
+///
+/// A missing label is a refusal (`-32602`, `VMP-205`); an API failure is a tool error (`VMP-101`).
+fn tenant_label_gate(
+    id: Option<Value>,
+    namespace: &str,
+    check: anyhow::Result<bool>,
+) -> Result<(), JsonRpcResponse> {
+    match check {
+        Ok(true) => Ok(()),
+        Ok(false) => {
+            tracing::warn!("namespace missing tenant label for TenantInstance");
+            Err(JsonRpcResponse::err(
+                id,
+                -32602,
+                format!(
+                    "VMP-205: Cannot install TenantInstance in namespace \"{namespace}\": namespace does not have the tenant label.\nThe tenant label key is: vynil.solidite.fr/tenant (or TENANT_LABEL env var on the cluster).\nLabel the namespace first, or use a namespace that already has this label.\nUse list_instances to see existing tenant namespaces."
+                ),
+            ))
+        }
+        Err(e) => {
+            tracing::error!(err = %e, "failed to check namespace tenant label");
+            Err(JsonRpcResponse::tool_err(
+                id,
+                format!(
+                    "VMP-101: Failed to check the tenant label of namespace \"{namespace}\": {e}\n\
+                     Check that the MCP server has access to the Kubernetes API and try again."
+                ),
+            ))
+        }
+    }
+}
+
+/// Explain which supplied parameters were not applied, if any.
+///
+/// `forced_reinstall`: the instance already existed and no usable `options` were given, so only the
+/// reinstall annotation was set. `options_ignored`: `options` was given but is not a non-empty object.
+fn ignored_params_notice(forced_reinstall: bool, options_ignored: bool) -> Option<String> {
+    let mut parts = Vec::new();
+    if forced_reinstall {
+        parts.push(
+            "the instance already exists and no options were given: only a reinstall was forced, \
+             'jukebox', 'category' and 'package' were NOT applied to the existing instance"
+                .to_string(),
         );
     }
-    Ok(())
+    if options_ignored {
+        parts.push("'options' was ignored because it is not a non-empty object".to_string());
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(format!("Note: {}.", parts.join("; ")))
+    }
 }
 
 /// Decide whether to force-reinstall (via annotation) or apply the full spec.
@@ -191,11 +248,7 @@ async fn apply_force_reinstall_or_spec(
     namespace: &str,
     spec: &UpsertSpec<'_>,
 ) -> anyhow::Result<bool> {
-    let instance_existed = state
-        .vynil
-        .instance_exists(kind, name, namespace)
-        .await
-        .unwrap_or(false);
+    let instance_existed = state.vynil.instance_exists(kind, name, namespace).await?;
     let force_reinstall = instance_existed && spec.options.is_none();
 
     if force_reinstall {
@@ -242,24 +295,36 @@ async fn check_package_response(state: &AppState, parsed: &UpsertParams) -> Resu
     }
 }
 
-/// Build `ReconcileParams` and wait for the reconciliation job.
-async fn wait_for_reconciliation_if_requested(state: &AppState, parsed: &UpsertParams) -> JsonRpcResponse {
+/// Read the install job reference BEFORE any write, so that a job started (and finished) by this
+/// upsert is seen as fresh rather than taken as the baseline.
+async fn read_baseline_job(state: &AppState, parsed: &UpsertParams) -> Option<crate::vynil::types::JobRun> {
     let job_name = VynilClient::install_job_name(&parsed.kind, &parsed.namespace, &parsed.name);
-    let baseline_job = state
+    state
         .vynil
         .get_job_run(&state.vynil.vynil_namespace, &job_name)
         .await
-        .unwrap_or(None);
+        .unwrap_or(None)
+}
+
+/// Build `ReconcileParams` and wait for the reconciliation job (the caller checked `wait`).
+async fn wait_after_write(
+    state: &AppState,
+    parsed: &UpsertParams,
+    baseline_job: Option<&crate::vynil::types::JobRun>,
+    notice: Option<&str>,
+) -> JsonRpcResponse {
+    let job_name = VynilClient::install_job_name(&parsed.kind, &parsed.namespace, &parsed.name);
     wait_for_reconciliation(state, &ReconcileParams {
         id: parsed.id.clone(),
         job_name: &job_name,
-        baseline_job: baseline_job.as_ref(),
+        baseline_job,
         kind: &parsed.kind,
         name: &parsed.name,
         namespace: &parsed.namespace,
         jukebox: &parsed.jukebox,
         category: &parsed.category,
         package: &parsed.package,
+        notice,
         timeout_secs: parsed.timeout_secs,
     })
     .await
@@ -279,12 +344,9 @@ pub async fn call(id: Option<Value>, params: Value, state: &AppState, auth: &Aut
 
     // Validate tenant namespace label.
     if parsed.kind == "tenant" {
-        match ensure_tenant_label(state, &parsed.namespace).await {
-            Ok(()) => {}
-            Err(e) => {
-                tracing::warn!(err = %e, "namespace missing tenant label for TenantInstance");
-                return JsonRpcResponse::err(parsed.id.clone(), -32602, e.to_string());
-            }
+        let check = ensure_tenant_label(state, &parsed.namespace).await;
+        if let Err(resp) = tenant_label_gate(parsed.id.clone(), &parsed.namespace, check) {
+            return resp;
         }
     }
 
@@ -311,37 +373,52 @@ pub async fn call(id: Option<Value>, params: Value, state: &AppState, auth: &Aut
     // (b) a second Server-Side Apply with the same field manager that omits the
     // annotation would strip the force-reinstall annotation we just set. So in that
     // case we ONLY set the annotation and let the operator pick it up.
-    match apply_force_reinstall_or_spec(state, &parsed.kind, &parsed.name, &parsed.namespace, &spec).await {
-        Ok(applied) => {
-            // If we force-reinstalled, wait for the new reconcile triggered by the annotation.
-            if applied && parsed.wait {
-                return wait_for_reconciliation_if_requested(state, &parsed).await;
-            }
-        }
+    // The install job reference must be read before the write (see `read_baseline_job`).
+    let baseline_job = if parsed.wait {
+        read_baseline_job(state, &parsed).await
+    } else {
+        None
+    };
+
+    let forced_reinstall = match apply_force_reinstall_or_spec(
+        state,
+        &parsed.kind,
+        &parsed.name,
+        &parsed.namespace,
+        &spec,
+    )
+    .await
+    {
+        Ok(applied) => applied,
         Err(e) => {
             tracing::error!(err = %e, "failed to upsert instance");
             return JsonRpcResponse::tool_err(
                 parsed.id.clone(),
                 format!(
                     "VMP-101: Failed to create or update instance: {e}\n\
-                     Check the MCP server's Kubernetes API access and try again. \
-                     If the error persists, check the Vynil operator logs."
+                         Check the MCP server's Kubernetes API access and try again. \
+                         If the error persists, check the Vynil operator logs."
                 ),
             );
         }
-    }
+    };
+    let notice = ignored_params_notice(forced_reinstall, parsed.options_ignored);
 
-    // Wait for reconciliation if requested.
+    // Wait for reconciliation if requested (single wait).
     if parsed.wait {
-        return wait_for_reconciliation_if_requested(state, &parsed).await;
+        return wait_after_write(state, &parsed, baseline_job.as_ref(), notice.as_deref()).await;
     }
 
-    let output = format!(
+    let mut output = format!(
         "Instance {}/{} ({}) — upsert applied.\n\
          Package: {}/{} from jukebox \"{}\"\n\n\
          The Vynil operator will now reconcile the instance. Use get_instance_status to monitor progress.",
         parsed.namespace, parsed.name, parsed.kind, parsed.category, parsed.package, parsed.jukebox,
     );
+    if let Some(n) = notice {
+        output.push_str("\n\n");
+        output.push_str(&n);
+    }
 
     JsonRpcResponse::tool_ok(parsed.id, output)
 }
@@ -409,7 +486,7 @@ async fn wait_for_reconciliation(state: &AppState, params: &ReconcileParams<'_>)
                 format!(
                     "Instance {}/{} ({}) — install job completed after {}s.\n\
                      Package: {}/{} from jukebox \"{}\"\n\n\
-                     {}",
+                     {}{}",
                     params.namespace,
                     params.name,
                     params.kind,
@@ -417,7 +494,8 @@ async fn wait_for_reconciliation(state: &AppState, params: &ReconcileParams<'_>)
                     params.category,
                     params.package,
                     params.jukebox,
-                    format_conditions_summary(&conditions)
+                    format_conditions_summary(&conditions),
+                    params.notice.map_or_else(String::new, |n| format!("\n{n}")),
                 ),
             )
         }
@@ -519,4 +597,87 @@ async fn check_package_exists(
         }
     }
     Ok(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text(resp: &JsonRpcResponse) -> String {
+        resp.result.as_ref().map_or_else(String::new, |r| {
+            r["content"][0]["text"].as_str().unwrap_or_default().to_string()
+        })
+    }
+
+    fn parse_ok(p: &Value) -> UpsertParams {
+        parse_upsert_params(None, p).unwrap_or_else(|_| unreachable!("params are valid in this test"))
+    }
+
+    fn base_params() -> Value {
+        serde_json::json!({
+            "kind": "system", "name": "n", "namespace": "ns",
+            "jukebox": "j", "category": "c", "package": "p"
+        })
+    }
+
+    #[test]
+    fn options_normalization() {
+        let mut p = base_params();
+        p["options"] = serde_json::json!({});
+        let parsed = parse_ok(&p);
+        assert!(parsed.options.is_none());
+        assert!(parsed.options_ignored);
+
+        p["options"] = serde_json::json!("x");
+        let parsed = parse_ok(&p);
+        assert!(parsed.options.is_none());
+        assert!(parsed.options_ignored);
+
+        p["options"] = serde_json::json!({"a": 1});
+        let parsed = parse_ok(&p);
+        assert!(parsed.options.is_some());
+        assert!(!parsed.options_ignored);
+
+        let parsed = parse_ok(&base_params());
+        assert!(!parsed.options_ignored);
+    }
+
+    #[test]
+    fn tenant_label_present_continues() {
+        assert!(tenant_label_gate(None, "ns", Ok(true)).is_ok());
+    }
+
+    #[test]
+    fn tenant_label_missing_is_protocol_refusal() {
+        let resp = tenant_label_gate(None, "ns", Ok(false))
+            .err()
+            .unwrap_or_else(|| unreachable!());
+        let err = resp.error.unwrap_or_else(|| unreachable!());
+        assert_eq!(err.code, -32602);
+        assert!(err.message.starts_with("VMP-205"));
+    }
+
+    #[test]
+    fn tenant_label_api_failure_is_tool_error() {
+        let resp = tenant_label_gate(None, "ns", Err(anyhow::anyhow!("boom")))
+            .err()
+            .unwrap_or_else(|| unreachable!());
+        assert!(resp.error.is_none());
+        assert_eq!(
+            resp.result.as_ref().map(|r| r["isError"].clone()),
+            Some(Value::Bool(true))
+        );
+        assert!(text(&resp).starts_with("VMP-101"));
+    }
+
+    #[test]
+    fn notice_reports_ignored_parameters() {
+        assert!(ignored_params_notice(false, false).is_none());
+        let n = ignored_params_notice(true, false).unwrap_or_default();
+        assert!(n.contains("NOT applied"));
+        let n = ignored_params_notice(false, true).unwrap_or_default();
+        assert!(n.contains("'options' was ignored"));
+        let n = ignored_params_notice(true, true).unwrap_or_default();
+        assert!(n.contains("NOT applied") && n.contains("'options' was ignored"));
+    }
 }

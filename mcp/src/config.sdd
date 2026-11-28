@@ -18,7 +18,7 @@ References:
 Exposes:
   @DEFAULT_PUBLIC_URL — constante `http://localhost:3000`, URL publique quand `public_url` est absente.
   @oauth_metadata_url — fonction `(Option<&str>) -> String`.
-  @Config — `pub struct` dérivant @clap::Parser, @Debug, @Clone ; nom de commande `vynil-mcp`.
+  @Config — `pub struct` dérivant @clap::Parser, @Clone, avec @Debug manuel masquant `static_token` et `local_jwt_signing_secret` ; nom de commande `vynil-mcp`.
   Champs (flag long = nom du champ en kebab-case ; env ; défaut) :
     `listen` @String ; `MCP_LISTEN` ; `0.0.0.0:3000`.
     `tls_cert` @Option<@String> ; `MCP_TLS_CERT` ; absent.
@@ -44,7 +44,7 @@ Exposes:
     `mcp_namespace` @Option<@String> ; `POD_NAMESPACE` ; absent.
   @Config::parse_and_validate — `parse` puis `validate`, renvoie @anyhow::Result<@Config>.
   @Config::validate — `&self -> @anyhow::Result<()>`.
-  @Config::admin_groups, @Config::read_groups — `&self -> Vec<&str>`.
+  @Config::admin_groups, @Config::read_groups — `&self -> Vec<&str>`, sans éléments vides.
 
 Accepts:
   L'argv et l'environnement du processus (via clap) ; pour @oauth_metadata_url, une URL
@@ -54,8 +54,8 @@ Returns:
   @oauth_metadata_url renvoie `<base>/.well-known/oauth-protected-resource`, où `base` est
     l'URL fournie ou @DEFAULT_PUBLIC_URL, débarrassée de tous ses `/` finaux.
   @Config::admin_groups / @Config::read_groups découpent le champ texte sur `,` et appliquent
-    @str::trim à chaque élément, sans filtrer les éléments vides (une chaîne vide donne un
-    seul élément vide).
+    @str::trim à chaque élément puis écartent les éléments vides (une chaîne vide donne une
+    liste vide).
 
 Raises:
   @Config::validate renvoie une erreur @anyhow dans les cas suivants (premier cas qui matche) :
@@ -91,19 +91,15 @@ Tasks:
   [x] Tests unitaires existants : groupes, validation par mode, URL de métadonnées.
   [!] Les erreurs OIDC (issuer/audience) n'ont pas d'identifiant `VMP-xxx`, contrairement aux
       deux erreurs local JWT et à la règle « chaque erreur produit porte un identifiant stable ».
-  [!] La doc de `metrics_listen` dit « Omit to disable the metrics server entirely » alors que
-      l'option a un défaut `0.0.0.0:9090` et que ./main.rs la parse toujours : aucune voie
-      de désactivation n'existe.
+  [x] La doc de `metrics_listen` corrigée : défaut `0.0.0.0:9090`, désactivation impossible.
   [!] @Config::parse_and_validate n'a aucun appelant (./main.rs appelle `parse` et `validate`
       séparément pour initialiser la télémétrie entre les deux) : code mort.
   [?] `static_token` prime sur `local_jwt` et OIDC dans `validate` : confirmer qu'un token
       statique défini par erreur en prod ne doit pas être refusé en plus du simple `warn`.
   [?] `no_auth` et `local_jwt` sont des flags de présence : `NO_AUTH`/`LOCAL_JWT` acceptent
       les littéraux booléens de clap ; confirmer la rigueur voulue (cf. spec Config du serveur).
-  [?] @Config dérive @Debug et `AppState` le logue : `static_token` apparaîtrait en clair
-      dans tout `{:?}` de la config ; décider d'un masquage.
-  [?] `admin_groups` ne filtre pas les éléments vides : `AUTH_GROUPS_ADMIN=""` produirait
-      un groupe vide ; confirmer le comportement d'autorisation en aval.
+  [x] @Debug de @Config manuel : secrets masqués (test debug_masks_secrets).
+  [x] `admin_groups`/`read_groups` filtrent les éléments vides (test empty_groups_are_filtered).
 
 Scenario: Groupe unique
   Given `auth_groups_admin` vaut `kubernetes-admin`
@@ -116,6 +112,18 @@ Scenario: Groupes multiples
   When @Config::read_groups est appelé
   Then le résultat est `["kubernetes-view", "kubernetes-edit"]`
   Test: read_groups_multiple
+
+Scenario: Groupes vides filtrés
+  Given `auth_groups_admin` vaut `` et `auth_groups_read` vaut ` , ,a,, `
+  When @Config::admin_groups et @Config::read_groups sont appelés
+  Then les résultats sont `[]` et `["a"]`
+  Test: empty_groups_are_filtered
+
+Scenario: Debug masque les secrets
+  Given `static_token` et `local_jwt_signing_secret` définis
+  When la config est formatée avec `{:?}`
+  Then aucun des deux secrets n'apparaît
+  Test: debug_masks_secrets
 
 Scenario: Groupes rognés
   Given `auth_groups_read` vaut ` group-a , group-b `
