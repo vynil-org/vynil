@@ -79,7 +79,7 @@ Tasks:
       tests HTTP dans ./../tests/http.sdd.
   [?] `protocolVersion` figé à `2024-11-05` sans négociation avec la version demandée par le
       client (`params` ignoré dans @handle_initialize).
-  [!] `tools/call` : `-32601` pour un tool inconnu alors que MCP préconise `-32602` (paramètres invalides).
+  [x] `tools/call` : tool inconnu renvoie désormais `-32602` (Invalid params, préconisé par MCP).
   [!] Les erreurs « Method not found » et « Unknown tool » n'ont pas d'identifiant `VMP-xxx`.
   [!] La doc de @DEFAULT_PUBLIC_URL (dans ./config.rs) évoque `mcp::oauth_metadata`, cohérent ;
       mais un JSON-RPC invalide (hors `ping`) produit le rejet axum, pas une erreur `-32700/-32600`.
@@ -107,7 +107,7 @@ Scenario: Sept tools listés
 Scenario: Tool inconnu
   Given `tools/call` avec `name` `foo`
   When le handler répond
-  Then HTTP `200`, `error.code` -32601, message contenant `Unknown tool: foo`, pas de `result`
+  Then HTTP `200`, `error.code` -32602, message contenant `Unknown tool: foo`, pas de `result`
   Test: tools_call_unknown_tool_returns_error
 
 Scenario: Méthode inconnue

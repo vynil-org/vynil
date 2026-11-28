@@ -19,7 +19,7 @@ References:
 
 Exposes:
   @call(id, params, state, _auth) — async, seul item public ; rend une @JsonRpcResponse.
-  Privés : @instances_or_error, @build_instances_output, @format_instance_line,
+  Privés : @instances_or_error, @display_lines, @build_instances_output, @format_instance_line,
     @format_system_instance_line, @format_service_instance_line, @summarize_status,
     @summarize_status_generic, @summarize_status_service, @tenant_is_ready, @system_is_ready,
     @service_is_ready.
@@ -35,7 +35,7 @@ Accepts:
 Returns:
   Succès : @JsonRpcResponse::tool_ok avec un texte, jamais d'erreur JSON-RPC.
   En-tête : `Instances ({total} total):` ou, avec `errors_only`, `Failing instances ({total} total):`,
-    où `total` est le nombre d'instances listées AVANT filtrage `errors_only`.
+    où `total` est le nombre d'instances affichées (APRÈS filtrage `errors_only`).
   Sections, dans l'ordre fixe `TENANT INSTANCES ({n})`, `SYSTEM INSTANCES ({n})`,
     `SERVICE INSTANCES ({n})`, chacune seulement si non vide après filtrage, où `{n}` compte les
     lignes affichées. Une ligne d'instance : `  {ns}/{name}  {catégorie}/{paquet}:{tag}  {état}`,
@@ -44,9 +44,9 @@ Returns:
   `état` est @summarize_conditions des conditions du statut, ou `Unknown` si l'instance n'a pas de statut.
   Sans aucune section : `No instances found.` ou, avec `errors_only`,
     `No failing instances found — all instances are Ready.` (précédés d'une ligne vide, après l'en-tête).
-  Avec `kind` fourni et zéro instance listée : message court
-    `No {tenant|system|service} instances found.` — ou `No failing {kind} instances found.` avec
-    `errors_only` — sans en-tête.
+  Avec `kind` fourni et zéro instance affichée (aucune instance, ou toutes `Ready` avec `errors_only`) :
+    message court `No {tenant|system|service} instances found.` — ou `No failing {kind} instances found.`
+    avec `errors_only` — sans en-tête.
 
 Raises:
   `kind` fourni et hors des trois valeurs : erreur JSON-RPC code `-32602`, message
@@ -85,15 +85,11 @@ Depends on:
 Tasks:
   [ ] Écrire les tests des scénarios ci-dessous : le fichier n'a aucun test aujourd'hui (le cœur est
       couvert indirectement, au mieux, par ../../tests/http.rs qui ne vérifie que le schéma de l'outil).
-      @build_instances_output est pur et directement testable ; @call demande un @VynilClient mockable.
-  [!] Avec `errors_only`, le `total` de l'en-tête compte toutes les instances listées, pas seulement les
-      en échec : « Failing instances (12 total) » peut s'afficher au-dessus de deux lignes.
-  [!] Avec `kind` et `errors_only`, le court-circuit « No failing {kind} instances found. » ne se produit
-      que si la sorte n'a AUCUNE instance ; si toutes sont `Ready`, on tombe dans le chemin long
-      (`Failing instances (N total):` puis `No failing instances found — all instances are Ready.`),
-      d'où deux formulations pour « rien en échec ».
-  [!] Un `kind` hors périmètre exécute `unreachable!()` dans le court-circuit si la validation était
-      contournée ; inatteignable aujourd'hui car @call valide d'abord.
+      @build_instances_output (pur, testé) prend désormais `kind: Option<&str>` et non `total` ; @call demande un @VynilClient mockable.
+  [x] Avec `errors_only`, le `total` de l'en-tête compte les instances affichées (après filtrage).
+  [x] Avec `kind` et `errors_only`, le message court « No failing {kind} instances found. » sort aussi
+      quand toutes les instances de la sorte sont `Ready`.
+  [x] Plus d'`unreachable!()` : le message court est formé directement depuis `kind` (déjà validé).
   [?] `_auth` ignoré : aucun filtrage des instances par tenant ni par niveau d'accès, alors que
       `upsert_instance` contrôle le label de tenant du namespace et que `delete_instance` /
       `force_package_scan` exigent `Admin`. Confirmer que la lecture globale est voulue pour tout
@@ -120,7 +116,7 @@ Scenario: All kinds listed in fixed order
   When @call est appelé
   Then la sortie commence par `Instances ({total} total):` suivi des sections `TENANT INSTANCES`,
     `SYSTEM INSTANCES`, `SERVICE INSTANCES` dans cet ordre
-  Aucun test mappé n'existe.
+  Test : `all_kinds_listed_in_fixed_order_with_blank_lines` (module `tests` du fichier).
 
 Scenario: Kind filter queries a single kind
   Given `params` `{"kind":"system"}`
@@ -150,27 +146,28 @@ Scenario: Missing metadata and status degrade to placeholders
 Scenario: errors_only keeps only non-ready instances
   Given deux instances `Ready` et une `NOT READY — Installed: boom`, avec `errors_only` à `true`
   When @call est appelé
-  Then l'en-tête est `Failing instances (3 total):` et seule l'instance en échec est listée
-  Aucun test mappé n'existe.
+  Then l'en-tête est `Failing instances (1 total):` et seule l'instance en échec est listée
+  Test : `errors_only_keeps_only_non_ready_instances` (module `tests` du fichier).
 
 Scenario: errors_only with nothing failing
   Given uniquement des instances `Ready`, avec `errors_only` à `true` et sans `kind`
   When @call est appelé
   Then la sortie se termine par `No failing instances found — all instances are Ready.`
-  Aucun test mappé n'existe.
+  Test : `errors_only_with_nothing_failing` (module `tests` du fichier).
 
 Scenario: Filtered kind with no instance
   Given `params` `{"kind":"service"}` et aucune @ServiceInstance
   When @call est appelé
   Then le texte est `No service instances found.` (ou `No failing service instances found.` avec
-    `errors_only`)
-  Aucun test mappé n'existe.
+    `errors_only`, y compris quand toutes les instances de la sorte sont `Ready`)
+  Tests : `filtered_kind_without_instance_gives_short_message`,
+    `filtered_kind_all_ready_with_errors_only_gives_short_message` (module `tests` du fichier).
 
 Scenario: No instances at all
   Given aucun filtre et aucune instance
   When @call est appelé
   Then le texte est `Instances (0 total):` puis une ligne vide et `No instances found.`
-  Aucun test mappé n'existe.
+  Test : `no_instances_at_all` (module `tests` du fichier).
 
 Scenario: Cluster failure becomes a tool error
   Given un listage qui échoue

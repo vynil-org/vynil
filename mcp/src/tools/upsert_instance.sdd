@@ -46,24 +46,25 @@ Returns:
 Raises:
   Erreurs de protocole : `-32003` `VMP-301` (non administrateur, vérifié en premier) ; `-32602` `VMP-201`
     (paramètre requis absent, `kind` invalide) ; `-32602` `VMP-202` (paquet absent du jukebox, renvoie vers
-    `list_packages`) ; `-32602` pour `tenant` sans étiquette de namespace (message `VMP-205`) ET aussi pour
-    tout échec de lecture du namespace (voir Tasks).
-  Erreurs d'outil : `VMP-101` (vérification du paquet impossible, création/mise à jour ou attente en
+    `list_packages`) ; `-32602` pour `tenant` sans étiquette de namespace (message `VMP-205`) (l'échec de lecture du namespace est une erreur d'outil `VMP-101`).
+  Erreurs d'outil : `VMP-101` (lecture du namespace ou de l'instance, vérification du paquet impossible, création/mise à jour ou attente en
     erreur), `VMP-401`, `VMP-402`.
 
 Handles:
   Étiquette tenant (@ensure_tenant_label), seulement pour `kind = tenant` : si `namespace_has_tenant_label`
-    est faux → erreur `VMP-205` expliquant la clé `vynil.solidite.fr/tenant` ; une erreur de l'API est
-    propagée telle quelle.
+    est faux → erreur `VMP-205` expliquant la clé `vynil.solidite.fr/tenant` ; une erreur de l'API
+    donne une erreur d'outil `VMP-101` (@tenant_label_gate).
   Existence du paquet (@check_package_exists / @check_package_response) : le paquet est trouvé si un jukebox
     de même nom a un `status` contenant `category` et `name` égaux ; sinon `VMP-202`.
-  Choix d'application (@apply_force_reinstall_or_spec) : l'existence de l'instance est lue (erreur →
-    considérée inexistante) ; si elle existe ET `options` est absent → annotation
+  Choix d'application (@apply_force_reinstall_or_spec) : l'existence de l'instance est lue (erreur propagée) ; si elle existe ET `options` est absent → annotation
     `vynil.solidite.fr/force-reinstall = "true"` SEULE, sans réappliquer la spec (retour `true`) ; sinon
     @apply_instance_spec applique `{jukebox, category, package}` plus `options` s'il est présent (retour
     `false`).
-  Attente (@wait_for_reconciliation_if_requested) : lit la référence du job d'install (erreur ignorée)
-    puis appelle @wait_for_reconciliation, intervalle 5 s, échéance `timeout`.
+  Attente (@wait_after_write, seulement si `wait`) : la référence du job d'install est lue AVANT l'écriture
+    (@read_baseline_job, erreur ignorée) ; après l'écriture, @wait_for_reconciliation, intervalle 5 s,
+    échéance `timeout`.
+  Note de paramètres ignorés (@ignored_params_notice) : ajoutée à la réponse (sans `wait` et job `Completed`)
+    quand une réinstallation seule a été forcée ou qu'`options` a été ignoré.
 
 Must:
   L'accès administrateur est vérifié avant la validation des paramètres.
@@ -86,27 +87,18 @@ Depends on:
 
 Tasks:
   [ ] Écrire les tests des scénarios ci-dessous.
-  [!] Structure incohérente après refactor : @call attend deux fois. Quand @apply_force_reinstall_or_spec
-      renvoie `true` et que `wait` est vrai, la première attente retourne ; dans le cas `false`, c'est la
-      seconde attente qui s'exécute. Le bloc `if applied && parsed.wait` est donc redondant avec le bloc
-      `if parsed.wait` final (comportement observable identique : une seule attente), et le nom
-      @wait_for_reconciliation_if_requested ne vérifie pas `wait` lui-même.
-  [!] La référence du job d'install (@wait_for_reconciliation_if_requested) est lue APRÈS l'écriture (spec
-      ou annotation), alors que `./delete_instance.sdd` et `./force_package_scan.sdd` la lisent avant
-      d'agir : un job démarré et terminé entre-temps devient la « référence » et l'attente peut expirer en
-      `VMP-401` ; le commentaire sur la fraîcheur du run n'est pas respecté ici.
-  [!] La doc de @ensure_tenant_label dit « Returns Ok(true)/Ok(false) » alors que la fonction renvoie
-      `anyhow::Result<()>` ; et @call convertit toute erreur (y compris un échec de l'API Kubernetes) en
-      erreur de protocole `-32602` avec le message brut, au lieu d'un `VMP-101` d'outil.
+  [x] Double attente corrigée : une seule attente (`wait_after_write`), appelée seulement si `wait`.
+  [x] La référence du job d'install est lue AVANT l'écriture (`read_baseline_job`), comme delete_instance /
+      force_package_scan.
+  [x] @ensure_tenant_label renvoie `Result<bool>` (doc alignée) ; @tenant_label_gate distingue refus
+      (`-32602` `VMP-205`) et échec d'API (erreur d'outil `VMP-101`).
   [!] Les structures @UpsertParams, @UpsertSpec et @ReconcileParams dupliquent les mêmes champs ;
       @UpsertParams porte l'`id` JSON-RPC (donnée de transport) parmi des paramètres métier, et
       @ReconcileParams le recopie.
-  [?] Instance existante sans `options` : seule l'annotation est posée, `jukebox`/`category`/`package` fournis
-      ne sont pas appliqués (changer de paquet sans option est silencieusement ignoré) ; confirmer.
-  [?] Une erreur de `instance_exists` est avalée (`false`) : l'instance est alors réappliquée sans la
-      réinstallation, sans trace.
-  [?] `options` non objet ou objet vide est ignoré sans avertissement, ce qui déclenche la réinstallation
-      forcée sur une instance existante ; décider si un objet vide doit vider les options.
+  [x] Comportement conservé mais plus silencieux : la réponse porte une note (@ignored_params_notice) quand
+      `jukebox`/`category`/`package` ne sont pas appliqués (réinstallation seule) ou quand `options` est ignoré
+      (non objet ou `{}`). Vider les options via `{}` reste non supporté (décision à part).
+  [x] Une erreur de `instance_exists` est propagée (erreur d'outil `VMP-101`).
   [?] `VMP-202` (paquet absent) est une erreur de protocole `-32602` ici alors que `./get_package_info.sdd`
       renvoie une erreur d'outil `VMP-202` ; harmoniser ou confirmer.
   [?] @format_conditions_summary duplique la logique d'icônes de @format_conditions de
@@ -133,14 +125,27 @@ Scenario: Missing or invalid parameters
 Scenario: Options normalization
   Given `options` valant `{}`, une chaîne ou un objet non vide
   When @parse_upsert_params s'exécute
-  Then les deux premiers donnent `options` absent et le troisième est conservé
-  Aucun test mappé n'existe.
+  Then les deux premiers donnent `options` absent (et `options_ignored`) et le troisième est conservé
+  Test : `options_normalization`.
+
+Scenario: Tenant label gate
+  Given le résultat de la vérification d'étiquette : présente, absente, échec d'API
+  When @tenant_label_gate s'exécute
+  Then suite normale, erreur `-32602` `VMP-205`, erreur d'outil `VMP-101`
+  Tests : `tenant_label_present_continues`, `tenant_label_missing_is_protocol_refusal`,
+    `tenant_label_api_failure_is_tool_error`.
+
+Scenario: Ignored parameters are reported
+  Given une réinstallation forcée et/ou un `options` ignoré
+  When @ignored_params_notice s'exécute
+  Then une note `Note: …` nomme les paramètres non appliqués ; sinon aucune note
+  Test : `notice_reports_ignored_parameters`.
 
 Scenario: Tenant namespace without label
   Given `kind = tenant` et un namespace sans l'étiquette tenant
   When @call s'exécute
   Then la réponse est l'erreur `-32602` portant le message `VMP-205` et aucune écriture n'a lieu
-  Aucun test mappé n'existe.
+  Test : `tenant_label_missing_is_protocol_refusal` (partie @tenant_label_gate ; le reste sans cluster non testé).
 
 Scenario: Unknown package
   Given un paquet absent du jukebox

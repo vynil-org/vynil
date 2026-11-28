@@ -397,7 +397,7 @@ async fn tools_call_unknown_tool_returns_error() {
     let resp = app.oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
     let json = body_json(resp.into_body()).await;
-    assert_eq!(json["error"]["code"], -32601);
+    assert_eq!(json["error"]["code"], -32602);
     assert!(
         json["error"]["message"]
             .as_str()
@@ -586,4 +586,17 @@ fn offline_vynil_client(namespace: &str) -> vynil_mcp::vynil::VynilClient {
     let config = kube::Config::new("http://127.0.0.1:1".parse().expect("static uri"));
     let client = kube::Client::try_from(config).expect("offline kube client");
     vynil_mcp::vynil::VynilClient::from_client(client, namespace.to_owned())
+}
+
+#[tokio::test]
+async fn app_state_debug_masks_static_token() {
+    let base = no_auth_state();
+    let mut cfg = (*base.config).clone();
+    cfg.static_token = Some("s3cret-token".into());
+    let state = AppState {
+        config: Arc::new(cfg),
+        auth: base.auth.clone(),
+        vynil: base.vynil,
+    };
+    assert!(!format!("{state:?}").contains("s3cret-token"));
 }

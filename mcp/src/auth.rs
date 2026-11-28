@@ -236,14 +236,27 @@ impl AuthState {
         let admins = self.config.admin_groups();
         let readers = self.config.read_groups();
 
-        if groups.iter().any(|g| admins.iter().any(|a| *a == g)) {
+        let groups: Vec<&str> = groups
+            .iter()
+            .map(|g| g.trim())
+            .filter(|g| !g.is_empty())
+            .collect();
+        if groups.iter().any(|g| admins.iter().any(|a| a == g)) {
             return Ok(AccessLevel::Admin);
         }
-        if groups.iter().any(|g| readers.iter().any(|r| *r == g)) {
+        if groups.iter().any(|g| readers.iter().any(|r| r == g)) {
             return Ok(AccessLevel::Read);
         }
         Err(AuthError::InsufficientPermissions)
     }
+}
+
+/// Constant-time equality (length compared first, then cumulative XOR).
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
 // ── Claims ───────────────────────────────────────────────────────────────────
@@ -283,7 +296,7 @@ pub enum AuthError {
     KeyNotFound,
     #[error("unsupported signing algorithm (RS256 required)")]
     UnsupportedAlgorithm,
-    #[error("insufficient permissions — check group membership in Authentik")]
+    #[error("insufficient permissions — check your group membership")]
     InsufficientPermissions,
 }
 
@@ -355,7 +368,7 @@ async fn authenticate(state: &AppState, mut req: Request, next: Next) -> Result<
                 metrics::counter!("mcp_auth_errors_total", "reason" => "missing_token").increment(1);
                 AuthError::MissingToken
             })?;
-        if token == expected.as_str() {
+        if constant_time_eq(token.as_bytes(), expected.as_bytes()) {
             req.extensions_mut().insert(AuthInfo {
                 subject: "static-token".into(),
                 access: AccessLevel::Admin,
@@ -467,6 +480,36 @@ mod tests {
             sub: "user@example.com".into(),
             groups: Some(groups.iter().map(std::string::ToString::to_string).collect()),
         }
+    }
+
+    #[test]
+    fn empty_configured_group_never_matches() {
+        let auth = make_auth("", " ");
+        assert!(matches!(
+            auth.check_access(&claims(&[""])),
+            Err(AuthError::InsufficientPermissions)
+        ));
+        assert!(matches!(
+            auth.check_access(&claims(&["  "])),
+            Err(AuthError::InsufficientPermissions)
+        ));
+    }
+
+    #[test]
+    fn insufficient_permissions_message_is_neutral() {
+        assert!(
+            !AuthError::InsufficientPermissions
+                .to_string()
+                .contains("Authentik")
+        );
+    }
+
+    #[test]
+    fn constant_time_eq_compares_exactly() {
+        assert!(constant_time_eq(b"abc", b"abc"));
+        assert!(!constant_time_eq(b"abc", b"abd"));
+        assert!(!constant_time_eq(b"abc", b"abcd"));
+        assert!(constant_time_eq(b"", b""));
     }
 
     #[test]

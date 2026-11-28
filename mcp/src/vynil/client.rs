@@ -144,16 +144,12 @@ impl VynilClient {
     ///
     /// # Errors
     ///
-    /// Returns an error if the Kubernetes API call fails.
+    /// Returns an error if `kind` is unknown or the Kubernetes API call fails.
     pub async fn upsert_instance(&self, kind: &str, name: &str, ns: &str, spec_json: Value) -> Result<()> {
+        let kind_name = instance_kind_name(kind)?;
         let manifest = serde_json::json!({
             "apiVersion": "vynil.solidite.fr/v1",
-            "kind": match kind {
-                "tenant" => "TenantInstance",
-                "system" => "SystemInstance",
-                "service" => "ServiceInstance",
-                _ => unreachable!(),
-            },
+            "kind": kind_name,
             "metadata": { "name": name, "namespace": ns },
             "spec": spec_json,
         });
@@ -171,7 +167,7 @@ impl VynilClient {
                 let api: Api<ServiceInstance> = Api::namespaced(self.client.clone(), ns);
                 api.patch(name, &pp, &Patch::Apply(&manifest)).await?;
             }
-            _ => unreachable!(),
+            _ => return Err(unknown_kind(kind)),
         }
         Ok(())
     }
@@ -180,7 +176,7 @@ impl VynilClient {
     ///
     /// # Errors
     ///
-    /// Returns an error if the Kubernetes API call fails.
+    /// Returns an error if `kind` is unknown or the Kubernetes API call fails.
     pub async fn delete_instance(&self, kind: &str, name: &str, ns: &str) -> Result<bool> {
         use kube::api::DeleteParams;
         match kind {
@@ -208,13 +204,14 @@ impl VynilClient {
                     Err(e) => Err(e.into()),
                 }
             }
-            _ => unreachable!(),
+            _ => Err(unknown_kind(kind)),
         }
     }
 
     /// Fetch logs from the install job for an instance.
     /// Jobs are in `vynil_namespace`, named `{kind}--{instance_ns}--{instance_name}`.
-    /// Returns lines from the most recent pod of that job (errors prioritized).
+    /// Returns lines from the most recent pod of that job (only that pod is read; a failed pod is not
+    /// given priority).
     ///
     /// # Errors
     ///
@@ -240,7 +237,7 @@ impl VynilClient {
         let lp = ListParams::default().labels(&format!("job-name={job_name}"));
         let pods = pod_api.list(&lp).await?;
 
-        // Pick the most recent pod (or first failed one)
+        // Pick the most recent pod (no special handling of failed pods)
         let pod = pods.items.into_iter().max_by_key(|p| {
             p.metadata
                 .creation_timestamp
@@ -660,11 +657,11 @@ impl VynilClient {
         }
     }
 
-    /// Add an annotation to an instance's metadata via Server-Side Apply.
+    /// Add an annotation to an instance's metadata via a JSON Merge Patch (RFC 7386).
     ///
     /// # Errors
     ///
-    /// Returns an error if the Kubernetes API call fails.
+    /// Returns an error if `kind` is unknown or the Kubernetes API call fails.
     pub async fn annotate_instance(
         &self,
         kind: &str,
@@ -699,8 +696,72 @@ impl VynilClient {
                 let api: Api<ServiceInstance> = Api::namespaced(self.client.clone(), ns);
                 api.patch(name, &pp, &Patch::Merge(&manifest)).await?;
             }
-            _ => unreachable!(),
+            _ => return Err(unknown_kind(kind)),
         }
         Ok(())
+    }
+}
+
+/// Error for an instance `kind` outside `tenant`, `system`, `service`.
+fn unknown_kind(kind: &str) -> anyhow::Error {
+    anyhow::anyhow!("unknown instance kind '{kind}': must be one of 'tenant', 'system', 'service'")
+}
+
+/// Resolve the CRD kind name for an instance `kind` (`tenant`, `system`, `service`).
+fn instance_kind_name(kind: &str) -> Result<&'static str> {
+    match kind {
+        "tenant" => Ok("TenantInstance"),
+        "system" => Ok("SystemInstance"),
+        "service" => Ok("ServiceInstance"),
+        _ => Err(unknown_kind(kind)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Client pointing at an unreachable address: any network call would fail with a transport
+    /// error, so an error message naming the kind proves the rejection happened before it.
+    fn offline_client() -> VynilClient {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let config = kube::Config::new("http://127.0.0.1:1".parse().expect("static uri"));
+        let client = Client::try_from(config).expect("offline kube client");
+        VynilClient::from_client(client, "vynil-system".into())
+    }
+
+    #[tokio::test]
+    async fn upsert_unknown_kind_is_an_error() {
+        let err = offline_client()
+            .upsert_instance("bogus", "n", "ns", serde_json::json!({}))
+            .await
+            .expect_err("unknown kind must be rejected");
+        assert!(err.to_string().contains("bogus"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn delete_unknown_kind_is_an_error() {
+        let err = offline_client()
+            .delete_instance("bogus", "n", "ns")
+            .await
+            .expect_err("unknown kind must be rejected");
+        assert!(err.to_string().contains("bogus"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn annotate_unknown_kind_is_an_error() {
+        let err = offline_client()
+            .annotate_instance("bogus", "n", "ns", "k", "v")
+            .await
+            .expect_err("unknown kind must be rejected");
+        assert!(err.to_string().contains("bogus"), "{err}");
+    }
+
+    #[test]
+    fn instance_kind_names_are_resolved() {
+        assert_eq!(instance_kind_name("tenant").expect("tenant"), "TenantInstance");
+        assert_eq!(instance_kind_name("system").expect("system"), "SystemInstance");
+        assert_eq!(instance_kind_name("service").expect("service"), "ServiceInstance");
+        assert!(instance_kind_name("x").is_err());
     }
 }
