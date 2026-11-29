@@ -66,7 +66,7 @@ fn install_obj(obj, allow_cluster, namespace, force_ns) {
     } else {
         if obj.metadata.namespace != () {obj.metadata.namespace} else {namespace}
     };
-    let api = k8s_resource(obj.apiVersion, obj.kind, ns);
+    let api = k8s::resource(obj.apiVersion, obj.kind, ns);
     if api.exist() {
         if force_ns && api.scope != "cluster" {
             obj.metadata.namespace = ns;
@@ -129,7 +129,7 @@ fn install_allowed_obj(obj, allowed, namespace) {
     } else {
         namespace
     };
-    let api = k8s_resource(obj.apiVersion, obj.kind, ns);
+    let api = k8s::resource(obj.apiVersion, obj.kind, ns);
     if api.exist() {
         if api.scope != "cluster" {
             obj.metadata.namespace = ns;
@@ -178,11 +178,11 @@ fn remove(applied, previous, default_ns) {
         if ! applied.some(|n| n.kind == old.kind && n.namespace == old.namespace && n.name == old.name) {
             let ns = if old.namespace != () {old.namespace} else {default_ns};
             let api = if old.api_version != () {
-                k8s_resource(old.api_version, old.kind, ns)
+                k8s::resource(old.api_version, old.kind, ns)
             } else if old.apiVersion != () {
-                k8s_resource(old.apiVersion, old.kind, ns)
+                k8s::resource(old.apiVersion, old.kind, ns)
             } else {
-                k8s_resource(old.kind, ns)
+                k8s::resource(old.kind, ns)
             };
             if api.exist() {
                 try {

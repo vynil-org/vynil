@@ -10,7 +10,7 @@ fn run(instance, context) {
         if type_of(ctx) == "map" {
             context = ctx;
         }
-        update_k8s_crd_cache();
+        k8s::update_crd_cache();
         instance = get_system_instance(instance.metadata.namespace, instance.metadata.name);
     }
     if tfg::has_tofu_files(`${context.package_dir}/tofu`) {

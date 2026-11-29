@@ -191,7 +191,9 @@ Must:
     `http_put`, `http_delete`, `http_patch`, `get_service_instance`,
     `list_service_instances`, `get_system_instance`, `list_system_instances`,
     `get_tenant_instance`, `list_tenant_instances`, `get_jukebox`, `list_jukeboxes`,
-    `k8s_resource`, `k8s_raw`, `k8s_workload`.
+    `k8s_resource`, `k8s_raw`, `k8s_workload`. S'y ajoute l'orthographe qualifiée
+    `k8s::resource`, jugée sur l'espace de noms ET le nom (`resource` nu ou d'un autre espace
+    de noms n'est pas visé).
   @K8S_RESOURCE_PLURAL_KINDS, les 8 paires (pluriel, singulier) : `Deployments`/`Deployment`,
     `Endpoints`/`Endpoint`, `Issuers`/`Issuer`, `Namespaces`/`Namespace`, `Nodes`/`Node`,
     `Secrets`/`Secret`, `Services`/`Service`, `TenantInstances`/`TenantInstance` ; toute autre
@@ -309,33 +311,40 @@ Must:
     ligne du `try` à la fin du `catch` (@empty_catch_disabled), pas au-delà.
   — `rhai/wrong-api-mode` @Warn (codé en dur, sans lane) : @is_core_script(file) (nom de
     fichier exactement `build.rhai` ou `validate.rhai`, ou le texte lossy du chemin CONTIENT
-    `handlebars/helpers/`) ET un @Expr::FnCall nu (les appels de méthode ne comptent jamais)
-    dont le nom est dans @FULL_ONLY_FUNCTIONS.
+    `handlebars/helpers/`) ET un @Expr::FnCall (les appels de méthode ne comptent jamais)
+    dont le nom est dans @FULL_ONLY_FUNCTIONS, ou qui est `k8s::resource(...)` ; le message
+    nomme alors `k8s::resource`.
   — `rhai/wrong-package-type` @Warn (codé en dur, sans lane) : ne tourne QUE pour
     @VynilPackageType::System et PAS quand @file @starts_with `files/` ; marque la variable
     nue `tenant` (ligne = sa position) et les premières propriétés `context.<namespace|tenant>`
     (ligne = la position de la chaîne rhs, qui sur l'imbrication associative à droite de rhai
     s'ancre à la première propriété) — deux gabarits, listés dans `Example`.
   — `rhai/k8s-resource-plural` @Warn (sensible à la config, par ligne) : @Expr::FnCall nommé
-    `k8s_resource` avec un @Expr::StringConstant en POSITION D'ARGUMENT 1 égal à un membre
+    `k8s_resource`, ou `k8s::resource`, avec un @Expr::StringConstant en POSITION D'ARGUMENT 1 égal à un membre
     pluriel de la colonne ; la moitié singulière correspondante est citée comme correctif.
   — `rhai/prefer-module` @Warn (sensible à la config, par ligne) : @Expr::FnCall dont l'espace
     de noms est VIDE (appel nu, jamais `module::nom(...)`, jamais un appel de méthode) et dont
     le nom figure dans @MODULE_FUNCTIONS, sauf si ce même fichier définit une fonction de ce
     nom (c'est alors un appel à la fonction locale). Le message nomme l'appel nu et son
     équivalent qualifié (`json_encode(...)` → utiliser `core::json_encode(...)`). La table
-    ne couvre que ce qui a un jumeau module SANS double de test dans vynil-core : `core`
-    (`base64_encode`, `base64_decode`, `url_encode`, `json_encode`, `json_encode_escape`,
-    `json_decode`, `to_decimal`, `basename`, `dirname`, `regex_is_match`, `sleep`, `date_now`,
-    `glob`, `yaml_encode`, `yaml_decode`, `yaml_decode_multi`), `host` (`get_env`, `log_debug`,
-    `log_info`, `log_warn`, `log_error`, `file_read`, `file_write`, `file_copy`, `create_dir`,
-    `read_dir`, `is_file`, `is_dir`, `shell_run`, `shell_output`), `crypto` (`sha256`,
-    `crc32_hash`, `bcrypt_hash`, `new_argon`, `gen_private_key`) et les noms raccourcis
-    `semver_from` → `semver::from`, `gen_password` → `password::gen`, `gen_password_alphanum`
-    → `password::gen_alphanum`. Les noms de `http`, `k8s`, `s3` et `oci` n'y figurent PAS :
-    leurs modules de test n'ont pas de jumeau (vynil-core#47) ; la table s'étend quand ils en
-    auront. Le linter reste syntaxique : il ne vérifie pas que le module est enregistré, la
-    table est la politique de migration.
+    couvre les modules que les moteurs Vynil enregistrent (/common/src/rhaihandler.sdd) :
+    `core` (`base64_encode`, `base64_decode`, `url_encode`, `json_encode`,
+    `json_encode_escape`, `json_decode`, `to_decimal`, `basename`, `dirname`,
+    `regex_is_match`, `sleep`, `date_now`, `glob`, `yaml_encode`, `yaml_decode`,
+    `yaml_decode_multi`), `host` (`get_env`, `log_debug`, `log_info`, `log_warn`, `log_error`,
+    `file_read`, `file_write`, `file_copy`, `create_dir`, `read_dir`, `is_file`, `is_dir`,
+    `shell_run`, `shell_output`), `crypto` (`sha256`, `crc32_hash`, `bcrypt_hash`, `new_argon`,
+    `gen_private_key`), `http` (`headers_get`, `headers_has`, `json_subset`, `json_equal`),
+    `k8s` (`get_deployment`, `get_deamonset`, `get_statefulset`, `get_job`), `oci`
+    (`new_registry`, `get_auth_from_file`) et les noms raccourcis `semver_from` →
+    `semver::from`, `gen_password` → `password::gen`, `gen_password_alphanum` →
+    `password::gen_alphanum`, `new_http_client` et `new_client` → `http::new_client`,
+    `http_get_yaml` → `http::get_yaml`, `k8s_resource` → `k8s::resource`, `new_k8s_raw` →
+    `k8s::new_raw`, `update_k8s_crd_cache` → `k8s::update_crd_cache`, `s3_get_yaml` →
+    `s3::get_yaml`, `s3_list_keys` → `s3::list_keys`. Le linter reste syntaxique : il ne
+    vérifie pas que le module est enregistré par le moteur qui exécutera le script (le double
+    `http` n'a pas `get_yaml` et les moteurs mock n'ont pas `s3`), la table est la politique de
+    migration.
   — `rhai/context-hook-no-return` @Error (codé en dur, sans lane) : s'applique quand le texte
     lossy du chemin du fichier CONTIENT `context_` N'IMPORTE OÙ — délibérément PLUS LARGE que
     l'exclusion par PRÉFIXE DE NOM `context_` de @new : un fichier comme
@@ -401,11 +410,12 @@ Example:
     System packages cannot access context.{prop} (not available for type:system)
     Le message k8s entoure le fragment d'appel initial de backticks littéraux, puis continue
       hors de la portée ; la forme montrée est : `k8s_resource("Secrets", ...)` uses plural
-      kind; use "Secret" instead — pour la paire (Secrets, Secret)
+      kind; use "Secret" instead — pour la paire (Secrets, Secret), le fragment reprenant
+      `k8s::resource` quand c'est l'orthographe de l'appel
     Context hook must return the context
     Script {stem} defined but never imported — {stem} backticked
     Function {name} defined but never called — {name} backticked
-  Carte des tests unitaires (46 tests, 1 ignoré ; chaque suite construit le checker avec
+  Carte des tests unitaires (59 tests, 1 ignoré ; chaque suite construit le checker avec
   @LintConfig::default() et @script_dir @None sur le manifeste de fixture partagé, dont
   l'@usage est `system`) :
     syntax +/− : @rhai_syntax_error_detected, @valid_rhai_no_syntax_error
@@ -431,7 +441,8 @@ Example:
       @inline_disable_suppresses_unused_parameter
     unused-function +/entry-point clean : @unused_function_produces_warning,
       @run_function_not_flagged_as_unused
-    wrong-api-mode +/− : @full_api_in_core_script_warns, @full_api_in_lifecycle_script_ok
+    wrong-api-mode +/− : @full_api_in_core_script_warns, @full_api_in_lifecycle_script_ok,
+      @qualified_full_api_in_core_script_warns, @resource_of_another_namespace_is_not_a_k8s_resource
     wrong-package-type + pour tenant / context-namespace / context-tenant, propre cluster :
       @tenant_access_in_system_package_warns,
       @context_namespace_access_in_system_package_warns,
@@ -447,11 +458,13 @@ Example:
     empty-catch +/propre/directive : @empty_catch_warns, @non_empty_catch_no_warning,
       @inline_disable_suppresses_empty_catch
     k8s-resource-plural +/propre : @k8s_resource_plural_kind_produces_warning,
-      @k8s_resource_singular_kind_no_warning
+      @k8s_resource_singular_kind_no_warning,
+      @qualified_k8s_resource_plural_kind_produces_warning
     prefer-module +/propre/directive : @bare_module_function_produces_prefer_module_warning,
       @qualified_module_call_no_prefer_module_warning, @bare_semver_from_names_semver_from,
       @locally_defined_function_not_flagged_as_bare_module_function,
-      @http_and_k8s_names_not_flagged_as_bare_module_function,
+      @bare_client_names_name_their_module_spelling,
+      @shipped_scripts_call_module_functions_qualified,
       @inline_disable_suppresses_prefer_module
   Honnêteté des fixtures : les tests unitaires ne lisent QUE le contenu de `package.yaml` et
     les NOMS DE FICHIERS du répertoire scripts de ./../../tests/fixtures/lint/rhai-checks/ ;
@@ -534,7 +547,11 @@ Scenario: core-mode API policy
   Given un appel full-API sous un chemin `handlebars/helpers/` → le @Warn core-mode, ligne
     @None, immunisé contre config et directives ; le même appel sous un chemin
     scripts/install.rhai est propre
-  Tests mappés @full_api_in_core_script_warns, @full_api_in_lifecycle_script_ok ; les
+  Given `k8s::resource(...)` sous le chemin core → le même @Warn ; `resource(...)` nu ou
+    `other::resource(...)` → ni ce @Warn ni le kind-pluriel
+  Tests mappés @full_api_in_core_script_warns, @full_api_in_lifecycle_script_ok,
+    @qualified_full_api_in_core_script_warns,
+    @resource_of_another_namespace_is_not_a_k8s_resource ; les
     branches par nom de fichier `build.rhai` et `validate.rhai` n'en ont aucune (Tasks).
 
 Scenario: system-package context policy and context hooks
@@ -553,21 +570,26 @@ Scenario: k8s kind plural table with per-line suppression
     correctif singulier, à la ligne du littéral de kind ; l'orthographe singulière propre ; la
     directive k8s-resource-plural sur cette ligne supprime (le seul versant de règle avec À LA
     FOIS un appel config et un ensemble par-ligne qui arrive)
+  Given la même source écrite `k8s::resource` → le même @Warn, message reprenant cette
+    orthographe
   Tests mappés @k8s_resource_plural_kind_produces_warning,
-    @k8s_resource_singular_kind_no_warning ; les sept paires restantes, les kinds inconnus, le
+    @k8s_resource_singular_kind_no_warning, @qualified_k8s_resource_plural_kind_produces_warning ; les sept paires restantes, les kinds inconnus, le
     comportement de directive et l'inertie des lignes @None n'en ont aucun (Tasks).
 
 Scenario: bare module function names are steered to the module catalogue
   Given `log_info(x)` nu → un @Warn `rhai/prefer-module` nommant `host::log_info` à la ligne
     de l'appel ; `host::log_info(x)` qualifié → rien ; `semver_from("1.0.0")` → le correctif
     est `semver::from` (nom raccourci, pas `semver::semver_from`) ; une fonction `fn log_info`
-    définie dans le fichier et appelée nue → rien ; `k8s_resource(...)`, `new_http_client()`,
-    `s3_get_yaml(...)` → rien (pas de jumeau de test) ; la directive prefer-module sur la ligne
-    de l'appel supprime
+    définie dans le fichier et appelée nue → rien ; chaque nom nu de `http`, `k8s`, `oci` et
+    `s3` de la table → un @Warn nommant son orthographe qualifiée ; la directive prefer-module
+    sur la ligne de l'appel supprime
+  Given les scripts livrés sous /agent/scripts, hors `render_lint*` (moteur restreint sans
+    module) → aucun appel nu signalé
   Tests mappés @bare_module_function_produces_prefer_module_warning,
     @qualified_module_call_no_prefer_module_warning, @bare_semver_from_names_semver_from,
     @locally_defined_function_not_flagged_as_bare_module_function,
-    @http_and_k8s_names_not_flagged_as_bare_module_function,
+    @bare_client_names_name_their_module_spelling,
+    @shipped_scripts_call_module_functions_qualified,
     @inline_disable_suppresses_prefer_module.
 
 Scenario: dead code inside function bodies is a documented non-behaviour

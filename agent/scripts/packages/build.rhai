@@ -58,7 +58,7 @@ fn build(args) {
 
 fn run(args) {
     let valid = build(args);
-    let reg = new_registry(args.registry, args.username, args.password);
+    let reg = oci::new_registry(args.registry, args.username, args.password);
     let version = semver::from("0.1.0");
     if args.tag != "" {
         version = semver::from(args.tag);

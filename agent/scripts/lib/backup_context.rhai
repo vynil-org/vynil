@@ -208,7 +208,7 @@ fn run(instance, context, use_init_from) {
                 name = "postgres";
             }
             pgs += name;
-            let lst = k8s_resource("Secret", context.instance.namespace).list_meta().items;
+            let lst = k8s::resource("Secret", context.instance.namespace).list_meta().items;
             let secret = `${v.name}-app`;
             if lst.filter(|s| s.metadata.name == `${v.name}-superuser`).len() > 0 {
                 secret = `${v.name}-superuser`;
@@ -229,7 +229,7 @@ fn run(instance, context, use_init_from) {
                 name = "mariadb";
             }
             try {
-                let mariadb = k8s_resource("MariaDB", context.instance.namespace).get(v.name);
+                let mariadb = k8s::resource("MariaDB", context.instance.namespace).get(v.name);
                 let sname = mariadb.spec?.rootPasswordSecretKeyRef?.name;
                 let username = mariadb.spec?.username;
                 let upass = mariadb.spec?.passwordSecretKeyRef?.name;
@@ -292,7 +292,7 @@ fn run(instance, context, use_init_from) {
                 name = "ndb";
             }
             try {
-                let ndb = k8s_resource("NdbCluster", context.instance.namespace).get(v.name);
+                let ndb = k8s::resource("NdbCluster", context.instance.namespace).get(v.name);
                 let sname = ndb.spec?.mysqlNode?.rootPasswordSecretName;
                 if sname != () {
                     mysqls += name;
@@ -327,7 +327,7 @@ fn run(instance, context, use_init_from) {
                 name = "mongodb";
             }
             try {
-                let mongodb = k8s_resource("MongoDBCommunity", context.instance.namespace).get(v.name);
+                let mongodb = k8s::resource("MongoDBCommunity", context.instance.namespace).get(v.name);
                 let users = mongodb.spec?.users;
                 if users != () && users.len() > 0 {
                     let conn_secret = users[0].connectionStringSecretName;
@@ -370,7 +370,7 @@ fn run(instance, context, use_init_from) {
                 name = "dragonfly";
             }
             try {
-                let df = k8s_resource("Dragonfly", context.instance.namespace).get(v.name);
+                let df = k8s::resource("Dragonfly", context.instance.namespace).get(v.name);
                 let sname = df.spec?.authentication?.passwordFromSecret?.name;
                 let skey  = df.spec?.authentication?.passwordFromSecret?.key ?? "password";
                 if sname != () {
@@ -408,7 +408,7 @@ fn run(instance, context, use_init_from) {
                 name = "redis";
             }
             try {
-                let rc = k8s_resource("RedisCluster", context.instance.namespace).get(v.name);
+                let rc = k8s::resource("RedisCluster", context.instance.namespace).get(v.name);
                 let sname = rc.spec?.kubernetesConfig?.redisSecret?.name;
                 let skey  = rc.spec?.kubernetesConfig?.redisSecret?.key ?? "password";
                 if sname != () {
@@ -446,7 +446,7 @@ fn run(instance, context, use_init_from) {
                 name = "redis";
             }
             try {
-                let rs = k8s_resource("RedisSentinel", context.instance.namespace).get(v.name);
+                let rs = k8s::resource("RedisSentinel", context.instance.namespace).get(v.name);
                 let sname = rs.spec?.kubernetesConfig?.redisSecret?.name;
                 let skey  = rs.spec?.kubernetesConfig?.redisSecret?.key ?? "password";
                 if sname != () {

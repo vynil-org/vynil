@@ -1,7 +1,6 @@
 use common::{
-    httphandler::http_rhai_register,
-    k8smock::{K8sJukeBoxMock, k8smock_rhai_register, oci_mock_rhai_register},
-    rhaihandler::Script,
+    k8smock::{K8sJukeBoxMock, k8smock_rhai_register},
+    rhaihandler::{Script, http_surface_register, oci_mock_surface_register},
 };
 use rhai::Dynamic;
 use std::{
@@ -27,8 +26,8 @@ fn make_http_scan_script() -> (Script, Arc<Mutex<Vec<Dynamic>>>) {
         format!("{base}/scripts/boxes"),
         format!("{base}/scripts/lib"),
     ]);
-    oci_mock_rhai_register(&mut script.engine);
-    http_rhai_register(&mut script.engine);
+    oci_mock_surface_register(&mut script.engine);
+    http_surface_register(&mut script.engine);
     k8smock_rhai_register(&mut script.engine, vec![], created.clone());
     (script, created)
 }

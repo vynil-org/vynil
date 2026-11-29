@@ -42,15 +42,50 @@ impl std::ops::DerefMut for Script {
     }
 }
 
-/// Registers the vynil-core modules that have no test double (everything but `http`, `k8s` and
-/// `oci`) under their own names, so that package scripts can call `core::json_encode`,
-/// `host::log_info`, `semver::from`, … The bare names stay registered by `Script::new_bare`.
+/// Registers, under their own names, the modules matching the bare names that
+/// `Script::new_bare` provides, so that package scripts can call `core::json_encode`,
+/// `host::log_info`, `oci::new_registry`, … The bare names stay registered.
 fn core_modules_register(engine: &mut Engine) {
     engine.register_static_module("core", vynil_core::engine::core_module().into());
     engine.register_static_module("host", vynil_core::engine::host_module().into());
     engine.register_static_module("crypto", vynil_core::hashes::crypto_module().into());
     engine.register_static_module("semver", vynil_core::semver::semver_module().into());
     engine.register_static_module("password", vynil_core::password::password_module().into());
+    engine.register_static_module("oci", vynil_core::oci::oci_module().into());
+}
+
+// Each surface below pairs the global names with the module of the same domain: a script
+// written with either spelling runs on every engine that registers one of them.
+
+/// Registers the real HTTP client: global names and the `http` module.
+pub fn http_surface_register(engine: &mut Engine) {
+    http_rhai_register(engine);
+    engine.register_static_module("http", vynil_core::http::http_module().into());
+}
+
+/// Registers the HTTP double answering from `mocks`: global names and the `http` module,
+/// which has no `get_yaml`, `json_subset` nor `json_equal`.
+pub fn http_mock_surface_register(engine: &mut Engine, mocks: Vec<HttpMockItem>) {
+    httpmock_rhai_register(engine, mocks.clone());
+    engine.register_static_module("http", vynil_core::http_mock::httpmock_module(mocks).into());
+}
+
+/// Registers the OCI double: global names and the `oci` module, both replacing the real ones.
+pub fn oci_mock_surface_register(engine: &mut Engine) {
+    oci_mock_rhai_register(engine);
+    engine.register_static_module("oci", vynil_core::oci_mock::oci_mock_module().into());
+}
+
+/// Registers the real S3 helpers: global names and the `s3` module.
+fn s3_surface_register(engine: &mut Engine) {
+    s3_rhai_register(engine);
+    engine.register_static_module("s3", vynil_core::s3::s3_module().into());
+}
+
+/// Registers the live-cluster Kubernetes helpers: global names and the `k8s` module.
+fn k8s_surface_register(engine: &mut Engine) {
+    k8s_rhai_register(engine);
+    engine.register_static_module("k8s", vynil_core::k8s::k8s_module().into());
 }
 
 fn vynil_owner_register(engine: &mut Engine) {
@@ -76,8 +111,8 @@ impl Script {
     #[must_use]
     pub fn new_file_scan(resolver_path: Vec<String>) -> Self {
         let mut script = Self::new_core(resolver_path);
-        http_rhai_register(&mut script.engine);
-        s3_rhai_register(&mut script.engine);
+        http_surface_register(&mut script.engine);
+        s3_surface_register(&mut script.engine);
         file_jukebox_rhai_register(&mut script.engine);
         script
     }
@@ -85,13 +120,13 @@ impl Script {
     #[must_use]
     pub fn new(resolver_path: Vec<String>) -> Self {
         let mut script = Self::new_core(resolver_path);
-        http_rhai_register(&mut script.engine);
-        s3_rhai_register(&mut script.engine);
+        http_surface_register(&mut script.engine);
+        s3_surface_register(&mut script.engine);
         service_rhai_register(&mut script.engine);
         system_rhai_register(&mut script.engine);
         tenant_rhai_register(&mut script.engine);
         jukebox_rhai_register(&mut script.engine);
-        k8s_rhai_register(&mut script.engine);
+        k8s_surface_register(&mut script.engine);
         script
     }
 
@@ -102,8 +137,8 @@ impl Script {
         created_objects: std::sync::Arc<std::sync::Mutex<Vec<Dynamic>>>,
     ) -> Self {
         let mut script = Self::new_core(resolver_path);
-        oci_mock_rhai_register(&mut script.engine);
-        httpmock_rhai_register(&mut script.engine, http_mocks);
+        oci_mock_surface_register(&mut script.engine);
+        http_mock_surface_register(&mut script.engine, http_mocks);
         k8smock_rhai_register(&mut script.engine, k8s_mocks, created_objects);
         script
     }
@@ -308,6 +343,86 @@ mod tests {
             results[1].clone().cast::<i64>(),
             0,
             "len() sur un document vide doit rendre 0"
+        );
+    }
+
+    // ── Module surfaces per constructor ─────────────────────────────────────
+
+    /// Error text of a script expected to fail.
+    fn failure(script: &mut Script, code: &str) -> String {
+        script.eval(code).expect_err(code).to_string()
+    }
+
+    /// A registered module answers an unknown signature with `Function not found`, an
+    /// absent one with `Module not found`.
+    fn has_module(script: &mut Script, module: &str) -> bool {
+        let err = failure(script, &format!("{module}::no_such_function()"));
+        assert!(
+            err.contains("Function not found") || err.contains("Module not found"),
+            "unexpected error: {err}"
+        );
+        err.contains("Function not found")
+    }
+
+    #[test]
+    fn each_constructor_exposes_the_modules_of_its_bare_names() {
+        let mock = || Script::new_mock(vec![], vec![], vec![], std::sync::Arc::default());
+        let cases: [(&str, Script, [bool; 4]); 4] = [
+            ("new_core", Script::new_core(vec![]), [false, true, false, false]),
+            ("new_file_scan", Script::new_file_scan(vec![]), [
+                true, true, true, false,
+            ]),
+            ("new", Script::new(vec![]), [true, true, true, true]),
+            ("new_mock", mock(), [true, true, false, true]),
+        ];
+        for (name, mut script, expected) in cases {
+            for (module, present) in ["http", "oci", "s3", "k8s"].into_iter().zip(expected) {
+                assert_eq!(
+                    has_module(&mut script, module),
+                    present,
+                    "{name}: module {module}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn mock_engine_qualified_calls_answer_from_the_mocks() {
+        let secret = to_dynamic(serde_json::json!({
+            "kind": "Secret",
+            "metadata": {"name": "seeded", "namespace": "ns"}
+        }))
+        .unwrap();
+        let http: HttpMockItem = serde_json::from_value(serde_json::json!({
+            "path": "ping", "method": "Get", "return_obj": {"body": "pong"}
+        }))
+        .unwrap();
+        let created = std::sync::Arc::default();
+        let mut s = Script::new_mock(vec![], vec![http], vec![secret], std::sync::Arc::clone(&created));
+
+        let result = s
+            .eval(
+                r#"
+            let seeded = k8s::resource("Secret", "ns").get("seeded").metadata.name;
+            k8s::resource("ConfigMap", "ns").apply("made", #{kind: "ConfigMap", metadata: #{name: "made", namespace: "ns"}});
+            let read_back = k8s_resource("ConfigMap", "ns").get("made").metadata.name;
+            let body = http::new_client("http://mock").get("ping").body;
+            let tags = oci::new_registry("r.invalid", "", "").list_tags("repo");
+            [seeded, read_back, body, tags.len()]
+        "#,
+            )
+            .unwrap()
+            .into_array()
+            .unwrap();
+
+        assert_eq!(result[0].to_string(), "seeded");
+        assert_eq!(result[1].to_string(), "made");
+        assert!(result[2].to_string().contains("pong"), "{}", result[2]);
+        assert_eq!(result[3].clone().cast::<i64>(), 0, "the oci double lists no tag");
+        assert_eq!(
+            created.lock().unwrap().len(),
+            1,
+            "the qualified apply is recorded"
         );
     }
 }

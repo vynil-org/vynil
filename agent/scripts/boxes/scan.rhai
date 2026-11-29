@@ -147,14 +147,14 @@ try {
         let base_url = spec.source.http.url;
         if base_url.ends_with("/") { base_url = base_url.sub_string(0, base_url.len()-1); }
 
-        let index = http_get_yaml(`${base_url}/index.yaml`, http_auth_type, http_credential);
+        let index = http::get_yaml(`${base_url}/index.yaml`, http_auth_type, http_credential);
         for entry in index.packages {
             if scan_filter != () {
                 let f = scan_filter.split("/");
                 if entry.category != f[0] { continue; }
                 if f.len() > 1 && entry.name != f[1] { continue; }
             }
-            let pkgs = http_get_yaml(`${base_url}/${entry.file}`, http_auth_type, http_credential);
+            let pkgs = http::get_yaml(`${base_url}/${entry.file}`, http_auth_type, http_credential);
             found += compute_waypoints_from_packages(pkgs, spec.maturity);
         }
     } else if "s3" in spec.source.keys() {
@@ -166,14 +166,14 @@ try {
         let prefix   = s3.prefix ?? "";
         let endpoint = s3.endpoint ?? "";
 
-        let index = s3_get_yaml(bucket, region, prefix, endpoint, access_key, secret_key, "index.yaml");
+        let index = s3::get_yaml(bucket, region, prefix, endpoint, access_key, secret_key, "index.yaml");
         for entry in index.packages {
             if scan_filter != () {
                 let f = scan_filter.split("/");
                 if entry.category != f[0] { continue; }
                 if f.len() > 1 && entry.name != f[1] { continue; }
             }
-            let pkgs = s3_get_yaml(bucket, region, prefix, endpoint, access_key, secret_key, entry.file);
+            let pkgs = s3::get_yaml(bucket, region, prefix, endpoint, access_key, secret_key, entry.file);
             found += compute_waypoints_from_packages(pkgs, spec.maturity);
         }
     } else {
@@ -223,12 +223,12 @@ try {
             let auth = if !use_auth {
                 #{user: "", pass: ""}
             } else if file_scan {
-                get_auth_from_file(spec.pull_secret, image.registry)
+                oci::get_auth_from_file(spec.pull_secret, image.registry)
             } else {
                 secret::get_auth_from(spec.pull_secret, args.namespace, image.registry)
             };
             host::log_info(`Scanning ${image.registry}/${image.repository}`);
-            let reg = new_registry(image.registry, auth.user, auth.pass);
+            let reg = oci::new_registry(image.registry, auth.user, auth.pass);
             let got_tags = reg.list_tags(image.repository);
             let image_found = if file_scan {
                 union_packages([

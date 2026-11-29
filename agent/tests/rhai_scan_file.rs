@@ -1,9 +1,7 @@
 use common::{
-    httpmock::httpmock_rhai_register,
     jukebox::JukeBoxDef,
     jukebox_file::{FileJukeBox, FileScanSpec, file_jukebox_rhai_register},
-    k8smock::oci_mock_rhai_register,
-    rhaihandler::Script,
+    rhaihandler::{Script, http_mock_surface_register, oci_mock_surface_register},
 };
 use std::path::PathBuf;
 use tempfile::TempDir;
@@ -14,8 +12,8 @@ fn make_file_scan_script() -> Script {
         format!("{base}/scripts/boxes"),
         format!("{base}/scripts/lib"),
     ]);
-    oci_mock_rhai_register(&mut script.engine);
-    httpmock_rhai_register(&mut script.engine, vec![]);
+    oci_mock_surface_register(&mut script.engine);
+    http_mock_surface_register(&mut script.engine, vec![]);
     file_jukebox_rhai_register(&mut script.engine);
     script
 }

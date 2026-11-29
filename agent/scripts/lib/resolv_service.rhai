@@ -1,7 +1,7 @@
 fn resolv_cm(svc) {
     if svc?.definition?.kind == "ConfigMap" {
         try {
-            let cfg = k8s_resource("ConfigMap", svc.definition.namespace).get(svc.definition.name);
+            let cfg = k8s::resource("ConfigMap", svc.definition.namespace).get(svc.definition.name);
             svc += cfg.data;
         } catch (e) {
             switch type_of(e) {
@@ -125,7 +125,7 @@ fn glob_tenant_package(context, pattern) {
 fn resolv_secret(svc) {
     if svc?.definition?.kind == "Secret" {
         try {
-            let data = k8s_resource("Secret", svc.definition.namespace).get(svc.definition.name).data;
+            let data = k8s::resource("Secret", svc.definition.namespace).get(svc.definition.name).data;
             for k in data.keys() {
                 svc[k] = core::base64_decode(data[k]);
             }

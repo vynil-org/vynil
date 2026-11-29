@@ -51,7 +51,7 @@ n'est pas suivi et produit toujours `hbs/unused-option`.
 - validation du mode d'API (pas de full-API dans les scripts core) ;
 - validation du type de paquet (pas d'accès tenant dans un paquet système) ;
 - validation du retour des hooks de contexte (`rhai/context-hook-no-return`) ;
-- noms d'helpers appelés sans module alors qu'une forme qualifiée existe (`rhai/prefer-module`, avertissement) : `log_info(...)` devient `host::log_info(...)`, `json_encode(...)` devient `core::json_encode(...)`, `semver_from(...)` devient `semver::from(...)`, idem pour les modules `crypto` et `password`. Les appels `http`, `k8s`, `s3` et `oci` ne sont pas encore signalés.
+- noms d'helpers appelés sans module alors qu'une forme qualifiée existe (`rhai/prefer-module`, avertissement) : `log_info(...)` devient `host::log_info(...)`, `json_encode(...)` devient `core::json_encode(...)`, `semver_from(...)` devient `semver::from(...)`, `k8s_resource(...)` devient `k8s::resource(...)`, `new_http_client(...)` devient `http::new_client(...)`, idem pour les modules `crypto`, `password`, `oci` et `s3`. Les noms sans module continuent de fonctionner. Le moteur de test de `agent package test` n'a pas de module `s3`, et son double `http` n'a ni `get_yaml`, ni `json_subset`, ni `json_equal`.
 
 ## Configuration : `.vynil-lint.yaml`
 

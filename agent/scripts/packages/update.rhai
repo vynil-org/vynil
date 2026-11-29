@@ -11,7 +11,7 @@ fn run(args) {
     if type_of(yaml["images"]) == "map" {
         for k in yaml["images"].keys() {
             host::log_info(`Scanning ${yaml["images"][k]["registry"]}/${yaml["images"][k]["repository"]}`);
-            let reg = new_registry(yaml["images"][k]["registry"], "", "");
+            let reg = oci::new_registry(yaml["images"][k]["registry"], "", "");
             let tags = reg.list_tags(yaml["images"][k]["repository"])
                 .filter(|v| try{let x = semver::from(v);true}catch(e){false})
                 .map(|v| semver::from(v));

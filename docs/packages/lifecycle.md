@@ -68,7 +68,7 @@ flowchart LR
 ```
 
 Each sub-script (`delete_others`, `delete_vitals`, …) iterates over `instance.status.<phase>`,
-retrieves each object via `k8s_resource(...)`, deletes it, and waits for it to disappear
+retrieves each object via `k8s::resource(...)`, deletes it, and waits for it to disappear
 (`wait_deleted`, 5 min timeout). `NotFound` errors are tolerated.
 
 > The `status` is the source of truth for *what was directly created*: even if the package

@@ -294,7 +294,7 @@ fn template(instance, args) {
 
 fn run(instance, args) {
     let pkg = read_package_yaml(`${args.package_dir}/package.yaml`);
-    let scs = sce::classes_enrich(k8s_resource("StorageClass").list().items.map(|s| #{ name: s.metadata.name, provisioner: s.provisioner, is_default: s.metadata.annotations != () && s.metadata.annotations["storageclass.kubernetes.io/is-default-class"]=="true" }));
+    let scs = sce::classes_enrich(k8s::resource("StorageClass").list().items.map(|s| #{ name: s.metadata.name, provisioner: s.provisioner, is_default: s.metadata.annotations != () && s.metadata.annotations["storageclass.kubernetes.io/is-default-class"]=="true" }));
     let current = "";
     let controller = #{};
     try {
@@ -312,20 +312,20 @@ fn run(instance, args) {
         core::yaml_decode(host::file_read(`${args.config_dir}/agent.yaml`))
     } else {#{}};
     cluster_config["storage_classes"] = scs;
-    let crds = k8s_resource("CustomResourceDefinition").list_meta().items;
+    let crds = k8s::resource("CustomResourceDefinition").list_meta().items;
     cluster_config["crds"] = crds.map(|c| c.metadata.name);
     if ! ("prefered_storage" in cluster_config.keys()) {
         cluster_config["prefered_storage"] = sce::get_prefered_sc(scs);
     }
     if ! ("ha" in cluster_config.keys()) {
-        let nodes = k8s_resource("Node").list_meta().items.map(|c| c.metadata.name);
+        let nodes = k8s::resource("Node").list_meta().items.map(|c| c.metadata.name);
         cluster_config["ha"] = nodes.len() > 1;
     }
     cluster_config["vynil_namespace"] = args.vynil_namespace;
     let defaults = get_default(pkg.options);
     cluster_config["services"] = [];
     try {
-        let svcs = k8s_resource("ServiceInstance").list().items;
+        let svcs = k8s::resource("ServiceInstance").list().items;
         let lst = [];
         if type_of(instance) == "TenantInstance" {
             let tenant = instance.get_tenant_name();

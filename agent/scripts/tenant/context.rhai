@@ -43,7 +43,7 @@ fn run(instance, args) {
     };
     for ns in nss {
         try {
-            let svcs = k8s_resource("TenantInstance", ns).list().items;
+            let svcs = k8s::resource("TenantInstance", ns).list().items;
             for svc in svcs {
                 if type_of(svc.status) == "map" && type_of(svc.status.services) == "array" {
                     for s in svc.status.services {

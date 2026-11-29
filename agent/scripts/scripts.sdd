@@ -58,6 +58,12 @@ Must:
     de ./lib/ sans @import explicite (l'absence d'import in-repo de @gen_package/@apps/
     @resolv_service/@storage_class_selector dans les lanes = appel réservé aux paquets
     tiers qui les fournissent).
+  Appeler les fonctions des modules par leur orthographe qualifiée (`k8s::resource`,
+    `http::new_client`, `host::log_info`, …), sauf dans les scripts `render_lint*` dont le
+    moteur restreint n'enregistre aucun module ; les specs mêmes-basename désignent chaque
+    fonction par son nom historique. Vérifié par ./../src/linting/rhai_checker.rs
+    @shipped_scripts_call_module_functions_qualified. Surcharger un nom global ne détourne pas
+    un appel qualifié : un test remplace le module.
   Geler la posture import-time : les 127 scripts sont sans effet de bord à l'import
     (tout l'effet est derrière @run) — vérifié par les specs mêmes-basename ; un script
     avec effet à l'import est un changement de contrat.

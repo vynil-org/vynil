@@ -3,11 +3,11 @@ fn run(instance, context) {
     if type_of(ctx) == "map" {
         context = ctx;
     }
-    let api = k8s_resource("CustomResourceDefinition");
+    let api = k8s::resource("CustomResourceDefinition");
     if instance.status != () && instance.status.crds != () {
         for old in instance.status.crds {
             try {
-                let old_api = k8s_resource(old.split(".")[0]);
+                let old_api = k8s::resource(old.split(".")[0]);
                 if old_api.exist() {
                     let cnt = old_api.list_meta().items.len();
                     if cnt > 0 {

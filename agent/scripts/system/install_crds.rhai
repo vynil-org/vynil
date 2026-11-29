@@ -9,7 +9,7 @@ fn run(instance, context) {
     hbs.register_partial_dir(`${context.package_dir}/handlebars/partials`);
     hbs.register_helper_dir(`${context.package_dir}/handlebars/helpers`);
     let applied_crds = [];
-    let api = k8s_resource("CustomResourceDefinition");
+    let api = k8s::resource("CustomResourceDefinition");
     try {
         for file in host::read_dir(`${context.package_dir}/crds`) {
             let crds = if file.ends_with(".yaml") || file.ends_with(".yml") {
@@ -37,7 +37,7 @@ fn run(instance, context) {
         if instance.status != () && instance.status.crds != () {
             for old in instance.status.crds {
                 if ! applied_crds.some(|newi| newi == old) {
-                    let old_api = k8s_resource(old.split(".")[0]);
+                    let old_api = k8s::resource(old.split(".")[0]);
                     if old_api.exist() {
                         let cnt = old_api.list_meta().items.len();
                         if cnt > 0 {

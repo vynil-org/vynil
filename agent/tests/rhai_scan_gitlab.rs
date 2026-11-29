@@ -1,8 +1,7 @@
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use common::{
-    httphandler::http_rhai_register,
-    k8smock::{K8sJukeBoxMock, k8smock_rhai_register, oci_mock_rhai_register},
-    rhaihandler::Script,
+    k8smock::{K8sJukeBoxMock, k8smock_rhai_register},
+    rhaihandler::{Script, http_surface_register, oci_mock_surface_register},
 };
 use rhai::Dynamic;
 use std::{
@@ -26,8 +25,8 @@ fn make_gitlab_scan_script(k8s_mocks: Vec<Dynamic>) -> (Script, Arc<Mutex<Vec<Dy
         format!("{base}/scripts/boxes"),
         format!("{base}/scripts/lib"),
     ]);
-    oci_mock_rhai_register(&mut script.engine);
-    http_rhai_register(&mut script.engine);
+    oci_mock_surface_register(&mut script.engine);
+    http_surface_register(&mut script.engine);
     k8smock_rhai_register(&mut script.engine, k8s_mocks, created.clone());
     (script, created)
 }

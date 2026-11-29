@@ -6,7 +6,7 @@ fn template(instance, context) {
 }
 fn run(instance, context) {
     context = template(instance, context);
-    let ns_api = k8s_resource("Namespace");
+    let ns_api = k8s::resource("Namespace");
     try {
         let prefix = "vynil.solidite.fr/";
         let ns = ns_api.get(instance.metadata.namespace);

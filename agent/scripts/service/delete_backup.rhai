@@ -18,7 +18,7 @@ fn run(instance, context) {
         }
     }
     try {
-        let api = k8s_resource("CronJob", instance.metadata.namespace);
+        let api = k8s::resource("CronJob", instance.metadata.namespace);
         if api.exist() {
             try {
                 let o = api.get_obj(`${context.instance.appslug}-backups`);
@@ -38,7 +38,7 @@ fn run(instance, context) {
         }
     }
     try {
-        let api = k8s_resource("Job", instance.metadata.namespace);
+        let api = k8s::resource("Job", instance.metadata.namespace);
         if api.exist() {
             for job in api.list(`app.kubernetes.io/component=backup,app.kubernetes.io/instance=${instance.metadata.name},app.kubernetes.io/name=${context.instance["package"].name}`).items {
                 try {
@@ -72,7 +72,7 @@ fn run(instance, context) {
         }
     }
     try {
-        let api = k8s_resource("RoleBinding", instance.metadata.namespace);
+        let api = k8s::resource("RoleBinding", instance.metadata.namespace);
         if api.exist() {
             try {
                 let o = api.get_obj(`${context.instance.appslug}-backups`);
@@ -92,7 +92,7 @@ fn run(instance, context) {
         }
     }
     try {
-        let api = k8s_resource("ConfigMap", instance.metadata.namespace);
+        let api = k8s::resource("ConfigMap", instance.metadata.namespace);
         if api.exist() {
             try {
                 let o = api.get_obj(`${context.instance.appslug}-backups-scripts`);

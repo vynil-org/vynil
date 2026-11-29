@@ -3,7 +3,7 @@ use common::{
     rhaihandler::{AST, ASTNode, Engine, Expr, ParseError, Stmt},
     vynilpackage::{VynilPackageSource, VynilPackageType},
 };
-use rhai::{OptimizationLevel, Position};
+use rhai::{FnCallExpr, OptimizationLevel, Position};
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
@@ -806,8 +806,12 @@ fn check_wrong_api_mode(file: &Path, ast: &AST) -> Vec<LintFinding> {
 
     ast.walk(&mut |nodes: &[ASTNode]| {
         if let Some(ASTNode::Expr(Expr::FnCall(fn_call, _))) = nodes.last() {
-            let fn_name = fn_call.name.to_string();
-            if FULL_ONLY_FUNCTIONS.contains(&fn_name.as_str()) {
+            let fn_name = if is_k8s_module_resource(fn_call) {
+                "k8s::resource".to_string()
+            } else {
+                fn_call.name.to_string()
+            };
+            if fn_name == "k8s::resource" || FULL_ONLY_FUNCTIONS.contains(&fn_name.as_str()) {
                 findings.push(LintFinding {
                     rule: "rhai/wrong-api-mode".to_string(),
                     level: LintLevel::Warn,
@@ -931,9 +935,7 @@ fn check_context_hook_no_return(ast: &AST, file: &Path) -> Vec<LintFinding> {
     findings
 }
 
-/// Bare helper names that have a module twin without a test double in vynil-core, with the
-/// qualified spelling to use instead. `http`, `k8s`, `s3` and `oci` are left out on purpose:
-/// their mocks have no module twin yet (vynil-core#47).
+/// Bare helper names that have a module spelling, with the qualified spelling to use instead.
 const MODULE_FUNCTIONS: &[(&str, &str)] = &[
     ("base64_encode", "core::base64_encode"),
     ("base64_decode", "core::base64_decode"),
@@ -973,6 +975,24 @@ const MODULE_FUNCTIONS: &[(&str, &str)] = &[
     ("semver_from", "semver::from"),
     ("gen_password", "password::gen"),
     ("gen_password_alphanum", "password::gen_alphanum"),
+    ("new_http_client", "http::new_client"),
+    ("new_client", "http::new_client"),
+    ("http_get_yaml", "http::get_yaml"),
+    ("headers_get", "http::headers_get"),
+    ("headers_has", "http::headers_has"),
+    ("json_subset", "http::json_subset"),
+    ("json_equal", "http::json_equal"),
+    ("k8s_resource", "k8s::resource"),
+    ("new_k8s_raw", "k8s::new_raw"),
+    ("update_k8s_crd_cache", "k8s::update_crd_cache"),
+    ("get_deployment", "k8s::get_deployment"),
+    ("get_deamonset", "k8s::get_deamonset"),
+    ("get_statefulset", "k8s::get_statefulset"),
+    ("get_job", "k8s::get_job"),
+    ("new_registry", "oci::new_registry"),
+    ("get_auth_from_file", "oci::get_auth_from_file"),
+    ("s3_get_yaml", "s3::get_yaml"),
+    ("s3_list_keys", "s3::list_keys"),
 ];
 
 fn check_prefer_module(
@@ -1014,6 +1034,11 @@ fn check_prefer_module(
     findings
 }
 
+/// `true` for `k8s::resource(...)`, the module spelling of `k8s_resource(...)`.
+fn is_k8s_module_resource(call: &FnCallExpr) -> bool {
+    call.name.as_str() == "resource" && call.namespace.path.len() == 1 && call.namespace.root() == "k8s"
+}
+
 fn check_k8s_resource_plural(
     ast: &AST,
     file: &Path,
@@ -1024,7 +1049,7 @@ fn check_k8s_resource_plural(
 
     ast.walk(&mut |nodes: &[ASTNode]| {
         if let Some(ASTNode::Expr(Expr::FnCall(fn_call, _))) = nodes.last()
-            && fn_call.name.as_str() == "k8s_resource"
+            && (fn_call.name.as_str() == "k8s_resource" || is_k8s_module_resource(fn_call))
             && let Some(Expr::StringConstant(kind, pos)) = fn_call.args.first()
             && let Some((_, singular)) = K8S_RESOURCE_PLURAL_KINDS
                 .iter()
@@ -1038,13 +1063,18 @@ fn check_k8s_resource_plural(
             if let Some(level) =
                 config.resolve_level("rhai/k8s-resource-plural", file, LintLevel::Warn, &disabled)
             {
+                let spelling = if is_k8s_module_resource(fn_call) {
+                    "k8s::resource"
+                } else {
+                    "k8s_resource"
+                };
                 findings.push(LintFinding {
                     rule: "rhai/k8s-resource-plural".to_string(),
                     level,
                     file: file.to_path_buf(),
                     line,
                     message: format!(
-                        "`k8s_resource(\"{kind}\", ...)` uses plural kind; use \"{singular}\" instead"
+                        "`{spelling}(\"{kind}\", ...)` uses plural kind; use \"{singular}\" instead"
                     ),
                 });
             }
@@ -1854,13 +1884,16 @@ mod tests {
         );
     }
 
-    fn prefer_module_findings(source: &str) -> Vec<LintFinding> {
+    fn findings_of(file: &str, source: &str) -> Vec<LintFinding> {
         let base_dir = get_fixture_dir("rhai-checks");
         let pkg = read_package_yaml(&base_dir.join("package.yaml")).expect("Failed to load package");
         let config = LintConfig::default();
         let mut checker = RhaiChecker::new(&base_dir, &base_dir, None, &pkg, &config);
-        checker
-            .check_file(&PathBuf::from("install.rhai"), source)
+        checker.check_file(&PathBuf::from(file), source)
+    }
+
+    fn prefer_module_findings(source: &str) -> Vec<LintFinding> {
+        findings_of("install.rhai", source)
             .into_iter()
             .filter(|f| f.rule == "rhai/prefer-module")
             .collect()
@@ -1913,13 +1946,118 @@ mod tests {
     }
 
     #[test]
-    fn http_and_k8s_names_not_flagged_as_bare_module_function() {
-        let findings = prefer_module_findings(
-            "let c = new_http_client(\"https://x\"); let s = k8s_resource(\"Secret\", \"ns\"); let y = s3_get_yaml(a, b);",
+    fn bare_client_names_name_their_module_spelling() {
+        let pairs = [
+            ("new_http_client", "http::new_client"),
+            ("new_client", "http::new_client"),
+            ("http_get_yaml", "http::get_yaml"),
+            ("headers_get", "http::headers_get"),
+            ("headers_has", "http::headers_has"),
+            ("json_subset", "http::json_subset"),
+            ("json_equal", "http::json_equal"),
+            ("k8s_resource", "k8s::resource"),
+            ("new_k8s_raw", "k8s::new_raw"),
+            ("update_k8s_crd_cache", "k8s::update_crd_cache"),
+            ("get_deployment", "k8s::get_deployment"),
+            ("get_deamonset", "k8s::get_deamonset"),
+            ("get_statefulset", "k8s::get_statefulset"),
+            ("get_job", "k8s::get_job"),
+            ("new_registry", "oci::new_registry"),
+            ("get_auth_from_file", "oci::get_auth_from_file"),
+            ("s3_get_yaml", "s3::get_yaml"),
+            ("s3_list_keys", "s3::list_keys"),
+        ];
+        for (bare, qualified) in pairs {
+            let findings = prefer_module_findings(&format!("{bare}(x);"));
+            assert_eq!(findings.len(), 1, "{bare}: {findings:?}");
+            assert!(
+                findings[0].message.contains(&format!("`{qualified}(...)`")),
+                "{}",
+                findings[0].message
+            );
+        }
+    }
+
+    #[test]
+    fn qualified_k8s_resource_plural_kind_produces_warning() {
+        let findings = findings_of("install.rhai", r#"let s = k8s::resource("Secrets", "ns");"#);
+        let plural: Vec<&LintFinding> = findings
+            .iter()
+            .filter(|f| f.rule == "rhai/k8s-resource-plural")
+            .collect();
+        assert_eq!(plural.len(), 1, "{findings:?}");
+        assert!(
+            plural[0].message.starts_with("`k8s::resource(\"Secrets\", ...)`"),
+            "the message shows the spelling of the call: {}",
+            plural[0].message
+        );
+    }
+
+    #[test]
+    fn resource_of_another_namespace_is_not_a_k8s_resource() {
+        let findings = findings_of(
+            "handlebars/helpers/test.rhai",
+            r#"let a = other::resource("Secrets"); let b = resource("Secrets");"#,
         );
         assert!(
-            findings.is_empty(),
-            "no module twin for the mocks yet: {findings:?}"
+            !findings
+                .iter()
+                .any(|f| f.rule == "rhai/k8s-resource-plural" || f.rule == "rhai/wrong-api-mode"),
+            "{findings:?}"
+        );
+    }
+
+    #[test]
+    fn qualified_full_api_in_core_script_warns() {
+        let findings = findings_of("handlebars/helpers/test.rhai", r#"let r = k8s::resource("Pod");"#);
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.rule == "rhai/wrong-api-mode" && f.message.contains("`k8s::resource`")),
+            "{findings:?}"
+        );
+    }
+
+    #[test]
+    fn shipped_scripts_call_module_functions_qualified() {
+        // The render_lint scripts run on a restricted engine that registers no module.
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts");
+        let mut pending = vec![root.clone()];
+        let mut bare = Vec::new();
+        let mut checked = 0;
+        while let Some(dir) = pending.pop() {
+            for entry in std::fs::read_dir(dir).expect("readable scripts directory") {
+                let path = entry.expect("readable entry").path();
+                let name = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or_default()
+                    .to_string();
+                if path.is_dir() {
+                    pending.push(path);
+                } else if path.extension().is_some_and(|ext| ext == "rhai")
+                    && !name.starts_with("render_lint")
+                {
+                    checked += 1;
+                    let source = std::fs::read_to_string(&path).expect("readable script");
+                    bare.extend(
+                        findings_of(&path.to_string_lossy(), &source)
+                            .into_iter()
+                            .filter(|f| f.rule == "rhai/prefer-module")
+                            .map(|f| format!("{}:{:?} {}", f.file.display(), f.line, f.message)),
+                    );
+                }
+            }
+        }
+        assert!(
+            checked > 100,
+            "only {checked} scripts walked under {}",
+            root.display()
+        );
+        assert!(
+            bare.is_empty(),
+            "bare calls in shipped scripts:\n{}",
+            bare.join("\n")
         );
     }
 

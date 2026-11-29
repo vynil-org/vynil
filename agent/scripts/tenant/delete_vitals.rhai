@@ -22,11 +22,11 @@ fn run(instance, context) {
         for old in instance.status.vitals {
             let ns = if old.namespace != () {old.namespace} else {instance.metadata.namespace};
             let api = if old.api_version != () {
-                k8s_resource(old.api_version, old.kind, ns)
+                k8s::resource(old.api_version, old.kind, ns)
             } else if old.apiVersion != () {
-                k8s_resource(old.apiVersion, old.kind, ns)
+                k8s::resource(old.apiVersion, old.kind, ns)
             } else {
-                k8s_resource(old.kind, ns)
+                k8s::resource(old.kind, ns)
             };
             if api.exist() {
                 try {

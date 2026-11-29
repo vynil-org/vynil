@@ -24,7 +24,7 @@ fn run(instance, context) {
             let to_apply = true;
             if obj.kind == "Job" {
                 try {
-                    let api = k8s_resource("Job", instance.metadata.namespace);
+                    let api = k8s::resource("Job", instance.metadata.namespace);
                     if api.exist() {
                         let lst = api.list().items.filter(|j| j.metadata.name == obj.metadata.name);
                         to_apply = lst.len() < 1;

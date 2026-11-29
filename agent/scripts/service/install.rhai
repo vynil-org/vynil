@@ -10,7 +10,7 @@ fn run(instance, context) {
         if type_of(ctx) == "map" {
             context = ctx;
         }
-        update_k8s_crd_cache();
+        k8s::update_crd_cache();
         instance = get_service_instance(instance.metadata.namespace, instance.metadata.name);
     }
     if host::is_dir(`${context.package_dir}/befores`) {
@@ -63,7 +63,7 @@ fn run(instance, context) {
     if instance.status != () && instance.status.vitals != () && context.namespace.use_backup {
         let found = false;
         try {
-            let settings = k8s_resource("Secret", context.instance.namespace).get("backup-settings");
+            let settings = k8s::resource("Secret", context.instance.namespace).get("backup-settings");
             found = true;
         } catch (e) {
             switch type_of(e) {

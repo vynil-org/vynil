@@ -785,8 +785,13 @@ fn register_instance_children(engine: &mut Engine) {
 pub fn k8smock_rhai_register(engine: &mut Engine, mocks: Vec<Dynamic>, created: Arc<Mutex<Vec<Dynamic>>>) {
     let arced_mocks = Arc::new(Mutex::new(mocks));
 
-    // Register generic K8s mocks from core
-    vynil_core::k8s_mock::k8s_mock_rhai_register(engine, arced_mocks.clone(), created);
+    // Register generic K8s mocks from core, under the global names and as the `k8s` module,
+    // both over the same databases
+    vynil_core::k8s_mock::k8s_mock_rhai_register(engine, arced_mocks.clone(), created.clone());
+    engine.register_static_module(
+        "k8s",
+        vynil_core::k8s_mock::k8s_mock_module(arced_mocks.clone(), created).into(),
+    );
 
     // ── Instance mocks ──────────────────────────────────────────────────
 
