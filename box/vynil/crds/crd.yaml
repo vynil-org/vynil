@@ -6,7 +6,6 @@ metadata:
 spec:
   group: vynil.solidite.fr
   names:
-    categories: []
     kind: JukeBox
     plural: jukeboxes
     shortNames:
@@ -410,7 +409,6 @@ metadata:
 spec:
   group: vynil.solidite.fr
   names:
-    categories: []
     kind: TenantInstance
     plural: tenantinstances
     shortNames:
@@ -764,7 +762,6 @@ metadata:
 spec:
   group: vynil.solidite.fr
   names:
-    categories: []
     kind: ServiceInstance
     plural: serviceinstances
     shortNames:
@@ -1125,7 +1122,6 @@ metadata:
 spec:
   group: vynil.solidite.fr
   names:
-    categories: []
     kind: SystemInstance
     plural: systeminstances
     shortNames:
