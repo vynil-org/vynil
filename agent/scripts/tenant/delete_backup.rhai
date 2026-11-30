@@ -13,12 +13,12 @@ fn run(instance, context) {
         }
     } catch (e) {
         switch type_of(e) {
-            "string" => log_warn(e),
-            _ => log_warn(json_encode(e))
+            "string" => host::log_warn(e),
+            _ => host::log_warn(core::json_encode(e))
         }
     }
     try {
-        let api = k8s_resource("CronJob", instance.metadata.namespace);
+        let api = k8s::resource("CronJob", instance.metadata.namespace);
         if api.exist() {
             try {
                 let o = api.get_obj(`${context.instance.appslug}-backups`);
@@ -26,19 +26,19 @@ fn run(instance, context) {
                 deleted.push(o);
             } catch (e) {
                 switch type_of(e) {
-                    "string" => if ! e.contains("NotFound") { log_warn(e) },
-                    _ => log_warn(json_encode(e))
+                    "string" => if ! e.contains("NotFound") { host::log_warn(e) },
+                    _ => host::log_warn(core::json_encode(e))
                 }
             }
         }
     } catch (e) {
         switch type_of(e) {
-            "string" => log_warn(e),
-            _ => log_warn(json_encode(e))
+            "string" => host::log_warn(e),
+            _ => host::log_warn(core::json_encode(e))
         }
     }
     try {
-        let api = k8s_resource("Job", instance.metadata.namespace);
+        let api = k8s::resource("Job", instance.metadata.namespace);
         if api.exist() {
             for job in api.list(`app.kubernetes.io/component=backup,app.kubernetes.io/instance=${instance.metadata.name},app.kubernetes.io/name=${context.instance["package"].name}`).items {
                 try {
@@ -47,8 +47,8 @@ fn run(instance, context) {
                     deleted.push(o);
                 } catch (e) {
                     switch type_of(e) {
-                        "string" => log_warn(e),
-                        _ => log_warn(json_encode(e))
+                        "string" => host::log_warn(e),
+                        _ => host::log_warn(core::json_encode(e))
                     }
                 }
             }
@@ -59,20 +59,20 @@ fn run(instance, context) {
                     deleted.push(o);
                 } catch (e) {
                     switch type_of(e) {
-                        "string" => log_warn(e),
-                        _ => log_warn(json_encode(e))
+                        "string" => host::log_warn(e),
+                        _ => host::log_warn(core::json_encode(e))
                     }
                 }
             }
         }
     } catch (e) {
         switch type_of(e) {
-            "string" => log_warn(e),
-            _ => log_warn(json_encode(e))
+            "string" => host::log_warn(e),
+            _ => host::log_warn(core::json_encode(e))
         }
     }
     try {
-        let api = k8s_resource("RoleBinding", instance.metadata.namespace);
+        let api = k8s::resource("RoleBinding", instance.metadata.namespace);
         if api.exist() {
             try {
                 let o = api.get_obj(`${context.instance.appslug}-backups`);
@@ -80,19 +80,19 @@ fn run(instance, context) {
                 deleted.push(o);
             } catch (e) {
                 switch type_of(e) {
-                    "string" => if ! e.contains("NotFound") { log_warn(e) },
-                    _ => log_warn(json_encode(e))
+                    "string" => if ! e.contains("NotFound") { host::log_warn(e) },
+                    _ => host::log_warn(core::json_encode(e))
                 }
             }
         }
     } catch (e) {
         switch type_of(e) {
-            "string" => log_warn(e),
-            _ => log_warn(json_encode(e))
+            "string" => host::log_warn(e),
+            _ => host::log_warn(core::json_encode(e))
         }
     }
     try {
-        let api = k8s_resource("ConfigMap", instance.metadata.namespace);
+        let api = k8s::resource("ConfigMap", instance.metadata.namespace);
         if api.exist() {
             try {
                 let o = api.get_obj(`${context.instance.appslug}-backups-scripts`);
@@ -100,19 +100,19 @@ fn run(instance, context) {
                 deleted.push(o);
             } catch (e) {
                 switch type_of(e) {
-                    "string" => if ! e.contains("NotFound") { log_warn(e) },
-                    _ => log_warn(json_encode(e))
+                    "string" => if ! e.contains("NotFound") { host::log_warn(e) },
+                    _ => host::log_warn(core::json_encode(e))
                 }
             }
         }
     } catch (e) {
         switch type_of(e) {
-            "string" => log_warn(e),
-            _ => log_warn(json_encode(e))
+            "string" => host::log_warn(e),
+            _ => host::log_warn(core::json_encode(e))
         }
     }
     for d in deleted {
-        log_info(`Waiting for ${d.original_kind} ${d.metadata.name} to be deleted`);
+        host::log_info(`Waiting for ${d.original_kind} ${d.metadata.name} to be deleted`);
         d.wait_deleted(60*5);
     }
     ctx = import_run("delete_backup_post", instance, context);

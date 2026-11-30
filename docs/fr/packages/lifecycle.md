@@ -68,7 +68,7 @@ flowchart LR
 ```
 
 Chaque sous-script (`delete_others`, `delete_vitals`, …) itère sur `instance.status.<phase>`,
-récupère chaque objet via `k8s_resource(...)`, le supprime et attend sa disparition
+récupère chaque objet via `k8s::resource(...)`, le supprime et attend sa disparition
 (`wait_deleted`, timeout 5 min). Les erreurs `NotFound` sont tolérées.
 
 > Le `status` est la source de vérité de *ce qui a été créé directement* : même si le

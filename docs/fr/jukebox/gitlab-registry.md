@@ -135,7 +135,7 @@ Le script `agent/scripts/lib/scan_gitlab.rhai` :
 
 ## Fonctionnement du push (build.rhai)
 
-Le push utilise `ocihandler.rs` via `new_registry(registry, user, pass)` — standard OCI, aucun code spécifique GitLab.
+Le push utilise `ocihandler.rs` via `oci::new_registry(registry, user, pass)` — standard OCI, aucun code spécifique GitLab.
 
 | Contexte   | user                | pass                  |
 |------------|---------------------|-----------------------|

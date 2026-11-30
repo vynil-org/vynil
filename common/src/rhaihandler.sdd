@@ -40,23 +40,31 @@ Must:
   Par-dessus la base, @Script::new_core ajoute exactement quatre enregistrements, dans exactement
     cet ordre : la registraire privée @vynil_owner_register (la globale `vynil_owner`), puis
     @yaml_ordered_rhai_register, puis @package_rhai_register, puis @handlebars_rhai_register.
-  @Script::new_file_scan est @Script::new_core puis @http_rhai_register, @s3_rhai_register et
+  Chaque surface `http`, `oci`, `s3` et `k8s` s'installe en paire : les noms globaux du
+    registraire et le module homonyme (@rhai::Engine::register_static_module), si bien qu'un
+    script écrit `k8s_resource(...)` ou `k8s::resource(...)` tourne sur tout moteur qui porte le
+    domaine. @http_surface_register (réel), @s3_surface_register (privée, réel),
+    @k8s_surface_register (privée, réel), @http_mock_surface_register et
+    @oci_mock_surface_register (doubles) sont ces paires ; la paire réelle `oci` suit
+    @Script::new_bare (noms) et @core_modules_register (module), la paire k8s mock vit dans
+    @k8smock_rhai_register (./k8smock.sdd). Un module de double remplace le module réel de même
+    nom.
+  @Script::new_file_scan est @Script::new_core puis @http_surface_register, @s3_surface_register et
     @file_jukebox_rhai_register, dans cet ordre ; il n'installe aucun des registraires instance,
     JukeBox ou k8s que @Script::new ajoute, donc ces noms de script sont simplement absents pour
     les scripts exécutés dessus (voir Handles).
-  @Script::new est @Script::new_core puis @http_rhai_register, @s3_rhai_register,
-    @service_rhai_register, @system_rhai_register, @tenant_rhai_register, @jukebox_rhai_register,
-    @k8sgeneric_rhai_register, @k8sraw_rhai_register et @k8sworkload_rhai_register, dans cet
-    ordre ; il n'a pas de variante file JukeBox et n'ajoute rien aux liaisons OCI réelles de la
+  @Script::new est @Script::new_core puis @http_surface_register, @s3_surface_register,
+    @service_rhai_register, @system_rhai_register, @tenant_rhai_register, @jukebox_rhai_register
+    et @k8s_surface_register, dans cet ordre ; il n'a pas de variante file JukeBox et n'ajoute rien aux liaisons OCI réelles de la
     base — les noms OCI visibles des scripts de @Script::new sont entièrement les vrais du build
     core.
-  @Script::new_mock est @Script::new_core puis
-    @vynil_core::oci_mock::oci_mock_rhai_register, puis @httpmock_rhai_register(@http_mocks),
-    puis @k8smock_rhai_register(@k8s_mocks, @created_objects), dans cet ordre. Les enregistrements
+  @Script::new_mock est @Script::new_core puis @oci_mock_surface_register, puis
+    @http_mock_surface_register(@http_mocks), puis
+    @k8smock_rhai_register(@k8s_mocks, @created_objects), dans cet ordre. Les enregistrements
     que @Script::new ajouterait et que @Script::new_mock n'ajoute pas sont exactement
-    @http_rhai_register, @s3_rhai_register, les trois registraires instance, @jukebox_rhai_register
-    et les trois registraires k8s core ; sans eux, la surface de script s3 (`s3_get_yaml`,
-    `s3_list_keys`) manque entièrement aux moteurs mock — stubbée nulle part, contrairement à
+    @http_surface_register, @s3_surface_register, les trois registraires instance,
+    @jukebox_rhai_register et @k8s_surface_register ; sans eux, la surface de script s3
+    (`s3_get_yaml`, `s3_list_keys` et le module `s3`) manque entièrement aux moteurs mock — stubbée nulle part, contrairement à
     http et à la surface cluster, remplacés nom pour nom par des mocks (./k8smock.sdd).
   L'étape @oci_mock_rhai_register superpose des stubs à un moteur que la base a déjà doté des
     liaisons réelles `new_registry`/`push_image`/`sign_image`/`list_tags`/`get_manifest` et du type
@@ -136,6 +144,13 @@ Depends on:
     couche mock.
 
 Exposes:
+  @http_surface_register — `pub fn(@engine: &mut @Engine)` : client HTTP réel, noms globaux et
+    module `http` ; pour les harnais qui assemblent leur moteur sur @Script::new_core.
+  @http_mock_surface_register — `pub fn(@engine: &mut @Engine, @mocks: @Vec<@HttpMockItem>)` :
+    double HTTP, noms globaux et module `http`, sans `get_yaml`, `json_subset` ni `json_equal`
+    (trous du double core).
+  @oci_mock_surface_register — `pub fn(@engine: &mut @Engine)` : double OCI, noms globaux et
+    module `oci`, les deux remplaçant les réels.
   @Script — `#[derive(@std::fmt::Debug)] pub struct @Script(pub @vynil_core::engine::Script)` :
     @Debug seulement, pas de @Clone ; @std::ops::Deref / @std::ops::DerefMut vers
     @vynil_core::engine::Script ; le champ tuple public laisse les appelants envelopper n'importe
@@ -329,6 +344,21 @@ Scenario: Missing script is an @Err, never a panic — non-UTF-8 paths are the e
     résultat
   Aucun test mappé n'existe.
 
+Scenario: each constructor exposes the modules of its bare names
+  Given les quatre constructeurs
+  Then @Script::new_core porte le module `oci` seul parmi `http`, `oci`, `s3`, `k8s` ;
+    @Script::new_file_scan porte `http`, `oci`, `s3` ; @Script::new porte les quatre ;
+    @Script::new_mock porte `http`, `oci`, `k8s` et pas `s3`
+  Test mappé @each_constructor_exposes_the_modules_of_its_bare_names.
+
+Scenario: qualified calls on the mock engine answer from the mocks
+  Given un @Script::new_mock semé d'un Secret et d'une réponse HTTP
+  When un script lit par `k8s::resource`, applique par `k8s::resource` et relit par le nom global,
+    interroge par `http::new_client` et liste par `oci::new_registry`
+  Then les réponses viennent des mocks, l'écriture qualifiée est visible du nom global et
+    enregistrée dans `created`
+  Test mappé @mock_engine_qualified_calls_answer_from_the_mocks.
+
 Scenario: Wrapper and Deref twin raise different error types for one snippet
   Given un moteur prié de parser le fragment invalide `let = ;`
   When @Script::eval l'exécute
@@ -338,7 +368,7 @@ Scenario: Wrapper and Deref twin raise different error types for one snippet
   Aucun test mappé n'existe.
 
 Example:
-  surface constructeur : new_core = base + owner + yaml-ordered + package + handlebars;
+  surface constructeur : new_core = base + module oci + owner + yaml-ordered + package + handlebars;
     new_file_scan = new_core + http + s3 + file-JukeBox; new = new_core + http + s3 + service +
     system + tenant + jukebox + k8sgeneric + k8sraw + k8sworkload; new_mock = new_core + oci-mock +
     http-mocks + k8s-mock

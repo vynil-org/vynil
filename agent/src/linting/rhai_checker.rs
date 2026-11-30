@@ -3,7 +3,7 @@ use common::{
     rhaihandler::{AST, ASTNode, Engine, Expr, ParseError, Stmt},
     vynilpackage::{VynilPackageSource, VynilPackageType},
 };
-use rhai::{OptimizationLevel, Position};
+use rhai::{FnCallExpr, OptimizationLevel, Position};
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
@@ -149,6 +149,9 @@ impl<'a> RhaiChecker<'a> {
 
                 let plural_findings = check_k8s_resource_plural(&ast, file, self.config, &inline_disables);
                 findings.extend(plural_findings);
+
+                let module_findings = check_prefer_module(&ast, file, self.config, &inline_disables);
+                findings.extend(module_findings);
 
                 let context_findings = check_context_hook_no_return(&ast, file);
                 findings.extend(context_findings);
@@ -803,8 +806,12 @@ fn check_wrong_api_mode(file: &Path, ast: &AST) -> Vec<LintFinding> {
 
     ast.walk(&mut |nodes: &[ASTNode]| {
         if let Some(ASTNode::Expr(Expr::FnCall(fn_call, _))) = nodes.last() {
-            let fn_name = fn_call.name.to_string();
-            if FULL_ONLY_FUNCTIONS.contains(&fn_name.as_str()) {
+            let fn_name = if is_k8s_module_resource(fn_call) {
+                "k8s::resource".to_string()
+            } else {
+                fn_call.name.to_string()
+            };
+            if fn_name == "k8s::resource" || FULL_ONLY_FUNCTIONS.contains(&fn_name.as_str()) {
                 findings.push(LintFinding {
                     rule: "rhai/wrong-api-mode".to_string(),
                     level: LintLevel::Warn,
@@ -928,6 +935,110 @@ fn check_context_hook_no_return(ast: &AST, file: &Path) -> Vec<LintFinding> {
     findings
 }
 
+/// Bare helper names that have a module spelling, with the qualified spelling to use instead.
+const MODULE_FUNCTIONS: &[(&str, &str)] = &[
+    ("base64_encode", "core::base64_encode"),
+    ("base64_decode", "core::base64_decode"),
+    ("url_encode", "core::url_encode"),
+    ("json_encode", "core::json_encode"),
+    ("json_encode_escape", "core::json_encode_escape"),
+    ("json_decode", "core::json_decode"),
+    ("to_decimal", "core::to_decimal"),
+    ("basename", "core::basename"),
+    ("dirname", "core::dirname"),
+    ("regex_is_match", "core::regex_is_match"),
+    ("sleep", "core::sleep"),
+    ("date_now", "core::date_now"),
+    ("glob", "core::glob"),
+    ("yaml_encode", "core::yaml_encode"),
+    ("yaml_decode", "core::yaml_decode"),
+    ("yaml_decode_multi", "core::yaml_decode_multi"),
+    ("get_env", "host::get_env"),
+    ("log_debug", "host::log_debug"),
+    ("log_info", "host::log_info"),
+    ("log_warn", "host::log_warn"),
+    ("log_error", "host::log_error"),
+    ("file_read", "host::file_read"),
+    ("file_write", "host::file_write"),
+    ("file_copy", "host::file_copy"),
+    ("create_dir", "host::create_dir"),
+    ("read_dir", "host::read_dir"),
+    ("is_file", "host::is_file"),
+    ("is_dir", "host::is_dir"),
+    ("shell_run", "host::shell_run"),
+    ("shell_output", "host::shell_output"),
+    ("sha256", "crypto::sha256"),
+    ("crc32_hash", "crypto::crc32_hash"),
+    ("bcrypt_hash", "crypto::bcrypt_hash"),
+    ("new_argon", "crypto::new_argon"),
+    ("gen_private_key", "crypto::gen_private_key"),
+    ("semver_from", "semver::from"),
+    ("gen_password", "password::gen"),
+    ("gen_password_alphanum", "password::gen_alphanum"),
+    ("new_http_client", "http::new_client"),
+    ("new_client", "http::new_client"),
+    ("http_get_yaml", "http::get_yaml"),
+    ("headers_get", "http::headers_get"),
+    ("headers_has", "http::headers_has"),
+    ("json_subset", "http::json_subset"),
+    ("json_equal", "http::json_equal"),
+    ("k8s_resource", "k8s::resource"),
+    ("new_k8s_raw", "k8s::new_raw"),
+    ("update_k8s_crd_cache", "k8s::update_crd_cache"),
+    ("get_deployment", "k8s::get_deployment"),
+    ("get_deamonset", "k8s::get_deamonset"),
+    ("get_statefulset", "k8s::get_statefulset"),
+    ("get_job", "k8s::get_job"),
+    ("new_registry", "oci::new_registry"),
+    ("get_auth_from_file", "oci::get_auth_from_file"),
+    ("s3_get_yaml", "s3::get_yaml"),
+    ("s3_list_keys", "s3::list_keys"),
+];
+
+fn check_prefer_module(
+    ast: &AST,
+    file: &Path,
+    config: &LintConfig,
+    inline_disables: &HashMap<usize, HashSet<String>>,
+) -> Vec<LintFinding> {
+    let mut findings = Vec::new();
+    let local_functions: HashSet<&str> = ast.iter_fn_def().map(|f| f.name.as_str()).collect();
+
+    ast.walk(&mut |nodes: &[ASTNode]| {
+        if let Some(ASTNode::Expr(Expr::FnCall(fn_call, pos))) = nodes.last()
+            && fn_call.namespace.is_empty()
+            && !local_functions.contains(fn_call.name.as_str())
+            && let Some((bare, qualified)) = MODULE_FUNCTIONS
+                .iter()
+                .find(|(bare, _)| *bare == fn_call.name.as_str())
+        {
+            let line = pos.line();
+            let disabled = line
+                .and_then(|l| inline_disables.get(&l))
+                .cloned()
+                .unwrap_or_default();
+            if let Some(level) = config.resolve_level("rhai/prefer-module", file, LintLevel::Warn, &disabled)
+            {
+                findings.push(LintFinding {
+                    rule: "rhai/prefer-module".to_string(),
+                    level,
+                    file: file.to_path_buf(),
+                    line,
+                    message: format!("`{bare}(...)` is called by its global name; use `{qualified}(...)`"),
+                });
+            }
+        }
+        true
+    });
+
+    findings
+}
+
+/// `true` for `k8s::resource(...)`, the module spelling of `k8s_resource(...)`.
+fn is_k8s_module_resource(call: &FnCallExpr) -> bool {
+    call.name.as_str() == "resource" && call.namespace.path.len() == 1 && call.namespace.root() == "k8s"
+}
+
 fn check_k8s_resource_plural(
     ast: &AST,
     file: &Path,
@@ -938,7 +1049,7 @@ fn check_k8s_resource_plural(
 
     ast.walk(&mut |nodes: &[ASTNode]| {
         if let Some(ASTNode::Expr(Expr::FnCall(fn_call, _))) = nodes.last()
-            && fn_call.name.as_str() == "k8s_resource"
+            && (fn_call.name.as_str() == "k8s_resource" || is_k8s_module_resource(fn_call))
             && let Some(Expr::StringConstant(kind, pos)) = fn_call.args.first()
             && let Some((_, singular)) = K8S_RESOURCE_PLURAL_KINDS
                 .iter()
@@ -952,13 +1063,18 @@ fn check_k8s_resource_plural(
             if let Some(level) =
                 config.resolve_level("rhai/k8s-resource-plural", file, LintLevel::Warn, &disabled)
             {
+                let spelling = if is_k8s_module_resource(fn_call) {
+                    "k8s::resource"
+                } else {
+                    "k8s_resource"
+                };
                 findings.push(LintFinding {
                     rule: "rhai/k8s-resource-plural".to_string(),
                     level,
                     file: file.to_path_buf(),
                     line,
                     message: format!(
-                        "`k8s_resource(\"{kind}\", ...)` uses plural kind; use \"{singular}\" instead"
+                        "`{spelling}(\"{kind}\", ...)` uses plural kind; use \"{singular}\" instead"
                     ),
                 });
             }
@@ -1765,6 +1881,192 @@ mod tests {
         assert!(
             findings.iter().any(|f| f.rule == "rhai/k8s-resource-plural"),
             "Expected rhai/k8s-resource-plural warning for plural kind"
+        );
+    }
+
+    fn findings_of(file: &str, source: &str) -> Vec<LintFinding> {
+        let base_dir = get_fixture_dir("rhai-checks");
+        let pkg = read_package_yaml(&base_dir.join("package.yaml")).expect("Failed to load package");
+        let config = LintConfig::default();
+        let mut checker = RhaiChecker::new(&base_dir, &base_dir, None, &pkg, &config);
+        checker.check_file(&PathBuf::from(file), source)
+    }
+
+    fn prefer_module_findings(source: &str) -> Vec<LintFinding> {
+        findings_of("install.rhai", source)
+            .into_iter()
+            .filter(|f| f.rule == "rhai/prefer-module")
+            .collect()
+    }
+
+    #[test]
+    fn bare_module_function_produces_prefer_module_warning() {
+        let findings = prefer_module_findings("fn run(instance, context) {\n    log_info(\"hello\");\n}");
+        assert_eq!(findings.len(), 1, "one bare call, one finding: {findings:?}");
+        assert_eq!(findings[0].level, LintLevel::Warn);
+        assert_eq!(findings[0].line, Some(2));
+        assert!(
+            findings[0].message.contains("`log_info(...)`")
+                && findings[0].message.contains("`host::log_info(...)`"),
+            "message must name both spellings: {}",
+            findings[0].message
+        );
+    }
+
+    #[test]
+    fn qualified_module_call_no_prefer_module_warning() {
+        let findings = prefer_module_findings(
+            "fn run(instance, context) { host::log_info(core::json_encode(context)); \"a\".to_upper(); }",
+        );
+        assert!(findings.is_empty(), "qualified calls are fine: {findings:?}");
+    }
+
+    #[test]
+    fn bare_semver_from_names_semver_from() {
+        let findings =
+            prefer_module_findings("let v = semver_from(\"1.0.0\"); let p = gen_password_alphanum(8);");
+        let messages: Vec<&str> = findings.iter().map(|f| f.message.as_str()).collect();
+        assert_eq!(messages.len(), 2, "{messages:?}");
+        assert!(messages[0].contains("`semver::from(...)`"), "{}", messages[0]);
+        assert!(
+            messages[1].contains("`password::gen_alphanum(...)`"),
+            "{}",
+            messages[1]
+        );
+    }
+
+    #[test]
+    fn locally_defined_function_not_flagged_as_bare_module_function() {
+        let findings =
+            prefer_module_findings("fn log_info(m) { m }\nfn run(instance, context) { log_info(\"x\"); }");
+        assert!(
+            findings.is_empty(),
+            "a local function is not the host one: {findings:?}"
+        );
+    }
+
+    #[test]
+    fn bare_client_names_name_their_module_spelling() {
+        let pairs = [
+            ("new_http_client", "http::new_client"),
+            ("new_client", "http::new_client"),
+            ("http_get_yaml", "http::get_yaml"),
+            ("headers_get", "http::headers_get"),
+            ("headers_has", "http::headers_has"),
+            ("json_subset", "http::json_subset"),
+            ("json_equal", "http::json_equal"),
+            ("k8s_resource", "k8s::resource"),
+            ("new_k8s_raw", "k8s::new_raw"),
+            ("update_k8s_crd_cache", "k8s::update_crd_cache"),
+            ("get_deployment", "k8s::get_deployment"),
+            ("get_deamonset", "k8s::get_deamonset"),
+            ("get_statefulset", "k8s::get_statefulset"),
+            ("get_job", "k8s::get_job"),
+            ("new_registry", "oci::new_registry"),
+            ("get_auth_from_file", "oci::get_auth_from_file"),
+            ("s3_get_yaml", "s3::get_yaml"),
+            ("s3_list_keys", "s3::list_keys"),
+        ];
+        for (bare, qualified) in pairs {
+            let findings = prefer_module_findings(&format!("{bare}(x);"));
+            assert_eq!(findings.len(), 1, "{bare}: {findings:?}");
+            assert!(
+                findings[0].message.contains(&format!("`{qualified}(...)`")),
+                "{}",
+                findings[0].message
+            );
+        }
+    }
+
+    #[test]
+    fn qualified_k8s_resource_plural_kind_produces_warning() {
+        let findings = findings_of("install.rhai", r#"let s = k8s::resource("Secrets", "ns");"#);
+        let plural: Vec<&LintFinding> = findings
+            .iter()
+            .filter(|f| f.rule == "rhai/k8s-resource-plural")
+            .collect();
+        assert_eq!(plural.len(), 1, "{findings:?}");
+        assert!(
+            plural[0].message.starts_with("`k8s::resource(\"Secrets\", ...)`"),
+            "the message shows the spelling of the call: {}",
+            plural[0].message
+        );
+    }
+
+    #[test]
+    fn resource_of_another_namespace_is_not_a_k8s_resource() {
+        let findings = findings_of(
+            "handlebars/helpers/test.rhai",
+            r#"let a = other::resource("Secrets"); let b = resource("Secrets");"#,
+        );
+        assert!(
+            !findings
+                .iter()
+                .any(|f| f.rule == "rhai/k8s-resource-plural" || f.rule == "rhai/wrong-api-mode"),
+            "{findings:?}"
+        );
+    }
+
+    #[test]
+    fn qualified_full_api_in_core_script_warns() {
+        let findings = findings_of("handlebars/helpers/test.rhai", r#"let r = k8s::resource("Pod");"#);
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.rule == "rhai/wrong-api-mode" && f.message.contains("`k8s::resource`")),
+            "{findings:?}"
+        );
+    }
+
+    #[test]
+    fn shipped_scripts_call_module_functions_qualified() {
+        // The render_lint scripts run on a restricted engine that registers no module.
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts");
+        let mut pending = vec![root.clone()];
+        let mut bare = Vec::new();
+        let mut checked = 0;
+        while let Some(dir) = pending.pop() {
+            for entry in std::fs::read_dir(dir).expect("readable scripts directory") {
+                let path = entry.expect("readable entry").path();
+                let name = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or_default()
+                    .to_string();
+                if path.is_dir() {
+                    pending.push(path);
+                } else if path.extension().is_some_and(|ext| ext == "rhai")
+                    && !name.starts_with("render_lint")
+                {
+                    checked += 1;
+                    let source = std::fs::read_to_string(&path).expect("readable script");
+                    bare.extend(
+                        findings_of(&path.to_string_lossy(), &source)
+                            .into_iter()
+                            .filter(|f| f.rule == "rhai/prefer-module")
+                            .map(|f| format!("{}:{:?} {}", f.file.display(), f.line, f.message)),
+                    );
+                }
+            }
+        }
+        assert!(
+            checked > 100,
+            "only {checked} scripts walked under {}",
+            root.display()
+        );
+        assert!(
+            bare.is_empty(),
+            "bare calls in shipped scripts:\n{}",
+            bare.join("\n")
+        );
+    }
+
+    #[test]
+    fn inline_disable_suppresses_prefer_module() {
+        let findings = prefer_module_findings("log_info(\"x\"); // vynil-lint-disable rhai/prefer-module");
+        assert!(
+            findings.is_empty(),
+            "the directive on the line suppresses: {findings:?}"
         );
     }
 

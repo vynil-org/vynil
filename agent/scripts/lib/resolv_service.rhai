@@ -1,12 +1,12 @@
 fn resolv_cm(svc) {
     if svc?.definition?.kind == "ConfigMap" {
         try {
-            let cfg = k8s_resource("ConfigMap", svc.definition.namespace).get(svc.definition.name);
+            let cfg = k8s::resource("ConfigMap", svc.definition.namespace).get(svc.definition.name);
             svc += cfg.data;
         } catch (e) {
             switch type_of(e) {
-                "string" => log_warn(e),
-                _ => log_warn(json_encode(e))
+                "string" => host::log_warn(e),
+                _ => host::log_warn(core::json_encode(e))
             }
         }
         svc.remove("definition");
@@ -125,14 +125,14 @@ fn glob_tenant_package(context, pattern) {
 fn resolv_secret(svc) {
     if svc?.definition?.kind == "Secret" {
         try {
-            let data = k8s_resource("Secret", svc.definition.namespace).get(svc.definition.name).data;
+            let data = k8s::resource("Secret", svc.definition.namespace).get(svc.definition.name).data;
             for k in data.keys() {
-                svc[k] = base64_decode(data[k]);
+                svc[k] = core::base64_decode(data[k]);
             }
         } catch (e) {
             switch type_of(e) {
-                "string" => log_warn(e),
-                _ => log_warn(json_encode(e))
+                "string" => host::log_warn(e),
+                _ => host::log_warn(core::json_encode(e))
             }
         }
         svc.remove("definition");

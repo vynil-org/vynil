@@ -5,7 +5,7 @@ fn list_repository(spec, namespace) {
     let project  = spec.source.gitlab.project;
     let url      = spec.source.gitlab.url;
 
-    let gl = new_http_client(url);
+    let gl = http::new_client(url);
     if "pull_secret" in spec.keys() && spec.pull_secret != "" {
         let auth = secret::get_auth_from(spec.pull_secret, namespace, registry);
         // Both PAT and deploy token are passed as Bearer — requires read_api scope
@@ -32,7 +32,7 @@ fn list_repository(spec, namespace) {
     }
 
     // GitLab paginates via the X-Total-Pages header
-    let total_pages_header = headers_get(initial.headers, "x-total-pages");
+    let total_pages_header = http::headers_get(initial.headers, "x-total-pages");
     let total_pages = if total_pages_header == () { 1 } else { parse_int(total_pages_header) };
 
     // The `location` field is the full OCI image reference (registry/path)

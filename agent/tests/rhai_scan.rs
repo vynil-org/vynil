@@ -1,4 +1,7 @@
-use common::{k8smock::K8sJukeBoxMock, rhaihandler::Script};
+use common::{
+    k8smock::K8sJukeBoxMock,
+    rhaihandler::{Module, Scope, Script},
+};
 use rhai::Dynamic;
 use std::{
     path::PathBuf,
@@ -15,6 +18,14 @@ fn make_scan_script(k8s_mocks: Vec<Dynamic>) -> (Script, Arc<Mutex<Vec<Dynamic>>
         created.clone(),
     );
     (script, created)
+}
+
+/// Replaces a module by the script functions of `code`: scripts call it qualified, so a
+/// bare-name override in the global namespace would not intercept anything.
+fn mock_module(script: &mut Script, name: &str, code: &str) {
+    let ast = script.engine.compile(code).unwrap();
+    let module = Module::eval_ast_as_new(Scope::new(), &ast, &script.engine).unwrap();
+    script.engine.register_static_module(name, module.into());
 }
 
 fn build_jukebox_mock_obj() -> Dynamic {
@@ -194,11 +205,19 @@ fn security_filter_cosign_and_trivy_tags_no_error_log() {
     let base = env!("CARGO_MANIFEST_DIR");
     let (mut script, _) = make_scan_script(vec![]);
 
-    script
-        .add_code(
-            r#"
+    mock_module(
+        &mut script,
+        "host",
+        r"
         fn log_error(msg) { throw `unexpected error log: ${msg}`; }
-        fn http_get_yaml(url, auth_type, credential) {
+        fn log_debug(m) {} fn log_info(m) {} fn log_warn(m) {}
+        ",
+    );
+    mock_module(
+        &mut script,
+        "http",
+        r#"
+        fn get_yaml(url, auth_type, credential) {
             if url.contains("index.yaml") {
                 #{ packages: [#{ category: "test", name: "pkg", file: "pkg.yaml" }] }
             } else {
@@ -213,8 +232,7 @@ fn security_filter_cosign_and_trivy_tags_no_error_log() {
             }
         }
         "#,
-        )
-        .unwrap();
+    );
     script.ctx.set_value("box", build_jukebox_http_mock());
     let args = serde_json::json!({"namespace": "test-ns"});
     script.set_dynamic("args", &args);
@@ -258,15 +276,15 @@ fn partial_filter_no_match_does_not_full_scan() {
     // Passes on fixed code: warns and returns [] without touching the registry.
     let base = env!("CARGO_MANIFEST_DIR");
     let (mut script, _) = make_scan_script(vec![]);
-    script
-        .add_code(
-            r#"
+    mock_module(
+        &mut script,
+        "oci",
+        r#"
         fn new_registry(reg, user, pass) {
             throw "unexpected registry call: fallback to full scan occurred";
         }
         "#,
-        )
-        .unwrap();
+    );
     let json = serde_json::json!({
         "kind": "JukeBox",
         "metadata": {"name": "test-box"},
