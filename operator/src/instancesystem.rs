@@ -72,6 +72,10 @@ impl InstanceKind for SystemInstance {
         Self::set_missing_requirement(&mut self, reason).await
     }
 
+    async fn clear_missing_lookup(mut self) -> Result<Self> {
+        Self::clear_missing_lookup(&mut self).await
+    }
+
     async fn check_requirements(
         &self,
         reqs: Vec<VynilPackageRequirement>,

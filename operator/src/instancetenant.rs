@@ -76,6 +76,10 @@ impl InstanceKind for TenantInstance {
         Self::set_missing_requirement(&mut self, reason).await
     }
 
+    async fn clear_missing_lookup(mut self) -> Result<Self> {
+        Self::clear_missing_lookup(&mut self).await
+    }
+
     async fn set_missing_init_version(mut self, version: String) -> Result<Self> {
         Self::set_missing_init_version(&mut self, version).await
     }

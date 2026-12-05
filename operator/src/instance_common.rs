@@ -85,6 +85,8 @@ pub trait InstanceKind:
     async fn set_missing_box(self, jukebox: String) -> Result<Self>;
     async fn set_missing_package(self, category: String, package: String) -> Result<Self>;
     async fn set_missing_requirement(self, reason: String) -> Result<Self>;
+    /// Drops stale `missing box` / `missing package` lookup conditions from the status.
+    async fn clear_missing_lookup(self) -> Result<Self>;
     /// Records that the requested init version was not found.
     /// Default no-op for instance types that don't support initFrom (e.g. `SystemInstance`).
     async fn set_missing_init_version(self, _version: String) -> Result<Self>
@@ -502,6 +504,10 @@ pub async fn do_reconcile<T: InstanceKind>(inst: &T, ctx: Arc<Context>) -> Resul
             .await?;
         return Ok(Action::requeue(Duration::from_mins(15)));
     };
+
+    // The package is found now: drop stale missing-lookup conditions left by a
+    // cache that was not seeded yet (an unchanged job never relaunches the agent).
+    inst.clone().clear_missing_lookup().await?;
 
     // ── Pull secret ───────────────────────────────────────────────────────
     apply_pull_secret(&mut context, pull_secret.as_ref());
