@@ -71,6 +71,149 @@ fn harness_compiles() {
     assert_eq!(result.as_int().unwrap(), 2i64);
 }
 
+// ===== build_context.rhai tests =====
+
+#[test]
+fn values_mask_and_empty_options_fallback() {
+    // Scenario "values mask and empty-options fallback"
+    let mut rhai = make_lib_script();
+    let result = rhai
+        .eval(
+            r#"
+        import "build_context" as bc;
+        bc::get_values(#{a: 9, x: 5}, #{a: 1, b: 2})
+    "#,
+        )
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(&result).unwrap(),
+        serde_json::json!({"a": 9, "b": 2}),
+        "les options masquent les defaults ; x écarté, b des defaults"
+    );
+
+    let mut rhai = make_lib_script();
+    let result = rhai
+        .eval(
+            r#"
+        import "build_context" as bc;
+        bc::get_values((), #{a: 1, b: 2})
+    "#,
+        )
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(&result).unwrap(),
+        serde_json::json!({"a": 1, "b": 2}),
+        "options () → defaults en entier"
+    );
+
+    let mut rhai = make_lib_script();
+    let result = rhai
+        .eval(
+            r#"
+        import "build_context" as bc;
+        let defaults = bc::get_default(());
+        bc::get_values(#{}, defaults)
+    "#,
+        )
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(&result).unwrap(),
+        serde_json::json!({}),
+        "package sans options → defaults et values vident"
+    );
+}
+
+#[test]
+fn a_free_form_object_option_keeps_the_instance_keys() {
+    // Scenario "a free-form object option keeps the instance keys"
+    let mut rhai = make_lib_script();
+    let result = rhai
+        .eval(
+            r#"
+        import "build_context" as bc;
+        bc::get_values(
+            #{ headers: #{ "X-Frame-Options": "DENY" } },
+            bc::get_default(#{ headers: #{ type: "object", "default": #{} } })
+        )
+    "#,
+        )
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(&result).unwrap(),
+        serde_json::json!({"headers": {"X-Frame-Options": "DENY"}}),
+        "une option objet libre reçoit toutes les clés posées par l'instance"
+    );
+}
+
+#[test]
+fn nested_declared_objects_merge_key_by_key() {
+    // Scenario "nested declared objects merge key by key"
+    let mut rhai = make_lib_script();
+    let result = rhai
+        .eval(
+            r#"
+        import "build_context" as bc;
+        bc::get_values(
+            #{ db: #{ port: 6432, sslmode: "require" } },
+            #{ db: #{ host: "pg", port: 5432 } }
+        )
+    "#,
+        )
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(&result).unwrap(),
+        serde_json::json!({"db": {"host": "pg", "port": 6432, "sslmode": "require"}}),
+        "les objets déclarés imbriqués fusionnent clé par clé"
+    );
+}
+
+#[test]
+fn an_undeclared_option_is_dropped_with_a_warning() {
+    // Scenario "an undeclared option is dropped with a warning"
+    let mut rhai = make_lib_script();
+    let result = rhai
+        .eval(
+            r#"
+        import "build_context" as bc;
+        bc::get_values(#{a: 1, typo: 2}, #{a: 0})
+    "#,
+        )
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(&result).unwrap(),
+        serde_json::json!({"a": 1}),
+        "l'option non déclarée est écartée de get_values"
+    );
+
+    let mut rhai = make_lib_script();
+    let result = rhai
+        .eval(
+            r#"
+        import "build_context" as bc;
+        bc::undeclared_options(#{ a: 1, typo: 2 }, #{ a: 0 })
+    "#,
+        )
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(&result).unwrap(),
+        serde_json::json!(["typo"]),
+        "undeclared_options liste les clés d'options absentes de defaults"
+    );
+
+    let mut rhai = make_lib_script();
+    let result = rhai
+        .eval(
+            r#"
+        import "build_context" as bc;
+        let all = bc::undeclared_options(#{a: 1, b: 2}, #{a: 0, b: 1});
+        let none = bc::undeclared_options((), #{a: 0});
+        all == [] && none == []
+    "#,
+        )
+        .unwrap();
+    assert!(result.as_bool().unwrap(), "options toutes déclarées ou () → []");
+}
+
 // ===== storage_class_selector tests =====
 
 #[test]
