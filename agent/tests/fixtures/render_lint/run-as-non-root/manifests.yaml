@@ -165,3 +165,102 @@ metadata:
   namespace: app
 data:
   runAsNonRoot: "true"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: uid-pod-seul
+  namespace: app
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: uid-pod-seul}
+  template:
+    metadata:
+      labels: {app: uid-pod-seul}
+    spec:
+      securityContext:
+        runAsUser: 82
+        runAsGroup: 82
+      containers:
+        - name: web
+          image: registry.example.test/web:1.4.2
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: uid-conteneur-seul
+  namespace: app
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: uid-conteneur-seul}
+  template:
+    metadata:
+      labels: {app: uid-conteneur-seul}
+    spec:
+      containers:
+        - name: web
+          image: registry.example.test/web:1.4.2
+          securityContext:
+            runAsUser: 1000
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: uid-zero-sans-non-root
+  namespace: app
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: uid-zero-sans-non-root}
+  template:
+    metadata:
+      labels: {app: uid-zero-sans-non-root}
+    spec:
+      containers:
+        - name: web
+          image: registry.example.test/web:1.4.2
+          securityContext:
+            runAsUser: 0
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: non-root-faux-uid-non-nul
+  namespace: app
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: non-root-faux-uid-non-nul}
+  template:
+    metadata:
+      labels: {app: non-root-faux-uid-non-nul}
+    spec:
+      containers:
+        - name: web
+          image: registry.example.test/web:1.4.2
+          securityContext:
+            runAsNonRoot: false
+            runAsUser: 1000
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: conteneur-faux-pod-vrai
+  namespace: app
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: conteneur-faux-pod-vrai}
+  template:
+    metadata:
+      labels: {app: conteneur-faux-pod-vrai}
+    spec:
+      securityContext:
+        runAsNonRoot: true
+      containers:
+        - name: web
+          image: registry.example.test/web:1.4.2
+          securityContext:
+            runAsNonRoot: false

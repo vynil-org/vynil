@@ -302,9 +302,11 @@ fn privileged_container(obj, idx, ctx, params) {
     findings
 }
 
-// Conteneur (initialisation comprise) qui ne garantit pas l'exécution sans root. `runAsNonRoot`
-// est celui du conteneur, à défaut celui du pod ; `runAsUser` suit la même règle. Un constat par
-// conteneur : « non défini à true », sinon « runAsUser à 0 ».
+// Conteneur (initialisation comprise) qui ne garantit pas l'exécution sans root. Le `runAsUser`
+// effectif est celui du conteneur, à défaut celui du pod ; le `runAsNonRoot` effectif suit la même
+// règle. Un `runAsUser` effectif strictement positif suffit, quel que soit `runAsNonRoot` ; sinon
+// un `runAsNonRoot` effectif à `true` suffit, sauf si le `runAsUser` effectif vaut 0 ; sinon,
+// constat « ni runAsNonRoot à true ni runAsUser non nul ». Un constat par conteneur fautif.
 fn run_as_non_root(obj, idx, ctx, params) {
     import "render_lint" as render_lint;
     let findings = [];
@@ -315,29 +317,30 @@ fn run_as_non_root(obj, idx, ctx, params) {
         for c in render_lint::containers(entry) {
             let cname = field(c.container, "name");
             let sc = field(c.container, "securityContext");
-            let nonroot = field(sc, "runAsNonRoot");
-            if nonroot == () { nonroot = field(pod_sc, "runAsNonRoot"); }
-            if nonroot != true {
-                findings.push(render_lint::finding(
-                    "run-as-non-root",
-                    "error",
-                    obj,
-                    c.path,
-                    `conteneur "${cname}" de ${kind} "${name}" : runAsNonRoot n'est pas à true ; définir runAsNonRoot: true (sur le conteneur ou le pod) et un runAsUser non nul`
-                ));
-                continue;
-            }
             let uid = field(sc, "runAsUser");
             if uid == () { uid = field(pod_sc, "runAsUser"); }
-            if type_of(uid) == "i64" && uid == 0 {
-                findings.push(render_lint::finding(
-                    "run-as-non-root",
-                    "error",
-                    obj,
-                    c.path,
-                    `conteneur "${cname}" de ${kind} "${name}" : runAsNonRoot est à true mais runAsUser vaut 0 ; définir un runAsUser non nul`
-                ));
+            if type_of(uid) == "i64" && uid > 0 { continue; }
+            let nonroot = field(sc, "runAsNonRoot");
+            if nonroot == () { nonroot = field(pod_sc, "runAsNonRoot"); }
+            if nonroot == true {
+                if type_of(uid) == "i64" && uid == 0 {
+                    findings.push(render_lint::finding(
+                        "run-as-non-root",
+                        "error",
+                        obj,
+                        c.path,
+                        `conteneur "${cname}" de ${kind} "${name}" : runAsNonRoot est à true mais runAsUser vaut 0 ; définir un runAsUser non nul`
+                    ));
+                }
+                continue;
             }
+            findings.push(render_lint::finding(
+                "run-as-non-root",
+                "error",
+                obj,
+                c.path,
+                `conteneur "${cname}" de ${kind} "${name}" : ni runAsNonRoot à true ni runAsUser non nul ; définir runAsNonRoot: true ou un runAsUser non nul (sur le conteneur ou le pod)`
+            ));
         }
     }
     findings

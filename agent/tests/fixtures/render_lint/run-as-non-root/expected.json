@@ -15,7 +15,19 @@
     "rule": "run-as-non-root",
     "kind": "Deployment",
     "namespace": "app",
+    "name": "conteneur-faux-pod-vrai"
+  },
+  {
+    "rule": "run-as-non-root",
+    "kind": "Deployment",
+    "namespace": "app",
     "name": "sans-securite"
+  },
+  {
+    "rule": "run-as-non-root",
+    "kind": "Deployment",
+    "namespace": "app",
+    "name": "uid-zero-sans-non-root"
   },
   {
     "rule": "run-as-non-root",
