@@ -21,13 +21,46 @@ fn get_default(def) {
     r
 }
 
+fn merge_values(options, defaults) {
+    if type_of(options) == "()" {
+        defaults
+    } else if type_of(defaults) == "map" && type_of(options) == "map" {
+        let r = #{};
+        for k in defaults.keys() {
+            r[k] = merge_values(options[k],defaults[k]);
+        }
+        for k in options.keys() {
+            if ! (k in defaults.keys()) {
+                r[k] = merge_values(options[k],());
+            }
+        }
+        r
+    } else {
+        options
+    }
+}
+
+fn undeclared_options(options, defaults) {
+    if type_of(defaults) == "map" && type_of(options) == "map" {
+        let r = [];
+        for k in options.keys() {
+            if ! (k in defaults.keys()) {
+                r.push(k);
+            }
+        }
+        r
+    } else {
+        []
+    }
+}
+
 fn get_values(options, defaults) {
     if type_of(options) == "()" {
         defaults
     } else if type_of(defaults) == "map" && type_of(options) == "map" {
         let r = #{};
         for k in defaults.keys() {
-            r[k] = get_values(options[k],defaults[k]);
+            r[k] = merge_values(options[k],defaults[k]);
         }
         r
     } else {
@@ -323,6 +356,9 @@ fn run(instance, args) {
     }
     cluster_config["vynil_namespace"] = args.vynil_namespace;
     let defaults = get_default(pkg.options);
+    for name in undeclared_options(instance.spec.options, defaults) {
+        host::log_warn(`Option '${name}' is not declared by package ${instance.spec["package"]}: ignored`);
+    }
     cluster_config["services"] = [];
     try {
         let svcs = k8s::resource("ServiceInstance").list().items;

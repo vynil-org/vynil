@@ -21,6 +21,7 @@ Exposes:
   @run(instance, args) — constructeur de contexte live, le point d'entrée `run` ; la
     seule lane qui touche @k8s_resource et @get_tenant_name.
   @appslug(pkg, inst), @get_default(def), @get_values(options, defaults),
+    @merge_values(options, defaults), @undeclared_options(options, defaults),
     @get_default_context(args) — helpers visibles du module (toutes les fonctions de
     module Rhai sont importables), également atteignables par les gabarits uniquement
     via les clés de sortie gelées.
@@ -147,12 +148,25 @@ Must:
     manquant se copie comme `()` — donc les clés de `defaults` miment `pkg.options`
     clé pour clé.
   @get_values(options, defaults) : options `()` → retourner @defaults en entier ; deux
-    cartes → récursion pilotée par les clés de la carte `defaults` uniquement (les clés
-    de premier niveau du résultat sont exactement les clés de `defaults` ; les clés
-    propres aux options sont écartées à chaque niveau, valeurs prises des options quand
-    présentes, des defaults sinon) ; toute autre forme → retourner @options.
-    Invariant : clés de premier niveau de `values` ⊆ clés de premier niveau de
-    `pkg.options`.
+    cartes → les clés de premier niveau du résultat sont exactement les clés de
+    `defaults`, chacune valant @merge_values(options[k], defaults[k]) ; les clés de
+    premier niveau propres aux options sont écartées ; toute autre forme → retourner
+    @options. Invariant : clés de premier niveau de `values` ⊆ clés de premier niveau de
+    `pkg.options`. Le filtrage ne vaut qu'au premier niveau, celui des options déclarées
+    par le package.
+  @merge_values(options, defaults) : options `()` → retourner @defaults ; deux cartes →
+    une carte sur l'union des clés des deux, chaque clé valant
+    @merge_values(options[k], defaults[k]) — une clé propre aux options est conservée
+    telle quelle, une clé propre aux defaults garde sa valeur par défaut ; toute autre
+    forme → retourner @options. Une option objet libre (`default: {}`) reçoit donc toutes
+    les clés posées par l'instance.
+  @undeclared_options(options, defaults) : fonction pure ; deux cartes → le tableau des
+    clés de premier niveau de @options absentes de @defaults, dans l'ordre des clés de
+    @options ; toute autre forme → `[]`.
+  @run journalise par @log_warn, pour chaque nom de
+    @undeclared_options(instance.spec.options, defaults), un message nommant l'option et le
+    package, avant d'assembler `values` : l'option est écartée comme avant, mais plus en
+    silence. @template, dont les options sont toujours vides, ne journalise rien.
   @get_default_context(args) : `HA` → `nodes` des huit noms `master01`, `master02`,
     `master03`, `worker01`, `worker02`, `worker03`, `worker04`, `worker05`, un
     instantané `crds` de 156 noms sur 34 api-groups (cert-manager/acme, cilium,
@@ -186,8 +200,9 @@ Must:
     jamais laisser cela changer les noms de clés : chargement typé sur @run,
     @yaml_decode brut sur @template.
   Surface à l'import : le corps du module exécute exactement une seule résolution
-    `import "storage_class_enrich" as sce` plus six déclarations `fn`
-    (@appslug, @get_default, @get_values, @get_default_context, @template, @run) —
+    `import "storage_class_enrich" as sce` plus huit déclarations `fn`
+    (@appslug, @get_default, @merge_values, @undeclared_options, @get_values,
+    @get_default_context, @template, @run) —
     aucun statement de premier niveau ne loggue, n'appelle le moteur ou ne mute
     l'état à l'import.
 
@@ -222,6 +237,11 @@ Depends on:
     de chaîne en caractères.
 
 Tasks:
+  [x] #328 Conserver les clés de l'instance sous une option (@merge_values) et journaliser
+      les options de premier niveau non déclarées, couvert par les tests de même nom que
+      les scénarios a-free-form-object-option-keeps-the-instance-keys,
+      nested-declared-objects-merge-key-by-key et
+      an-undeclared-option-is-dropped-with-a-warning.
   [ ] Mapper chaque Scenario vers un test sur moteur mock du harness
     ./../../tests/rhai_lib.rs (mocks `make_lib_script_with_k8s` de
     StorageClass/CRD/Node/ServiceInstance) : aujourd'hui AUCUN test n'importe
@@ -253,11 +273,6 @@ Tasks:
   [?] Dérive de source label/selector : `app.kubernetes.io/name` vient des
     métadonnées du package sur @template mais de `instance.spec["package"]` sur @run —
     égaux en pratique, divergents sur tout renommage. Décider la source canonique.
-  [?] @get_values écarte silencieusement toute clé d'option absente des defaults de
-    `pkg.options` (des options d'instance posées par l'utilisateur sans déclaration
-    disparaissent de `values`) ; /agent/src/linting/hbs_checker.sdd gèle la dérive
-    `properties` tripartite correspondante côté lint. Décider si les options non
-    déclarées passent.
   [?] L'instantané `crds` HA est une copie statique de 156 noms qui divergera du jeu
     installé de tout cluster live (son jumeau @run lit les CRDs en live). Décider si le
     profil est maintenu à la main ou généré depuis `agent crds`.
@@ -329,6 +344,25 @@ Scenario: values mask and empty-options fallback
   Then @get_values répond `defaults` en entier
   Given un package.yaml sans `options` sur @template
   Then `defaults` et `values` sont tous deux `#{}`
+
+Scenario: a free-form object option keeps the instance keys
+  Given `pkg.options` à `#{headers: #{type: "object", default: #{}}}` et des options
+    d'instance `#{headers: #{"X-Frame-Options": "DENY"}}`
+  Then @get_values répond `#{headers: #{"X-Frame-Options": "DENY"}}`
+  Test @a-free-form-object-option-keeps-the-instance-keys
+
+Scenario: nested declared objects merge key by key
+  Given `defaults` à `#{db: #{host: "pg", port: 5432}}` et des options
+    `#{db: #{port: 6432, sslmode: "require"}}`
+  Then @get_values répond `#{db: #{host: "pg", port: 6432, sslmode: "require"}}`
+  Test @nested-declared-objects-merge-key-by-key
+
+Scenario: an undeclared option is dropped with a warning
+  Given `defaults` à `#{a: 0}` et des options `#{a: 1, typo: 2}`
+  Then @get_values répond `#{a: 1}`
+  And @undeclared_options répond `["typo"]`, le nom que @run passe à @log_warn
+  But deux options toutes déclarées, ou des options `()`, donnent `[]`
+  Test @an-undeclared-option-is-dropped-with-a-warning
 
 Scenario: missing package.yaml aborts the build
   Given un `package_dir` sans `package.yaml`
