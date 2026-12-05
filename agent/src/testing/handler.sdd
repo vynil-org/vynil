@@ -15,8 +15,9 @@ Purpose:
     injecte un mock d'instance virtuelle pour que les scripts résolvent l'instance testée,
     exécute le `value_script` du package puis la voie Rhai `context`/`install` dans
     l'interpréteur mocké de @Script::new_mock (kubernetes-mock et http-mock uniquement,
-    jamais un cluster), évalue @VynilTest::run_asserts sur les objets que la couche de mock
-    a enregistrés dans le sink d'objets créés de l'appelant, et ajoute une ligne @TestResult
+    jamais un cluster), pose sur les objets que la couche de mock a enregistrés dans le sink
+    d'objets créés de l'appelant les labels communs qu'une vraie installation leur donne,
+    évalue @VynilTest::run_asserts sur ces objets, et ajoute une ligne @TestResult
     par test à @TestHandler::results — toute panne interne devient un assert échoué, pas un @Err. Optionnellement, quand un moteur
     de lint est configuré, exécute à la fin de chaque test le script de lint de la distribution
     sur les objets créés et replie ses constats dans les mêmes lignes de verdict.
@@ -58,6 +59,8 @@ Depends on:
   /common/src/rhaihandler.sdd — moteur @Script::new_mock (chemin de résolution, @http_mocks,
     @k8s_mocks, câblage du sink @created_objects), @Script::eval, @Script::set_dynamic, et les
     @Dynamic, @Map et @to_dynamic réexportés.
+  /common/src/context.sdd — @labels_for (fonction pure) et @VynilContext, seule source des
+    labels communs posés sur le sink.
   /common/src/lib.sdd — @common::Error / @common::Result et @DEFAULT_AGENT_IMAGE lus dans
     les `args` rhai.
   `serde_yaml` — lecteur multi-documents @serde_yaml::Deserializer::from_str ; `serde`/
@@ -203,6 +206,19 @@ Must:
     @get_system_instance / @get_service_instance selon l'usage du package — puis
     `ctx::run(instance, args)` dont le @Dynamic `context` est rendu et capturé ; ensuite import
     de `install` et appel `install::run(instance, context)`, dont le @Dynamic renvoyé est jeté.
+  Après le snippet d'install réussi et avant le templating des asserts, poser sur chaque objet
+    du sink les labels communs de l'installation, avec la règle de fusion de `prepare_handle`
+    dans `vynil-core` : `metadata` forcé en carte, `metadata.labels` forcé en carte quand il
+    est absent ou n'en est pas une, puis chaque clé absente ajoutée sans jamais remplacer une
+    valeur existante. Les labels sont ceux de /common/src/context.sdd @labels_for appliqué à
+    l'instance mockée de la course (l'`instance` du scope, désérialisée dans le type
+    d'instance de l'usage du package) ; le nom de tenant est celui que résout le mock
+    (`get_tenant_name` de l'instance mockée : label de tenant du Namespace mocké, sinon le
+    namespace de l'instance), ignoré hors tenant. Le sink est modifié en place : asserts,
+    lint et dump template de ./../package/test.sdd voient les objets tels que le cluster les
+    recevrait. Les `ownerReferences` ne sont pas posées. Une instance mockée non
+    désérialisable interrompt la course en ligne `execution` ; un install en échec laisse le
+    sink tel que l'install l'a rempli.
   Templater les asserts après le snippet d'install, sur le contexte d'asserts : la carte JSON
     du `context` capturé (un `context` qui n'est pas une carte compte comme une carte vide),
     où `package` est remplacé par le @VynilPackageSource sérialisé et où `instance` reçoit les
@@ -273,6 +289,9 @@ Must:
     et le sink de l'appelant.
 
 Must not:
+  Calculer les labels communs du sink par @get_labels ou un @set_* de /common/src/context.sdd,
+    ni les recopier depuis `context.instance.labels` du rhai : le premier lit l'état global et
+    le cluster, le second est une seconde source qui diverge déjà (pas de label tenant).
   Toucher un cluster réel : le seul @Script construit ici vient de @Script::new_mock, et aucun
     client kube ni initialisation `common::context` ne doit être introduit dans la voie d'exécution —
     le mock est tout l'objet du fichier.
@@ -368,6 +387,9 @@ Handles:
     @PoisonError::into_inner, les objets restent évalués.
 
 Tasks:
+  [x] #325 Poser les labels communs de l'installation sur le sink, couvert par les tests de même
+      nom que les scénarios installed-objects-carry-the-common-labels à
+      a-servicemonitor-selecting-injected-labels-is-not-dangling.
   [x] #306 Donner une JukeBox à l'instance de test, couvert par les scénarios the-test-instance-
       carries-a-jukebox, the-jukebox-defaults-to-test et a-child-instance-copying-the-jukebox-
       validates-against-the-vynil-crd. Contrat : `instance.jukebox` (champ du document `Test`, voir
@@ -744,3 +766,38 @@ Scenario: a child instance copying the jukebox validates against the vynil CRD
   When la course s'exécute
   Then aucun constat `schema/invalid` ne signale `jukebox` manquant
   Test @a-child-instance-copying-the-jukebox-validates-against-the-vynil-crd
+
+Scenario: installed objects carry the common labels
+  Given un package system `repro` dont l'install crée une ConfigMap `cm` sans `metadata.labels`,
+    et l'instance de test `inst` dans `ns`, de catégorie `test`
+  When la course s'exécute
+  Then la ConfigMap du sink porte `app.kubernetes.io/managed-by: vynil`,
+    `app.kubernetes.io/name: repro`, `app.kubernetes.io/instance: inst`,
+    `vynil.solidite.fr/owner-namespace: ns`, `vynil.solidite.fr/owner-category: test` et
+    `vynil.solidite.fr/owner-type: system`
+  And un assert sur ces labels passe et le dump template les contient
+  Test @installed-objects-carry-the-common-labels
+
+Scenario: existing labels are never overridden
+  Given un objet rendu avec `app.kubernetes.io/name: custom` et `team: a`
+  When la course s'exécute
+  Then l'objet garde `app.kubernetes.io/name: custom` et `team: a`, et reçoit les autres
+    labels communs
+  Test @existing-labels-are-never-overridden
+
+Scenario: the tenant label follows the mocked namespace
+  Given un package tenant dont l'instance de test est dans `apps-ns`, et un Namespace
+    `apps-ns` mocké portant le label de tenant `acme`
+  When la course s'exécute
+  Then chaque objet du sink porte `vynil.solidite.fr/tenant: acme`
+  But sans Namespace mocké, la valeur est `apps-ns`
+  Test @the-tenant-label-follows-the-mocked-namespace
+
+Scenario: a servicemonitor selecting injected labels is not dangling
+  Given un package tenant dont le ServiceMonitor sélectionne `selector_from_ctx` avec
+    `comp="web"`, et dont le Service ne porte dans ses `metadata.labels` que
+    `app.kubernetes.io/component: web`, avec un lint qui active `dangling-servicemonitor`
+  When la course s'exécute
+  Then aucun constat `dangling-servicemonitor` n'est produit
+  But un Service sans le label `app.kubernetes.io/component` reste signalé
+  Test @a-servicemonitor-selecting-injected-labels-is-not-dangling

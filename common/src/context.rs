@@ -100,46 +100,63 @@ pub fn get_owner() -> Option<serde_json::Value> {
         })
     })
 }
+/// Common labels of a given context.
+///
+/// The single source of the labels posed on applied objects. Pure: no lock, no tokio
+/// runtime, no cluster read. The tenant name is read for [`VynilContext::TenantInstance`]
+/// only and ignored by the other variants.
+#[must_use]
+pub fn labels_for(ctx: &VynilContext, tenant: &str) -> Option<serde_json::Value> {
+    match ctx {
+        VynilContext::TenantInstance(i) => Some(serde_json::json!({
+            "app.kubernetes.io/managed-by": "vynil",
+            "app.kubernetes.io/name": i.spec.package,
+            "app.kubernetes.io/instance": i.metadata.name.clone().unwrap_or_default(),
+            "vynil.solidite.fr/owner-namespace": i.metadata.namespace.clone().unwrap_or_default(),
+            "vynil.solidite.fr/owner-category": i.spec.category,
+            "vynil.solidite.fr/owner-type": "tenant",
+            "vynil.solidite.fr/tenant": tenant
+        })),
+        VynilContext::SystemInstance(i) => Some(serde_json::json!({
+            "app.kubernetes.io/managed-by": "vynil",
+            "app.kubernetes.io/name": i.spec.package,
+            "app.kubernetes.io/instance": i.metadata.name.clone().unwrap_or_default(),
+            "vynil.solidite.fr/owner-namespace": i.metadata.namespace.clone().unwrap_or_default(),
+            "vynil.solidite.fr/owner-category": i.spec.category,
+            "vynil.solidite.fr/owner-type": "system"
+        })),
+        VynilContext::ServiceInstance(i) => Some(serde_json::json!({
+            "app.kubernetes.io/managed-by": "vynil",
+            "app.kubernetes.io/name": i.spec.package,
+            "app.kubernetes.io/instance": i.metadata.name.clone().unwrap_or_default(),
+            "vynil.solidite.fr/owner-namespace": i.metadata.namespace.clone().unwrap_or_default(),
+            "vynil.solidite.fr/owner-category": i.spec.category,
+            "vynil.solidite.fr/owner-type": "service"
+        })),
+        VynilContext::JukeBox(j) => Some(serde_json::json!({
+            "app.kubernetes.io/managed-by": "vynil",
+            "app.kubernetes.io/instance": j.metadata.name.clone().unwrap_or_default(),
+            "vynil.solidite.fr/owner-type": "jukebox"
+        })),
+        VynilContext::None => None,
+    }
+}
+
 #[must_use]
 pub fn get_labels() -> Option<serde_json::Value> {
     tokio::task::block_in_place(|| {
         tokio::runtime::Handle::current().block_on(async move {
-            match &*CONTEXT.read().await {
-                VynilContext::TenantInstance(i) => {
-                    let tenant = i.clone().rhai_get_tenant_name().unwrap_or(String::new());
-                    Some(serde_json::json!({
-                        "app.kubernetes.io/managed-by": "vynil",
-                        "app.kubernetes.io/name": i.spec.package,
-                        "app.kubernetes.io/instance": i.metadata.name.clone().unwrap_or_default(),
-                        "vynil.solidite.fr/owner-namespace": i.metadata.namespace.clone().unwrap_or_default(),
-                        "vynil.solidite.fr/owner-category": i.spec.category,
-                        "vynil.solidite.fr/owner-type": "tenant",
-                        "vynil.solidite.fr/tenant": tenant
-                    }))
-                }
-                VynilContext::SystemInstance(i) => Some(serde_json::json!({
-                    "app.kubernetes.io/managed-by": "vynil",
-                    "app.kubernetes.io/name": i.spec.package,
-                    "app.kubernetes.io/instance": i.metadata.name.clone().unwrap_or_default(),
-                    "vynil.solidite.fr/owner-namespace": i.metadata.namespace.clone().unwrap_or_default(),
-                    "vynil.solidite.fr/owner-category": i.spec.category,
-                    "vynil.solidite.fr/owner-type": "system"
-                })),
-                VynilContext::ServiceInstance(i) => Some(serde_json::json!({
-                    "app.kubernetes.io/managed-by": "vynil",
-                    "app.kubernetes.io/name": i.spec.package,
-                    "app.kubernetes.io/instance": i.metadata.name.clone().unwrap_or_default(),
-                    "vynil.solidite.fr/owner-namespace": i.metadata.namespace.clone().unwrap_or_default(),
-                    "vynil.solidite.fr/owner-category": i.spec.category,
-                    "vynil.solidite.fr/owner-type": "service"
-                })),
-                VynilContext::JukeBox(j) => Some(serde_json::json!({
-                    "app.kubernetes.io/managed-by": "vynil",
-                    "app.kubernetes.io/instance": j.metadata.name.clone().unwrap_or_default(),
-                    "vynil.solidite.fr/owner-type": "jukebox"
-                })),
-                VynilContext::None => None,
-            }
+            let ctx = CONTEXT.read().await;
+            let tenant = match &*ctx {
+                VynilContext::TenantInstance(i) => i.clone().rhai_get_tenant_name().unwrap_or_default(),
+                _ => String::new(),
+            };
+            let labels = labels_for(&ctx, &tenant);
+            // The read guard is held across the tenant resolution above (spec `context.sdd`
+            // keeps that blocking cluster read inside the lock); drop it explicitly once
+            // the labels are computed.
+            drop(ctx);
+            labels
         })
     })
 }
@@ -227,6 +244,12 @@ pub fn wire_core_k8s() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        instanceservice::{ServiceInstance, ServiceInstanceSpec},
+        instancesystem::{SystemInstance, SystemInstanceSpec},
+        instancetenant::{TenantInstance, TenantInstanceSpec},
+    };
+    use serde_json::json;
 
     #[test]
     fn wire_core_k8s_populates_all_onelocks() {
@@ -234,6 +257,86 @@ mod tests {
         assert!(
             vynil_core::k8s::context_is_wired(),
             "injection k8s de core non câblée"
+        );
+    }
+
+    #[test]
+    fn common_labels_are_computed_without_a_cluster() {
+        let ctx = VynilContext::SystemInstance(SystemInstance {
+            metadata: kube::api::ObjectMeta {
+                name: Some("cert".to_string()),
+                namespace: Some("infra".to_string()),
+                ..Default::default()
+            },
+            spec: SystemInstanceSpec {
+                jukebox: "test".to_string(),
+                category: "core".to_string(),
+                package: "cert-manager".to_string(),
+                options: None,
+            },
+            status: None,
+        });
+        let labels = labels_for(&ctx, "ignored").expect("labels d'une variante payload");
+        assert_eq!(
+            labels,
+            json!({
+                "app.kubernetes.io/managed-by": "vynil",
+                "app.kubernetes.io/name": "cert-manager",
+                "app.kubernetes.io/instance": "cert",
+                "vynil.solidite.fr/owner-namespace": "infra",
+                "vynil.solidite.fr/owner-category": "core",
+                "vynil.solidite.fr/owner-type": "system",
+            }),
+            "le façonnage des labels communs ne dépend d'aucun runtime ni cluster"
+        );
+        assert_eq!(labels_for(&VynilContext::None, "ignored"), None);
+    }
+
+    #[test]
+    fn the_tenant_name_only_labels_tenants() {
+        let metadata = || kube::api::ObjectMeta {
+            name: Some("inst".to_string()),
+            namespace: Some("ns".to_string()),
+            ..Default::default()
+        };
+        let tenant = VynilContext::TenantInstance(TenantInstance {
+            metadata: metadata(),
+            spec: TenantInstanceSpec {
+                jukebox: "test".to_string(),
+                category: "core".to_string(),
+                package: "pkg".to_string(),
+                init_from: None,
+                options: None,
+            },
+            status: None,
+        });
+        let service = VynilContext::ServiceInstance(ServiceInstance {
+            metadata: metadata(),
+            spec: ServiceInstanceSpec {
+                jukebox: "test".to_string(),
+                category: "core".to_string(),
+                package: "pkg".to_string(),
+                init_from: None,
+                options: None,
+            },
+            status: None,
+        });
+        let tenant_labels = labels_for(&tenant, "acme").expect("labels tenant");
+        assert_eq!(
+            tenant_labels.get("vynil.solidite.fr/tenant"),
+            Some(&json!("acme")),
+            "le nom de tenant ne labellise que la variante tenant"
+        );
+        let service_labels = labels_for(&service, "acme").expect("labels service");
+        assert!(
+            service_labels.get("vynil.solidite.fr/tenant").is_none(),
+            "la variante service ignore le nom de tenant reçu"
+        );
+        let empty_tenant = labels_for(&tenant, "").expect("labels tenant");
+        assert_eq!(
+            empty_tenant.get("vynil.solidite.fr/tenant"),
+            Some(&json!("")),
+            "un tenant vide publie la chaîne vide sur la variante tenant"
         );
     }
 }
