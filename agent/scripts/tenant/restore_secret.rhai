@@ -11,14 +11,24 @@ fn run(context) {
             let base = core::basename(file);
             data[base] = host::file_read(file);
         }
-        api.apply(name, #{
+        let body = #{
             apiVersion: "v1",
             kind: "Secret",
             metadata: #{
                 name: name
             },
             stringData: data
-        });
+        };
+        let secret_type = "";
+        try {
+            secret_type = api.get(name).type;
+        } catch(e) {
+            host::log_debug(`No existing type for secret ${name}: ${e}`);
+        }
+        if secret_type != () && secret_type != "" {
+            body.type = secret_type;
+        }
+        api.apply(name, body);
     }
     import_run("restore_secret_post", context);
 }
