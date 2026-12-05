@@ -49,13 +49,22 @@ Handles:
     (et saute ce check), l'ombre de module éponyme remplace cet étage seul.
 
 Must:
-  Dérouler exactement : hook pre → @log_info("Checking restic repository") → commande →
-    garde `rc != 0` → hook post.
-  Invoquer verbatim :
+  Dérouler exactement : hook pre → @log_info("Checking restic repository") → unlock (#336)
+    → commande check → garde `rc != 0` → hook post.
+  Lever les locks périmés avant le check (#336) : `restic check` prend un lock exclusif et
+    échoue en rc 11 dès qu'un lock existe, même vieux de plusieurs semaines (restic
+    0.18.0/0.18.1 mesuré) ; un backup tué en cours de route en laisse un, et chaque retry tué
+    en ajoute un, si bien qu'aucun backup n'atteint plus `Complete`. Invoquer verbatim
+    `export RESTIC_REPOSITORY="${context.s3_url}";restic unlock ${context.restic_args}` —
+    sans `--remove-all` : restic n'ôte que les locks périmés, jamais celui d'un process
+    vivant. Sûr ici : le CronJob de backup est en `concurrencyPolicy: Forbid`, rien d'autre de
+    la lane ne touche le dépôt. Un rc non nul de l'unlock n'est pas fatal : @log_warn
+    `restic unlock returned ${rc}` puis le check tourne quand même et décide.
+  Invoquer verbatim pour le check :
     `export RESTIC_REPOSITORY="${context.s3_url}";restic check ${context.restic_args}`
     — aucun autre flag que `restic_args` : pas de sélection de snapshot, pas de
     `--read-data*`, rien codé en dur d'autre.
-  Traiter tout rc non nul comme fatal sur ce site, sans retry ni lecture de la sortie
+  Traiter tout rc non nul du check comme fatal sur ce site, sans retry ni lecture de la sortie
     (stdout/stderr hérités du Job via @shell_run).
 
 Depends on:
@@ -70,6 +79,8 @@ References:
   /agent/tests/rhai_backup_redis.rs — harnais le plus proche, zéro coverage (cf. Tasks).
 
 Tasks:
+  [x] #336 Appeler `restic unlock` avant le check (Must) dans les deux jumeaux
+      byte-identiques, avec les tests des scénarios #336 dans /agent/tests/rhai_backup_check.rs.
   [ ] Tester les Scenario sur un mock engine résolvant scripts/service :
       /agent/tests/rhai_backup_redis.rs est le mock TENANT et ne nomme que
       `backup_prepare_redis`/`restore_redis` — coverage nulle pour cet étage et son jumeau.
@@ -101,3 +112,23 @@ Scenario: process tué, check cru passé
   When @run s'exécute
   Then le module atteint le hook post et rend l'unité, l'intégrité du dépôt jamais réellement
     évaluée
+
+Scenario: stale locks are removed before the check
+  Given un @shell_run qui enregistre chaque commande et répond `0`
+  When @run(context) s'exécute, sur le jumeau service puis sur le jumeau tenant
+  Then exactement deux commandes sont lancées, dans l'ordre : la commande `restic unlock` puis
+    la commande `restic check`, toutes deux avec l'export de `RESTIC_REPOSITORY` et
+    `restic_args`, et aucune ne porte `--remove-all`
+  Test @stale-locks-are-removed-before-the-check
+
+Scenario: a failed unlock does not prevent the check
+  Given un @shell_run répondant `1` à l'unlock et `0` au check
+  When @run s'exécute
+  Then le check est lancé, rien ne lève, et un @log_warn nomme le rc de l'unlock
+  Test @a-failed-unlock-does-not-prevent-the-check
+
+Scenario: a failing check still fails after the unlock
+  Given un @shell_run répondant `0` à l'unlock et `11` au check
+  When @run s'exécute
+  Then la chaîne levée est exactement `restic check FAILED returning 11`
+  Test @a-failing-check-still-fails-after-the-unlock
