@@ -36,7 +36,7 @@ rustls = { version = "0.23", features = ["ring"] }
 futures = "0.3.28"
 prometheus-client = "0.25.1"
 tracing-subscriber = { version = "0.3.22", features = ["json", "env-filter"] }
-tracing-opentelemetry = "0.33.0"
+tracing-opentelemetry = "0.34.0"
 opentelemetry = { version = "0.33.1", features = ["trace"] }
 opentelemetry-otlp = { version = "0.32.0", features = ["tokio"], optional = true }
 opentelemetry_sdk = { version = "0.32.1", features = ["rt-tokio"] }
