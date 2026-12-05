@@ -67,9 +67,9 @@ Must:
   Relayer, sans modification, les méthodes possédées par le modèle : @InstanceKind::have_child
     appelle le @TenantInstance::have_child inherent — Rust résout l'appel de même nom vers la sonde
     inhérente, pas récursivement vers la méthode de trait ; @InstanceKind::get_options_digest passe
-    le récepteur `&mut self` au digest macro ; les quatre setters @InstanceKind::set_missing_box,
-    @InstanceKind::set_missing_package, @InstanceKind::set_missing_requirement et
-    @InstanceKind::set_missing_init_version appellent leurs équivalents macro sur le @&mut self de la
+    le récepteur `&mut self` au digest macro ; les cinq setters @InstanceKind::set_missing_box,
+    @InstanceKind::set_missing_package, @InstanceKind::set_missing_requirement,
+    @InstanceKind::clear_missing_lookup (#327) et @InstanceKind::set_missing_init_version appellent leurs équivalents macro sur le @&mut self de la
     copie déplacée et rendent le @Result<Self> de la macro inchangé (le setter tenant écrit la
     condition d'étape `InitFrom` possédée par /common/src/instancetenant.sdd).
   Exécuter @InstanceKind::check_requirements comme un scan ordonné de la liste d'exigences avec le

@@ -193,7 +193,14 @@ Exposes:
     @set_missing_package(category, package) avec gate, exclut `AgentStarted`, `Warning`
     `MissingPackage`/`AgentStart` note `Package {category}/{package} doesnt exist` ; async
     @set_missing_requirement(reason) avec gate, exclut `AgentStarted`, `Warning`
-    `MissingRequirement`/`AgentStart` note tronquée.
+    `MissingRequirement`/`AgentStart` note tronquée ; @conditions_without_stale_lookup() pure
+    (#327) : quand le statut porte au moins une condition `AgentStarted` à `False` dont le
+    message a la forme de @missing_box (`JukeBox … is missing`) ou de @missing_package
+    (`Package … is missing`), quelle que soit sa génération, rend @Some(les conditions du
+    statut sans elles, ordre conservé) ; sinon (aucune, statut absent, ou condition
+    `AgentStarted` d'une autre forme — @missing_requirement compris) @None ; async
+    @clear_missing_lookup() (#327) : @None → @Ok(clone) sans appel API ; @Some(conds) →
+    @patch_status `{"conditions": conds}`, sans event.
     Ponts Rhai : @rhai_get(namespace, name) ; @rhai_list(namespace) collectant l'
     @kube::api::ObjectList en @Vec ; @get_metadata, @get_spec, @get_status (aller-retours
     Dynamic) ; @rhai_get_tfstate et @rhai_get_rhaistate convertissant `@None` en `""` par défaut
@@ -305,6 +312,9 @@ Handles:
     conservé entier.
 
 Tasks:
+  [x] #327 @conditions_without_stale_lookup et @clear_missing_lookup (Exposes) ; tests des
+      scénarios #327 sur un @ServiceInstance construit en mémoire (motif du test
+      `test_have_condition_detects_init_version_ko` de /common/src/instancetenant.rs).
   [ ] Aucun module @tests n'existe dans ce fichier. La seule couverture mappée est
       @test_init_version_ko_message_contains_error_id_and_version et
       @test_have_condition_detects_init_version_ko dans ./instancetenant.rs, qui exercent le
@@ -471,3 +481,23 @@ Scenario: Api event failure is swallowed
   And l'échec est consigné par `tracing::warn!` sauf si le message de statut contient à la fois
     `unable to create new content in namespace` et `being terminated`
   Aucun test mappé n'existe encore pour ce Scenario.
+
+Scenario: a stale missing box condition is dropped
+  Given un statut portant `Installed`/`True` puis `AgentStarted`/`False`/`JukeBox my-box is missing`
+  When @conditions_without_stale_lookup() est appelée
+  Then elle rend @Some([la seule condition `Installed`])
+  Test @a-stale-missing-box-condition-is-dropped
+
+Scenario: a stale missing package condition is dropped
+  Given un statut portant `AgentStarted`/`False`/`Package apps/gitea is missing` d'une génération
+    antérieure
+  When @conditions_without_stale_lookup() est appelée
+  Then elle rend @Some([])
+  Test @a-stale-missing-package-condition-is-dropped
+
+Scenario: other conditions are left alone
+  Given un statut portant `AgentStarted`/`True`/`Agent started` et un autre portant
+    `AgentStarted`/`False` avec un message de requirement, et un troisième sans statut
+  When @conditions_without_stale_lookup() est appelée sur chacun
+  Then elle rend @None les trois fois
+  Test @other-conditions-are-left-alone

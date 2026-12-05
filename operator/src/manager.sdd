@@ -113,9 +113,17 @@ Must:
     fraîche @BTreeMap keyée par @name_any sur les items dont @status est @Some — les entrées portent
     @spec.pull_secret et @status.packages clonés — logue @tracing::@debug!
     `Initialize packages cache` et `Initialize packages cache done`, et remplace le cache
-    même vide quand la carte du seed est vide ; @Err logue @tracing::@warn! `While listing jukebox:
-    {:?}` (formatage Debug de l'erreur) et le démarrage continue avec un cache vide. Un
-    JukeBox sans statut n'entre jamais ici dans le cache.
+    même vide quand la carte du seed est vide. Le @JukeBox::@list() est retenté (#327) : au
+    plus 5 tentatives, via la fn pure-async @retry_with_backoff(attempts, base, f) de ce
+    fichier, qui attend `base`, `2×base`, `4×base`… entre deux échecs (base = 1 s ici, ~15 s
+    au pire) ; chaque échec logue @tracing::@warn! `While listing jukebox (attempt {n}/5):
+    {e:?}` (formatage Debug de l'erreur). Après la dernière, un @tracing::@warn!
+    `Giving up listing jukebox after 5 attempts: {e:?}` et le démarrage continue avec un cache
+    vide (le contrôleur JukeBox le remplira). Motif : un API server qui redémarre répond 429
+    `storage is (re)initializing` quelques secondes. Un JukeBox sans statut n'entre jamais ici
+    dans le cache.
+  @retry_with_backoff appelle `f` au plus `attempts` fois (au moins une), rend le premier @Ok,
+    sinon la dernière @Err ; aucun sommeil après la dernière tentative ni avant la première.
   Définit @Context comme `#[derive(Clone)] pub struct Context` avec exactement six champs `pub` dans
     l'ordre : @client @kube::@Client, @diagnostics @Arc<@RwLock<@Diagnostics>>, @metrics
     @Arc<@Metrics>, @renderer @HandleBars<'static>, @base_context @serde_json::@Value, @packages
@@ -248,6 +256,9 @@ Handles:
     même processus après une modif de déploiement sans redémarrage.
 
 Tasks:
+  [x] #327 Retenter le seed @JukeBox::@list() par @retry_with_backoff (Must) ; tests des
+      scénarios #327 de ce fichier dans le module de tests de ./manager.rs (base
+      @Duration::ZERO, `f` en closure comptant ses appels).
   [x] La couverture des fonctions pures du cache existe et est verte : @cache_entry_differs_when_not_in_cache,
       @cache_entry_differs_when_packages_changed, @cache_entry_idempotent_when_status_unchanged,
       @cache_entry_differs_when_pull_secret_changed, @cache_entry_does_not_differ_when_no_status,
@@ -378,3 +389,15 @@ Example:
     `AGENT_LOG_LEVEL` → `log_level`, `TENANT_LABEL` → `label_key`
   JSON de démarrage sur `GET /` avant tout reconcile : `{"last_event":"<boot instant>"}` — le seul
     champ sérialisé de @Diagnostics
+
+Scenario: a failing seed listing is retried
+  Given une `f` qui échoue deux fois puis rend @Ok(42)
+  When @retry_with_backoff(5, @Duration::ZERO, f) est attendu
+  Then il rend @Ok(42) après exactement trois appels
+  Test @a-failing-seed-listing-is-retried
+
+Scenario: the seed gives up after the last attempt
+  Given une `f` qui échoue toujours, la n-ième fois avec l'erreur `n`
+  When @retry_with_backoff(3, @Duration::ZERO, f) est attendu
+  Then il rend l'@Err de la troisième tentative après exactement trois appels
+  Test @the-seed-gives-up-after-the-last-attempt

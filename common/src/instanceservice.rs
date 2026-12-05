@@ -299,3 +299,86 @@ pub fn service_rhai_register(engine: &mut Engine) {
         .register_get("spec", ServiceInstance::get_spec)
         .register_get("status", ServiceInstance::get_status);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_service_instance(status: Option<ServiceInstanceStatus>) -> ServiceInstance {
+        ServiceInstance {
+            metadata: kube::api::ObjectMeta {
+                name: Some("test".to_string()),
+                namespace: Some("default".to_string()),
+                generation: Some(1),
+                ..Default::default()
+            },
+            spec: ServiceInstanceSpec {
+                jukebox: "jb".to_string(),
+                category: "cat".to_string(),
+                package: "pkg".to_string(),
+                init_from: None,
+                options: None,
+            },
+            status,
+        }
+    }
+
+    fn make_status(conditions: Vec<ApplicationCondition>) -> ServiceInstanceStatus {
+        ServiceInstanceStatus {
+            conditions,
+            tag: None,
+            digest: None,
+            tfstate: None,
+            rhaistate: None,
+            befores: None,
+            vitals: None,
+            scalables: None,
+            others: None,
+            posts: None,
+            crds: None,
+            services: None,
+        }
+    }
+
+    #[test]
+    fn a_stale_missing_box_condition_is_dropped() {
+        let instance = make_service_instance(Some(make_status(vec![
+            ApplicationCondition::installed_ok(1),
+            ApplicationCondition::missing_box("my-box", 1),
+        ])));
+        let Some(conds) = instance.conditions_without_stale_lookup() else {
+            panic!("should detect a stale missing box condition");
+        };
+        assert_eq!(conds.len(), 1, "only the Installed condition should survive");
+        assert_eq!(conds[0].condition_type, ConditionsType::Installed);
+    }
+
+    #[test]
+    fn a_stale_missing_package_condition_is_dropped() {
+        let instance = make_service_instance(Some(make_status(vec![ApplicationCondition::missing_package(
+            "apps", "gitea", 1,
+        )])));
+        let Some(conds) = instance.conditions_without_stale_lookup() else {
+            panic!("should detect a stale missing package condition");
+        };
+        assert!(
+            conds.is_empty(),
+            "the stale condition should be the only one dropped"
+        );
+    }
+
+    #[test]
+    fn other_conditions_are_left_alone() {
+        let agent_started =
+            make_service_instance(Some(make_status(vec![ApplicationCondition::agent_started(1)])));
+        assert_eq!(agent_started.conditions_without_stale_lookup(), None);
+
+        let requirement = make_service_instance(Some(make_status(vec![
+            ApplicationCondition::missing_requirement("some requirement is missing", 1),
+        ])));
+        assert_eq!(requirement.conditions_without_stale_lookup(), None);
+
+        let no_status = make_service_instance(None);
+        assert_eq!(no_status.conditions_without_stale_lookup(), None);
+    }
+}

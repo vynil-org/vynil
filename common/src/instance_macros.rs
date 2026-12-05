@@ -731,6 +731,43 @@ macro_rules! impl_instance_common {
                 }
             }
 
+            /// Returns the stored conditions with every stale `missing box` /
+            /// `missing package` lookup condition removed (`AgentStarted`/`False`
+            /// whose message has the shape `JukeBox … is missing` or
+            /// `Package … is missing`), or `None` when no such condition exists
+            /// (absent status included). Pure: no API call.
+            pub fn conditions_without_stale_lookup(&self) -> Option<Vec<ApplicationCondition>> {
+                let status = self.status.clone()?;
+                let is_stale_lookup = |c: &ApplicationCondition| {
+                    c.condition_type == ConditionsType::AgentStarted
+                        && c.status == ConditionsStatus::False
+                        && ((c.message.starts_with("JukeBox ") && c.message.ends_with(" is missing"))
+                            || (c.message.starts_with("Package ") && c.message.ends_with(" is missing")))
+                };
+                if status.conditions.iter().any(is_stale_lookup) {
+                    Some(status.conditions.into_iter().filter(|c| !is_stale_lookup(c)).collect())
+                } else {
+                    None
+                }
+            }
+
+            /// Drops stale `missing box` / `missing package` lookup conditions
+            /// through a single status merge patch, without publishing any event.
+            /// No-op (returning the clone) when none are stored.
+            ///
+            /// # Errors
+            ///
+            /// Returns `Error::KubeError` when the Kubernetes API call fails.
+            pub async fn clear_missing_lookup(&mut self) -> $crate::Result<Self> {
+                match self.conditions_without_stale_lookup() {
+                    Some(conds) => {
+                        let client = $crate::context::get_client_async().await;
+                        self.patch_status(client, serde_json::json!({ "conditions": conds })).await
+                    }
+                    None => Ok(self.clone()),
+                }
+            }
+
             // ── Rhai wrappers ─────────────────────────────────────────────────────────
 
             /// # Errors

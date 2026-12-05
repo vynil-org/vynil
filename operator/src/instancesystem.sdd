@@ -38,7 +38,8 @@ References:
     possède que les impls @crate côté operator et les fns d'entrée co-nommées dans ./instancesystem.rs).
   /common/src/instance_macros.sdd — le contrat des mutators que les méthodes de transfert
     laissent inchangé (@SystemInstance::get_options_digest, @SystemInstance::set_missing_box,
-    @SystemInstance::set_missing_package, @SystemInstance::set_missing_requirement et la
+    @SystemInstance::set_missing_package, @SystemInstance::set_missing_requirement,
+    @SystemInstance::clear_missing_lookup (#327) et la
     sémantique patch/condition côté serveur derrière eux) ; aucun mutator
     @set_missing_init_version n'est attaché à ce kind.
   /common/src/vynilpackage.sdd — @VynilPackageType::System, @VynilPackageRecommandation et

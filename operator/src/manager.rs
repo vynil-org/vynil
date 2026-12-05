@@ -13,8 +13,35 @@ use kube::{
 };
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
+use std::{collections::BTreeMap, future::Future, path::PathBuf, sync::Arc, time::Duration};
 use tokio::sync::RwLock;
+
+/// Calls `f` (receiving the 1-based attempt number) at most `attempts` times.
+///
+/// Sleeps `base * 2^(n-1)` between two failures and never after the last one.
+/// Returns the first `Ok`, or the last `Err` when every attempt failed.
+///
+/// # Errors
+///
+/// Propagates the error returned by the failing attempts.
+pub async fn retry_with_backoff<T, E, F, Fut>(attempts: u32, base: Duration, mut f: F) -> Result<T, E>
+where
+    F: FnMut(u32) -> Fut,
+    Fut: Future<Output = Result<T, E>>,
+{
+    let attempts = attempts.max(1);
+    let mut result = f(1).await;
+    let mut factor = 1u32;
+    for n in 2..=attempts {
+        if result.is_ok() {
+            break;
+        }
+        tokio::time::sleep(base.saturating_mul(factor)).await;
+        factor = factor.saturating_mul(2);
+        result = f(n).await;
+    }
+    result
+}
 
 #[derive(Debug)]
 pub struct JukeCacheItem {
@@ -232,7 +259,15 @@ impl Manager {
             Err(e) => tracing::warn!("Registering template generated: {e}"),
         }
         let packages: Arc<RwLock<BTreeMap<String, JukeCacheItem>>> = Arc::default();
-        match JukeBox::list().await {
+        let list = retry_with_backoff(5, Duration::from_secs(1), |n| async move {
+            let r = JukeBox::list().await;
+            if let Err(e) = &r {
+                tracing::warn!("While listing jukebox (attempt {n}/5): {e:?}");
+            }
+            r
+        })
+        .await;
+        match list {
             Ok(list) => {
                 let mut cache = BTreeMap::new();
                 for juke in list.items.clone() {
@@ -247,7 +282,7 @@ impl Manager {
                 *packages.write().await = cache;
                 tracing::debug!("Initialize packages cache done");
             }
-            Err(e) => tracing::warn!("While listing jukebox: {:?}", e),
+            Err(e) => tracing::warn!("Giving up listing jukebox after 5 attempts: {e:?}"),
         }
 
         Arc::new(Context {
@@ -432,5 +467,44 @@ mod tests {
         jb.status = None;
         upsert_cache_entry(&mut cache, &jb);
         assert!(!cache.contains_key("box-a"));
+    }
+
+    #[tokio::test]
+    async fn a_failing_seed_listing_is_retried() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        let calls = Arc::new(AtomicU32::new(0));
+        let counter = Arc::clone(&calls);
+        let result: Result<i32, String> = retry_with_backoff(5, Duration::ZERO, |n| {
+            let counter = Arc::clone(&counter);
+            async move {
+                let attempt = counter.fetch_add(1, Ordering::SeqCst) + 1;
+                assert_eq!(attempt, n, "attempts are passed 1-based");
+                if n < 3 {
+                    Err("storage is (re)initializing".to_string())
+                } else {
+                    Ok(42)
+                }
+            }
+        })
+        .await;
+        assert_eq!(result, Ok(42));
+        assert_eq!(calls.load(Ordering::SeqCst), 3, "exactly three calls");
+    }
+
+    #[tokio::test]
+    async fn the_seed_gives_up_after_the_last_attempt() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        let calls = Arc::new(AtomicU32::new(0));
+        let counter = Arc::clone(&calls);
+        let result: Result<i32, u32> = retry_with_backoff(3, Duration::ZERO, move |n| {
+            let counter = Arc::clone(&counter);
+            async move {
+                counter.fetch_add(1, Ordering::SeqCst);
+                Err(n)
+            }
+        })
+        .await;
+        assert_eq!(result, Err(3), "the last attempt's error is returned");
+        assert_eq!(calls.load(Ordering::SeqCst), 3, "exactly three calls");
     }
 }

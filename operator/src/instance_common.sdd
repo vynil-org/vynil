@@ -32,7 +32,7 @@ References:
     levées ici (incluant la voie @Error::CleanupInProgress des 30 secondes).
   /common/src/instance_macros.sdd — les mutators macro-possédés que chaque kind forward à travers
     le trait : @get_options_digest, @set_missing_box, @set_missing_package,
-    @set_missing_requirement, @set_missing_init_version.
+    @set_missing_requirement, @set_missing_init_version, @clear_missing_lookup.
   /common/src/instanceservice.sdd — @ServiceInstance::get_all_services_names et la
     sonde @ServiceInstance::have_child derrière l'@InstanceKind::have_child du kind service.
   /common/src/instancesystem.sdd — @SystemInstance, qui garde les
@@ -56,7 +56,7 @@ Must:
     `@kube::Resource<@DynamicType = (), @Scope = @NamespaceResourceScope>` plus @Clone,
     @Debug, @DeserializeOwned, @Serialize, @Send, @Sync et `'static` ; @do_reconcile
     @do_cleanup et @resolve_init_version sont génériques sur `@T: @InstanceKind`.
-  Porte exactement dix-sept méthodes requises : @InstanceKind::type_name,
+  Porte exactement dix-huit méthodes requises : @InstanceKind::type_name,
     @InstanceKind::finalizer_name (tous deux `&'static str`, `where Self: Sized`) et
     @InstanceKind::package_type (@VynilPackageType, `where Self: Sized`) ; les accesseurs `&str`
     empruntés @InstanceKind::spec_jukebox, @InstanceKind::spec_category,
@@ -64,7 +64,8 @@ Must:
     `status.tag` installé ou l'@String vide à l'absence ; @InstanceKind::have_child ;
     @InstanceKind::get_options_digest sur `&mut self` sans muter ; les setters de statut
     auto-consommants @InstanceKind::set_missing_box, @InstanceKind::set_missing_package,
-    @InstanceKind::set_missing_requirement retournant @Result<Self> ;
+    @InstanceKind::set_missing_requirement et @InstanceKind::clear_missing_lookup (#327)
+    retournant @Result<Self> ;
     @InstanceKind::check_requirements (list, @Client) -> @Result<@Option<@Action>> ;
     @InstanceKind::build_recommendations (@Option<@Vec<@VynilPackageRecommandation>>,
     @Client) -> @Result<@RecoContext> ; @InstanceKind::set_rhai_instance (&mut @Script) ;
@@ -222,7 +223,7 @@ Must:
 
 Exposes:
   @RecoContext — struct `pub` avec trois champs `pub` @Vec<@String>.
-  @InstanceKind — le trait async_trait `pub` ; supertraits, les dix-sept méthodes requises et les deux
+  @InstanceKind — le trait async_trait `pub` ; supertraits, les dix-huit méthodes requises et les deux
     avec default selon les entrées Must.
   @run_with_finalizer — `pub async fn` borné `@T: @InstanceKind + @Reconciler`, appelé
     seulement par les fns libres reconcile des trois kinds.
@@ -304,6 +305,14 @@ Handles:
   Les recos d'une liste @Some vide vont quand même chercher l'index complet des services ; @None ne paie rien.
 
 Tasks:
+  [x] #327 Dans @do_reconcile, dès que le paquet est trouvé (après le `let Some(pck) = pck_opt`
+      et avant la résolution initFrom), appeler `inst.clone().clear_missing_lookup().await?` :
+      une condition `JukeBox … is missing` / `Package … is missing` laissée par un cache pas
+      encore amorcé disparaît au reconcile suivant, sans attendre que le Job change (le Job
+      inchangé et terminé ne relance aucun agent, donc @set_status_ready ne passe pas).
+      @InstanceKind::clear_missing_lookup s'ajoute au trait, forwardé par les trois kinds
+      (./instanceservice.rs, ./instancesystem.rs, ./instancetenant.rs) comme
+      @InstanceKind::set_missing_box.
   [x] Couverture des prédicats de Job au vert sous `cargo test -p operator` : @test_is_job_terminal_complete,
       @test_is_job_terminal_failed, @test_is_job_terminal_active,
       @test_is_job_terminal_no_status, @test_is_job_terminal_failed_not_yet_true,
