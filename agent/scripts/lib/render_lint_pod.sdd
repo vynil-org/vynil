@@ -41,11 +41,14 @@ Must:
     de kube-linter, et appliquer les mêmes valeurs par défaut.
   Ne signaler que ce que la vérification définit : une vérification n'infère aucune règle
     voisine.
-  Pour `run-as-non-root`, tenir un `runAsUser` non nul pour équivalent à `runAsNonRoot: true`.
-    Mesuré : kube-linter v0.8.3 ne signale pas un Deployment dont le seul `securityContext` est
-    celui du pod avec `runAsUser: 82`. Le message d'un constat n'exige donc plus les deux
-    réglages : il dit de définir `runAsNonRoot: true` ou un `runAsUser` non nul. La précédence
-    reste conteneur d'abord, pod ensuite, pour chacun des deux champs.
+  Pour `run-as-non-root`, par conteneur (initialisation comprise), avec pour chacun des deux
+    champs la valeur du conteneur, à défaut celle du pod : un `runAsUser` effectif strictement
+    positif suffit, quel que soit `runAsNonRoot`, même `false` explicite ; sinon, un
+    `runAsNonRoot` effectif à `true` suffit, sauf si le `runAsUser` effectif vaut 0, ce qui donne
+    le constat « runAsNonRoot à true mais runAsUser à 0 » ; sinon, constat « ni runAsNonRoot à
+    true ni runAsUser non nul », dont le message dit de définir `runAsNonRoot: true` ou un
+    `runAsUser` non nul. Mesuré avec kube-linter v0.8.3 sur la fixture `run-as-non-root`, et
+    conforme à sa source (`pkg/templates/runasnonroot/template.go`).
   Exposer `index(objs)` : l'entrée d'index de ce thème (`pod_names`, les noms de Secret et de
     ConfigMap du groupe du noyau). Les vérifications qui croisent plusieurs objets lisent
     l'index reçu en deuxième argument.
@@ -58,18 +61,13 @@ Tasks:
   [?] Une vérification de l'oracle qui dépend de ressources externes à la liste d'objets
       (un `ServiceMonitor` pour des CRD tierces par exemple) : décider si elle est portée sur
       la seule liste d'objets du test ou marquée `deferred` avec sa raison.
-  [ ] #302 Aligner `run_as_non_root` sur le verdict mesuré (Must ci-dessus). Sequence : (1) ajouter
+  [x] #302 Aligner `run_as_non_root` sur le verdict mesuré (Must ci-dessus). Sequence : (1) ajouter
       à `/agent/tests/fixtures/render_lint/run-as-non-root/manifests.yaml` les objets des scénarios
       ci-dessous ; (2) régénérer `expected.json` avec le binaire de référence selon
       /agent/tests/lint_oracle.sdd, jamais à la main (binaire indisponible : s'arrêter et le
       signaler) ; (3) tests rouges ; (4) corriger `run_as_non_root` et son message. Si le binaire
       contredit un scénario ci-dessous, le binaire a raison : corriger la spec et le dire dans le
       rapport.
-  [?] #302 Cas non mesurés par l'issue, à mesurer avec le binaire de référence avant de coder :
-      `runAsUser` non nul au niveau du conteneur seul ; `runAsUser: 0` sans `runAsNonRoot` ;
-      `runAsNonRoot: false` explicite avec un `runAsUser` non nul ; `runAsNonRoot` du conteneur à
-      false alors que celui du pod est à true. Le comportement actuel de la bibliothèque reste
-      celui des cas non mesurés tant qu'ils ne le sont pas.
 
 Done when:
   Chaque entrée `theme: pod` du catalogue est `ported`, `deferred` avec raison, ou
@@ -131,3 +129,28 @@ Scenario: extended quantity forms are read
     valent environ 123 MB et `1e3` CPU valent 1 000 000 millicores), et aucune n'est sautée
   And une quantité hors grammaire (`-1`, `12x`, `abc`) est sautée sans constat ni erreur
   Test @extended-quantity-forms-are-read
+
+Scenario: a non-zero runAsUser on the container alone satisfies run-as-non-root
+  Given un conteneur à `runAsUser: 1000`, sans `runAsNonRoot` ni `securityContext` de pod
+  When la vérification s'exécute
+  Then le tableau est vide
+  Test @a-non-zero-runasuser-on-the-container-alone-satisfies-run-as-non-root
+
+Scenario: a non-zero runAsUser wins over an explicit runAsNonRoot false
+  Given un conteneur à `runAsNonRoot: false` et `runAsUser: 1000`
+  When la vérification s'exécute
+  Then le tableau est vide
+  Test @a-non-zero-runasuser-wins-over-an-explicit-runasnonroot-false
+
+Scenario: runAsUser zero without runAsNonRoot is reported
+  Given un conteneur à `runAsUser: 0`, sans `runAsNonRoot`
+  When la vérification s'exécute
+  Then un constat « ni runAsNonRoot à true ni runAsUser non nul » nomme le conteneur
+  Test @runasuser-zero-without-runasnonroot-is-reported
+
+Scenario: the container runAsNonRoot false overrides the pod true
+  Given un pod à `runAsNonRoot: true` dont le conteneur porte `runAsNonRoot: false`, sans
+    `runAsUser`
+  When la vérification s'exécute
+  Then un constat nomme le conteneur
+  Test @the-container-runasnonroot-false-overrides-the-pod-true

@@ -770,6 +770,163 @@ fn run_as_non_root_uses_the_inherited_user_when_the_container_sets_none() {
 }
 
 #[test]
+fn a_non_zero_runasuser_at_pod_level_satisfies_run_as_non_root() {
+    // Scénario de render_lint_pod.sdd : runAsUser effectif strictement positif au niveau du pod,
+    // sans runAsNonRoot : aucun constat.
+    let mut rhai = lib_script();
+    let obj = json!({
+        "apiVersion": "apps/v1", "kind": "Deployment",
+        "metadata": { "name": "uid-pod-seul", "namespace": "app" },
+        "spec": { "selector": { "matchLabels": { "app": "uid-pod-seul" } }, "template": {
+            "metadata": { "labels": { "app": "uid-pod-seul" } },
+            "spec": {
+                "securityContext": { "runAsUser": 82, "runAsGroup": 82 },
+                "containers": [ { "name": "web", "image": "x:1" } ]
+            }
+        } }
+    });
+    assert_eq!(pod_findings(&mut rhai, "run_as_non_root", &obj, "#{}"), json!([]));
+}
+
+#[test]
+fn no_runasnonroot_and_no_runasuser_is_still_reported() {
+    // Scénario de render_lint_pod.sdd : ni runAsNonRoot ni runAsUser, ni au conteneur ni au pod :
+    // constat dont le message propose runAsNonRoot: true ou un runAsUser non nul.
+    let mut rhai = lib_script();
+    let obj = json!({
+        "apiVersion": "v1", "kind": "Pod",
+        "metadata": { "name": "pod-nu", "namespace": "app" },
+        "spec": {
+            "containers": [ { "name": "web", "image": "x:1" } ]
+        }
+    });
+    let found = pod_findings(&mut rhai, "run_as_non_root", &obj, "#{}");
+    assert_eq!(rules(&found), vec!["run-as-non-root"]);
+    let message = found[0]["message"].as_str().unwrap_or_default();
+    assert!(message.contains("web"), "message : {message}");
+    assert!(
+        message.contains("runAsNonRoot: true ou un runAsUser non nul"),
+        "message : {message}"
+    );
+}
+
+#[test]
+fn runasnonroot_true_with_runasuser_zero_is_still_reported() {
+    // Scénario de render_lint_pod.sdd : runAsNonRoot true mais runAsUser 0 : le constat persiste.
+    let mut rhai = lib_script();
+    let obj = json!({
+        "apiVersion": "apps/v1", "kind": "DaemonSet",
+        "metadata": { "name": "racine-explicite", "namespace": "app" },
+        "spec": { "selector": { "matchLabels": { "app": "racine-explicite" } }, "template": {
+            "metadata": { "labels": { "app": "racine-explicite" } },
+            "spec": {
+                "containers": [ {
+                    "name": "agent", "image": "x:1",
+                    "securityContext": { "runAsNonRoot": true, "runAsUser": 0 }
+                } ]
+            }
+        } }
+    });
+    let found = pod_findings(&mut rhai, "run_as_non_root", &obj, "#{}");
+    assert_eq!(rules(&found), vec!["run-as-non-root"]);
+    assert!(found[0]["message"].as_str().unwrap_or_default().contains("agent"));
+}
+
+#[test]
+fn a_non_zero_runasuser_on_the_container_alone_satisfies_run_as_non_root() {
+    // Scénario de render_lint_pod.sdd : runAsUser 1000 sur le conteneur seul, sans runAsNonRoot :
+    // aucun constat.
+    let mut rhai = lib_script();
+    let obj = json!({
+        "apiVersion": "apps/v1", "kind": "Deployment",
+        "metadata": { "name": "uid-conteneur-seul", "namespace": "app" },
+        "spec": { "selector": { "matchLabels": { "app": "uid-conteneur-seul" } }, "template": {
+            "metadata": { "labels": { "app": "uid-conteneur-seul" } },
+            "spec": {
+                "containers": [ {
+                    "name": "web", "image": "x:1",
+                    "securityContext": { "runAsUser": 1000 }
+                } ]
+            }
+        } }
+    });
+    assert_eq!(pod_findings(&mut rhai, "run_as_non_root", &obj, "#{}"), json!([]));
+}
+
+#[test]
+fn a_non_zero_runasuser_wins_over_an_explicit_runasnonroot_false() {
+    // Scénario de render_lint_pod.sdd : runAsNonRoot false explicite mais runAsUser 1000 : aucun
+    // constat, le runAsUser strictement positif suffit.
+    let mut rhai = lib_script();
+    let obj = json!({
+        "apiVersion": "apps/v1", "kind": "Deployment",
+        "metadata": { "name": "non-root-faux-uid-non-nul", "namespace": "app" },
+        "spec": { "selector": { "matchLabels": { "app": "non-root-faux-uid-non-nul" } }, "template": {
+            "metadata": { "labels": { "app": "non-root-faux-uid-non-nul" } },
+            "spec": {
+                "containers": [ {
+                    "name": "web", "image": "x:1",
+                    "securityContext": { "runAsNonRoot": false, "runAsUser": 1000 }
+                } ]
+            }
+        } }
+    });
+    assert_eq!(pod_findings(&mut rhai, "run_as_non_root", &obj, "#{}"), json!([]));
+}
+
+#[test]
+fn runasuser_zero_without_runasnonroot_is_reported() {
+    // Scénario de render_lint_pod.sdd : runAsUser 0 sans runAsNonRoot : constat « ni runAsNonRoot
+    // à true ni runAsUser non nul ».
+    let mut rhai = lib_script();
+    let obj = json!({
+        "apiVersion": "apps/v1", "kind": "Deployment",
+        "metadata": { "name": "uid-zero-sans-non-root", "namespace": "app" },
+        "spec": { "selector": { "matchLabels": { "app": "uid-zero-sans-non-root" } }, "template": {
+            "metadata": { "labels": { "app": "uid-zero-sans-non-root" } },
+            "spec": {
+                "containers": [ {
+                    "name": "web", "image": "x:1",
+                    "securityContext": { "runAsUser": 0 }
+                } ]
+            }
+        } }
+    });
+    let found = pod_findings(&mut rhai, "run_as_non_root", &obj, "#{}");
+    assert_eq!(rules(&found), vec!["run-as-non-root"]);
+    let message = found[0]["message"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("ni runAsNonRoot à true ni runAsUser non nul"),
+        "message : {message}"
+    );
+    assert!(message.contains("web"), "message : {message}");
+}
+
+#[test]
+fn the_container_runasnonroot_false_overrides_the_pod_true() {
+    // Scénario de render_lint_pod.sdd : runAsNonRoot false sur le conteneur annule le true du pod,
+    // sans runAsUser : le constat nomme le conteneur.
+    let mut rhai = lib_script();
+    let obj = json!({
+        "apiVersion": "apps/v1", "kind": "Deployment",
+        "metadata": { "name": "conteneur-faux-pod-vrai", "namespace": "app" },
+        "spec": { "selector": { "matchLabels": { "app": "conteneur-faux-pod-vrai" } }, "template": {
+            "metadata": { "labels": { "app": "conteneur-faux-pod-vrai" } },
+            "spec": {
+                "securityContext": { "runAsNonRoot": true },
+                "containers": [ {
+                    "name": "web", "image": "x:1",
+                    "securityContext": { "runAsNonRoot": false }
+                } ]
+            }
+        } }
+    });
+    let found = pod_findings(&mut rhai, "run_as_non_root", &obj, "#{}");
+    assert_eq!(rules(&found), vec!["run-as-non-root"]);
+    assert!(found[0]["message"].as_str().unwrap_or_default().contains("web"));
+}
+
+#[test]
 fn privilege_escalation_matches_sys_admin_exactly_and_init_containers() {
     let mut rhai = lib_script();
     let prefixed = pod_with_init_capabilities(&["CAP_SYS_ADMIN"], &["ALL"]);
