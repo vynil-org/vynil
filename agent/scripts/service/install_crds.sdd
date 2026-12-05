@@ -82,7 +82,8 @@ Must:
     @register_helper_dir de `package_dir/handlebars/helpers` → creation du handle CRD
     `api` — ces quatre pas avant le try, hors marqueur — puis dans le try : boucle
     @read_dir sur `${context.package_dir}/crds` avec décodage par suffixe → tri par
-    `kind` → pose → purge → @set_status_crds(applied_crds) → catch (marqueur singulier
+    `kind` → pose → attente `Established` des CRD posés par ce run (#329) → purge →
+    @set_status_crds(applied_crds) → catch (marqueur singulier
     @set_status_crd_failed + relance) → fusion `_post` → valeur terminale `context`.
   Rendre les `.hbs` du motif de @get_objects de ./../lib/install_from_dir.sdd :
     @render_named du fichier avec le chemin comme name, le contenu cru comme template et la
@@ -102,13 +103,15 @@ Must:
   Écrire au status une liste de nomsstrings : @set_status_crds consomme un @Vec de
     @String — seul bucket de cette forme, les autres écrivent des maps (macros gelées
     /common/src/instance_macros.sdd).
-  N'appeler aucune wait : le kind CRD est absent du registre ./../lib/wait.sdd ; la
-    visibilité des nouveaux kinds pour les buckets suivants est acquise par le
-    @update_k8s_crd_cache que l'orchestrateur enchaîne après ce stage (./install.sdd),
-    jamais par une attente d'ici.
-  Rester sans aucun import de module : seul stage du répertoire à n'appeler ni `dir` ni
-    `wait`, tous les globaux (@read_dir, @file_read, @yd::decode, @yaml_encode,
-    @k8s_resource, @type_of, @import_run, @json_encode) étant utilisés en direct.
+  Attendre, dans le try et juste après la boucle de pose, que chaque CRD posé par ce run
+    (create ou replace, avant tout carry-forward de la purge) porte la condition
+    `Established` : `crd_ready::established(names, 60)` de ./../lib/crd_ready.sdd (#329). Un
+    budget écoulé passe par le catch (marqueur @set_status_crd_failed puis relance). La
+    résolution des nouveaux kinds par la discovery reste à l'orchestrateur (./install.sdd),
+    jamais à ce stage.
+  N'importer que `yaml_docs` (as `yd`) et `crd_ready` ; tous les autres globaux (@read_dir,
+    @file_read, @yaml_encode, @k8s_resource, @type_of, @import_run, @json_encode) sont
+    utilisés en direct.
 
 Must not:
   Passer un CRD par @dir::install ou purger par @dir::remove : ./../lib/install_from_dir.sdd
@@ -151,6 +154,8 @@ References:
     n'importe ce module (Tasks).
 
 Tasks:
+  [x] #329 Appeler `crd_ready::established(names, 60)` après la boucle de pose, dans les deux
+      jumeaux byte-identiques (service et system), et revérifier le diff vide entre eux.
   [ ] Mapper les Scenarios sur /agent/tests/rhai_lifecycle.rs (service-only) : la fixture
       ./../../tests/fixtures/package ne ship que `package.yaml`, le gate `crds` de
       ./install.sdd y est faux et ce module n'est jamais importé ; il faudra une fixture

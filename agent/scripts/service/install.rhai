@@ -1,4 +1,5 @@
 import "tofu_gen" as tfg;
+import "crd_ready" as crd_ready;
 fn run(instance, context) {
     let ctx = import_run("install_pre", instance, context);
     if type_of(ctx) == "map" {
@@ -10,8 +11,8 @@ fn run(instance, context) {
         if type_of(ctx) == "map" {
             context = ctx;
         }
-        k8s::update_crd_cache();
         instance = get_service_instance(instance.metadata.namespace, instance.metadata.name);
+        crd_ready::served(instance.status.crds, 15, 2);
     }
     if host::is_dir(`${context.package_dir}/befores`) {
         ctx = import_run("install_befores", instance, context);
