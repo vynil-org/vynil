@@ -489,12 +489,33 @@ private fn pdb_related(obj) {
 
 // Réplicas comptés pour une PDB : `spec.replicas`, 1 quand il est absent (mesuré pour Deployment,
 // StatefulSet, ReplicaSet). Les genres sans champ replicas (DaemonSet, Job, CronJob) comptent 0.
+// Un compte de 1 peut ensuite être remplacé par le minimum de l'autoscaler du namespace
+// (`pdb_min_available`) ; un compte de 0 ne l'est jamais.
 private fn pdb_replicas(dep) {
     if kind_of_group(dep, ["Deployment", "StatefulSet", "ReplicaSet"], "apps") {
         let r = field(field(dep, "spec"), "replicas");
         if r == () { 1 } else { r }
     } else {
         0
+    }
+}
+
+// Minimum de réplicas d'un autoscaler ciblant un workload par son nom : un HorizontalPodAutoscaler
+// du groupe `autoscaling` (toute version ; `spec.minReplicas`, 1 quand il est absent) ou un
+// ScaledObject du groupe `keda.sh` (`spec.minReplicaCount`, 1 quand il est absent ou vaut 0). Le
+// kind et l'apiVersion de `spec.scaleTargetRef` sont ignorés ; un HorizontalPodAutoscaler d'un
+// autre groupe n'est pas un autoscaler. `()` quand l'objet n'est pas un autoscaler ou quand son
+// minimum n'est pas un entier : il n'est pas indexé.
+private fn autoscaler_minimum(o) {
+    let spec = field(o, "spec");
+    if kind_of_group(o, ["HorizontalPodAutoscaler"], "autoscaling") {
+        let raw = field(spec, "minReplicas");
+        if raw == () { 1 } else { raw }
+    } else if kind_of_group(o, ["ScaledObject"], "keda.sh") {
+        let raw = field(spec, "minReplicaCount");
+        if raw == () || raw == 0 { 1 } else { raw }
+    } else {
+        ()
     }
 }
 
@@ -570,7 +591,9 @@ fn pdb_max_unavailable(obj, idx, ctx, params) {
 // (même namespace, sélecteur couvert) inférieur ou égal à minAvailable. Entier, entier écrit en
 // chaîne et décimal entier sont comptés comme entiers ; `N%` est arrondi au supérieur sur les
 // réplicas de chaque workload ; `100%` est signalé une fois, sans workload. Chaîne invalide ou
-// selector absent (nul compris) : constat dédié, une fois par PDB.
+// selector absent (nul compris) : constat dédié, une fois par PDB. Un compte de 1 (absent ou
+// explicite) est remplacé par le minimum du dernier autoscaler de la clé `namespace|nom` de
+// l'index `workload_hpa_min_replicas`, s'il en existe un ; 0 et >= 2 ne sont jamais remplacés.
 fn pdb_min_available(obj, idx, ctx, params) {
     import "render_lint" as render_lint;
     if !is_pdb(obj) { return []; }
@@ -633,8 +656,13 @@ fn pdb_min_available(obj, idx, ctx, params) {
         let dl = field(dlabels, "matchLabels");
         let labels = if type_of(dl) == "map" { dl } else { #{} };
         if !pdb_selects(match_labels, exprs, labels) { continue; }
-        let replicas = pdb_replicas(dep);
-        if type_of(replicas) != "i64" { continue; }
+        let counted = pdb_replicas(dep);
+        if type_of(counted) != "i64" { continue; }
+        // Un compte de 1 est remplacé par le minimum du dernier autoscaler de la clé
+        // `namespace|nom` (0 et >= 2 ne sont jamais remplacés).
+        let key = `${ns}|${obj_name(dep)}`;
+        let n = if counted == 1 { idx.workload_hpa_min_replicas.count(key) } else { 0 };
+        let replicas = if n > 0 { idx.workload_hpa_min_replicas.at(key, n - 1) } else { counted };
         let minimum = if percent >= 0 { (replicas * percent + 99) / 100 } else { count };
         if replicas > minimum { continue; }
         let dkind = text(field(dep, "kind"));
@@ -723,13 +751,23 @@ fn required_label_owner(obj, idx, ctx, params) {
 // Entrées d'index de ce thème, construites une fois par `render_lint::index` :
 //   workload_identities  : `apiVersion|kind|nom` -> vrai, pour chaque objet (résolution de la cible
 //                          d'un HorizontalPodAutoscaler) ;
-//   workload_pdb_targets : namespace -> workload qu'une PodDisruptionBudget peut protéger.
+//   workload_pdb_targets : namespace -> workload qu'une PodDisruptionBudget peut protéger ;
+//   workload_hpa_min_replicas : `namespace|nom de la cible` -> minimum de l'autoscaler qui cible le
+//                          workload (le dernier de la liste l'emporte ; lu par `pdb-min-available`,
+//                          qui ne reparcourt pas la liste d'objets).
 fn index(objs) {
     let identities = multimap();
     let pdb_targets = multimap();
+    let hpa_min = multimap();
     for o in objs {
         identities.put(`${text(field(o, "apiVersion"))}|${text(field(o, "kind"))}|${obj_name(o)}`, true);
         if pdb_related(o) { pdb_targets.put(obj_namespace(o), o); }
+        let minimum = autoscaler_minimum(o);
+        if type_of(minimum) == "i64" {
+            let target = field(field(o, "spec"), "scaleTargetRef");
+            let key = `${obj_namespace(o)}|${text(field(target, "name"))}`;
+            hpa_min.put(key, minimum);
+        }
     }
-    #{ workload_identities: identities, workload_pdb_targets: pdb_targets }
+    #{ workload_identities: identities, workload_pdb_targets: pdb_targets, workload_hpa_min_replicas: hpa_min }
 }

@@ -409,3 +409,394 @@ metadata: {name: beta-abc, namespace: app}
 spec:
   minAvailable: "abc"
   selector: {matchLabels: {app: web}}
+---
+# #301 — autoscalers, namespace hpa. Chaque workload a sa PDB ; verdicts mesurés sur kube-linter v0.8.3.
+# Sans spec.replicas, un HPA minReplicas 2 lève le constat ; à 1, il reste.
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: hpa-min2, namespace: hpa}
+spec:
+  selector: {matchLabels: {app: hpa-min2}}
+  template:
+    metadata: {labels: {app: hpa-min2}}
+    spec: {containers: [{name: web, image: "registry.example.test/web:1.4.2"}]}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: {name: hpa-min2, namespace: hpa}
+spec: {minAvailable: 1, selector: {matchLabels: {app: hpa-min2}}}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata: {name: hpa-min2-a, namespace: hpa}
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: hpa-min2}
+  minReplicas: 2
+  maxReplicas: 5
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: hpa-min1, namespace: hpa}
+spec:
+  selector: {matchLabels: {app: hpa-min1}}
+  template:
+    metadata: {labels: {app: hpa-min1}}
+    spec: {containers: [{name: web, image: "registry.example.test/web:1.4.2"}]}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: {name: hpa-min1, namespace: hpa}
+spec: {minAvailable: 1, selector: {matchLabels: {app: hpa-min1}}}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata: {name: hpa-min1-a, namespace: hpa}
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: hpa-min1}
+  minReplicas: 1
+  maxReplicas: 5
+---
+# HPA sans minReplicas : 1.
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: hpa-sans-min, namespace: hpa}
+spec:
+  selector: {matchLabels: {app: hpa-sans-min}}
+  template:
+    metadata: {labels: {app: hpa-sans-min}}
+    spec: {containers: [{name: web, image: "registry.example.test/web:1.4.2"}]}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: {name: hpa-sans-min, namespace: hpa}
+spec: {minAvailable: 1, selector: {matchLabels: {app: hpa-sans-min}}}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata: {name: hpa-sans-min-a, namespace: hpa}
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: hpa-sans-min}
+  maxReplicas: 5
+---
+# replicas: 1 explicite est aussi remplacé par le HPA.
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: r1-hpa2, namespace: hpa}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: r1-hpa2}}
+  template:
+    metadata: {labels: {app: r1-hpa2}}
+    spec: {containers: [{name: web, image: "registry.example.test/web:1.4.2"}]}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: {name: r1-hpa2, namespace: hpa}
+spec: {minAvailable: 1, selector: {matchLabels: {app: r1-hpa2}}}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata: {name: r1-hpa2-a, namespace: hpa}
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: r1-hpa2}
+  minReplicas: 2
+  maxReplicas: 5
+---
+# replicas >= 2 : le HPA est ignoré (2 <= minAvailable 2, signalé malgré minReplicas 3).
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: r2-hpa3, namespace: hpa}
+spec:
+  replicas: 2
+  selector: {matchLabels: {app: r2-hpa3}}
+  template:
+    metadata: {labels: {app: r2-hpa3}}
+    spec: {containers: [{name: web, image: "registry.example.test/web:1.4.2"}]}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: {name: r2-hpa3, namespace: hpa}
+spec: {minAvailable: 2, selector: {matchLabels: {app: r2-hpa3}}}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata: {name: r2-hpa3-a, namespace: hpa}
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: r2-hpa3}
+  minReplicas: 3
+  maxReplicas: 5
+---
+# Rapprochement sur le seul nom : kind et apiVersion de scaleTargetRef ignorés.
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: cible-autre-groupe, namespace: hpa}
+spec:
+  selector: {matchLabels: {app: cible-autre-groupe}}
+  template:
+    metadata: {labels: {app: cible-autre-groupe}}
+    spec: {containers: [{name: web, image: "registry.example.test/web:1.4.2"}]}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: {name: cible-autre-groupe, namespace: hpa}
+spec: {minAvailable: 1, selector: {matchLabels: {app: cible-autre-groupe}}}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata: {name: cible-autre-groupe-a, namespace: hpa}
+spec:
+  scaleTargetRef: {apiVersion: other.example/v1, kind: Deployment, name: cible-autre-groupe}
+  minReplicas: 2
+  maxReplicas: 5
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: cible-autre-kind, namespace: hpa}
+spec:
+  selector: {matchLabels: {app: cible-autre-kind}}
+  template:
+    metadata: {labels: {app: cible-autre-kind}}
+    spec: {containers: [{name: web, image: "registry.example.test/web:1.4.2"}]}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: {name: cible-autre-kind, namespace: hpa}
+spec: {minAvailable: 1, selector: {matchLabels: {app: cible-autre-kind}}}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata: {name: cible-autre-kind-a, namespace: hpa}
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: StatefulSet, name: cible-autre-kind}
+  minReplicas: 2
+  maxReplicas: 5
+---
+# Deux HPA sur la même cible : le dernier de la liste l'emporte.
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: deux-hpa-3-puis-1, namespace: hpa}
+spec:
+  selector: {matchLabels: {app: deux-hpa-3-puis-1}}
+  template:
+    metadata: {labels: {app: deux-hpa-3-puis-1}}
+    spec: {containers: [{name: web, image: "registry.example.test/web:1.4.2"}]}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: {name: deux-hpa-3-puis-1, namespace: hpa}
+spec: {minAvailable: 1, selector: {matchLabels: {app: deux-hpa-3-puis-1}}}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata: {name: deux-hpa-3-puis-1-a, namespace: hpa}
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: deux-hpa-3-puis-1}
+  minReplicas: 3
+  maxReplicas: 5
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata: {name: deux-hpa-3-puis-1-b, namespace: hpa}
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: deux-hpa-3-puis-1}
+  minReplicas: 1
+  maxReplicas: 5
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: deux-hpa-1-puis-3, namespace: hpa}
+spec:
+  selector: {matchLabels: {app: deux-hpa-1-puis-3}}
+  template:
+    metadata: {labels: {app: deux-hpa-1-puis-3}}
+    spec: {containers: [{name: web, image: "registry.example.test/web:1.4.2"}]}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: {name: deux-hpa-1-puis-3, namespace: hpa}
+spec: {minAvailable: 1, selector: {matchLabels: {app: deux-hpa-1-puis-3}}}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata: {name: deux-hpa-1-puis-3-a, namespace: hpa}
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: deux-hpa-1-puis-3}
+  minReplicas: 1
+  maxReplicas: 5
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata: {name: deux-hpa-1-puis-3-b, namespace: hpa}
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: deux-hpa-1-puis-3}
+  minReplicas: 3
+  maxReplicas: 5
+---
+# Groupes d'autoscaler : autoscaling/v1 compte, keda.sh ScaledObject compte (minReplicaCount 0 -> 1),
+# un HorizontalPodAutoscaler d'un autre groupe ne compte pas.
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: hpa-v1, namespace: hpa}
+spec:
+  selector: {matchLabels: {app: hpa-v1}}
+  template:
+    metadata: {labels: {app: hpa-v1}}
+    spec: {containers: [{name: web, image: "registry.example.test/web:1.4.2"}]}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: {name: hpa-v1, namespace: hpa}
+spec: {minAvailable: 1, selector: {matchLabels: {app: hpa-v1}}}
+---
+apiVersion: autoscaling/v1
+kind: HorizontalPodAutoscaler
+metadata: {name: hpa-v1-a, namespace: hpa}
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: hpa-v1}
+  minReplicas: 2
+  maxReplicas: 5
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: keda-min2, namespace: hpa}
+spec:
+  selector: {matchLabels: {app: keda-min2}}
+  template:
+    metadata: {labels: {app: keda-min2}}
+    spec: {containers: [{name: web, image: "registry.example.test/web:1.4.2"}]}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: {name: keda-min2, namespace: hpa}
+spec: {minAvailable: 1, selector: {matchLabels: {app: keda-min2}}}
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata: {name: keda-min2-a, namespace: hpa}
+spec:
+  scaleTargetRef: {name: keda-min2}
+  minReplicaCount: 2
+  maxReplicaCount: 5
+  triggers: [{type: cpu, metricType: Utilization, metadata: {value: "50"}}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: keda-min0, namespace: hpa}
+spec:
+  selector: {matchLabels: {app: keda-min0}}
+  template:
+    metadata: {labels: {app: keda-min0}}
+    spec: {containers: [{name: web, image: "registry.example.test/web:1.4.2"}]}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: {name: keda-min0, namespace: hpa}
+spec: {minAvailable: 1, selector: {matchLabels: {app: keda-min0}}}
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata: {name: keda-min0-a, namespace: hpa}
+spec:
+  scaleTargetRef: {name: keda-min0}
+  minReplicaCount: 0
+  maxReplicaCount: 5
+  triggers: [{type: cpu, metricType: Utilization, metadata: {value: "50"}}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: hpa-groupe-etranger, namespace: hpa}
+spec:
+  selector: {matchLabels: {app: hpa-groupe-etranger}}
+  template:
+    metadata: {labels: {app: hpa-groupe-etranger}}
+    spec: {containers: [{name: web, image: "registry.example.test/web:1.4.2"}]}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: {name: hpa-groupe-etranger, namespace: hpa}
+spec: {minAvailable: 1, selector: {matchLabels: {app: hpa-groupe-etranger}}}
+---
+apiVersion: other.example/v1
+kind: HorizontalPodAutoscaler
+metadata: {name: hpa-groupe-etranger-a, namespace: hpa}
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: hpa-groupe-etranger}
+  minReplicas: 2
+  maxReplicas: 5
+---
+# StatefulSet : HPA pris en compte ; DaemonSet : 0 réplica, le HPA ne change rien.
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: sts-hpa2, namespace: hpa}
+spec:
+  selector: {matchLabels: {app: sts-hpa2}}
+  template:
+    metadata: {labels: {app: sts-hpa2}}
+    spec: {containers: [{name: web, image: "registry.example.test/web:1.4.2"}]}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: {name: sts-hpa2, namespace: hpa}
+spec: {minAvailable: 1, selector: {matchLabels: {app: sts-hpa2}}}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata: {name: sts-hpa2-a, namespace: hpa}
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: StatefulSet, name: sts-hpa2}
+  minReplicas: 2
+  maxReplicas: 5
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata: {name: ds-hpa2, namespace: hpa}
+spec:
+  selector: {matchLabels: {app: ds-hpa2}}
+  template:
+    metadata: {labels: {app: ds-hpa2}}
+    spec: {containers: [{name: web, image: "registry.example.test/web:1.4.2"}]}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: {name: ds-hpa2, namespace: hpa}
+spec: {minAvailable: 1, selector: {matchLabels: {app: ds-hpa2}}}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata: {name: ds-hpa2-a, namespace: hpa}
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: DaemonSet, name: ds-hpa2}
+  minReplicas: 2
+  maxReplicas: 5
+---
+# HPA d'un autre namespace : ignoré.
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: hpa-autre-ns, namespace: hpa}
+spec:
+  selector: {matchLabels: {app: hpa-autre-ns}}
+  template:
+    metadata: {labels: {app: hpa-autre-ns}}
+    spec: {containers: [{name: web, image: "registry.example.test/web:1.4.2"}]}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: {name: hpa-autre-ns, namespace: hpa}
+spec: {minAvailable: 1, selector: {matchLabels: {app: hpa-autre-ns}}}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata: {name: hpa-autre-ns-a, namespace: hpa-ailleurs}
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: hpa-autre-ns}
+  minReplicas: 2
+  maxReplicas: 5

@@ -172,5 +172,53 @@
     "kind": "PodDisruptionBudget",
     "namespace": "app",
     "name": "zero-zero"
+  },
+  {
+    "rule": "pdb-min-available",
+    "kind": "PodDisruptionBudget",
+    "namespace": "hpa",
+    "name": "deux-hpa-3-puis-1"
+  },
+  {
+    "rule": "pdb-min-available",
+    "kind": "PodDisruptionBudget",
+    "namespace": "hpa",
+    "name": "ds-hpa2"
+  },
+  {
+    "rule": "pdb-min-available",
+    "kind": "PodDisruptionBudget",
+    "namespace": "hpa",
+    "name": "hpa-autre-ns"
+  },
+  {
+    "rule": "pdb-min-available",
+    "kind": "PodDisruptionBudget",
+    "namespace": "hpa",
+    "name": "hpa-groupe-etranger"
+  },
+  {
+    "rule": "pdb-min-available",
+    "kind": "PodDisruptionBudget",
+    "namespace": "hpa",
+    "name": "hpa-min1"
+  },
+  {
+    "rule": "pdb-min-available",
+    "kind": "PodDisruptionBudget",
+    "namespace": "hpa",
+    "name": "hpa-sans-min"
+  },
+  {
+    "rule": "pdb-min-available",
+    "kind": "PodDisruptionBudget",
+    "namespace": "hpa",
+    "name": "keda-min0"
+  },
+  {
+    "rule": "pdb-min-available",
+    "kind": "PodDisruptionBudget",
+    "namespace": "hpa",
+    "name": "r2-hpa3"
   }
 ]
