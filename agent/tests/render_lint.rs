@@ -1857,6 +1857,265 @@ fn a_secret_or_configmap_reference_resolves_only_to_the_core_kind() {
     assert!(resolved.is_empty(), "ConfigMap du noyau : {resolved:?}");
 }
 
+// ===== render_lint_workload.sdd : pdb-min-available tient compte de l'autoscaler =====
+
+/// Workload `name` dans `ns` de genre `kind` (`apiVersion`), avec sélecteur et gabarit
+/// `{app: name}` ; `replicas` absent ne rend pas `spec.replicas` (Kubernetes compte 1).
+fn pdb_workload(ns: &str, name: &str, api_version: &str, kind: &str, replicas: Option<i64>) -> Value {
+    let mut spec = json!({
+        "selector": { "matchLabels": { "app": name } },
+        "template": {
+            "metadata": { "labels": { "app": name } },
+            "spec": { "containers": [ web_container() ] }
+        }
+    });
+    if let Some(r) = replicas {
+        spec["replicas"] = json!(r);
+    }
+    json!({
+        "apiVersion": api_version, "kind": kind,
+        "metadata": { "name": name, "namespace": ns },
+        "spec": spec
+    })
+}
+
+/// `PodDisruptionBudget` `policy/v1` `name` dans `ns` : `minAvailable` (JSON) et sélecteur
+/// `{app: name}`.
+fn pdb_budget(ns: &str, name: &str, min_available: &Value) -> Value {
+    json!({
+        "apiVersion": "policy/v1", "kind": "PodDisruptionBudget",
+        "metadata": { "name": name, "namespace": ns },
+        "spec": { "minAvailable": min_available.clone(), "selector": { "matchLabels": { "app": name } } }
+    })
+}
+
+/// Référence de mise à l'échelle vers le Deployment `target`.
+fn scale_target_ref(target: &str) -> Value {
+    json!({ "apiVersion": "apps/v1", "kind": "Deployment", "name": target })
+}
+
+/// `HorizontalPodAutoscaler` `autoscaling/v2` `name` dans `ns` ciblant `target`, avec
+/// `minReplicas` (None : le champ est absent).
+fn hpa_targeting(ns: &str, name: &str, target: &str, min_replicas: Option<Value>) -> Value {
+    let mut spec = json!({ "scaleTargetRef": scale_target_ref(target), "maxReplicas": 5 });
+    if let Some(m) = min_replicas {
+        spec["minReplicas"] = m;
+    }
+    json!({
+        "apiVersion": "autoscaling/v2", "kind": "HorizontalPodAutoscaler",
+        "metadata": { "name": name, "namespace": ns },
+        "spec": spec
+    })
+}
+
+/// `ScaledObject` KEDA `keda.sh/v1alpha1` `name` dans `ns` ciblant `target` par son seul nom,
+/// avec `minReplicaCount` (JSON).
+fn keda_scaled_object(ns: &str, name: &str, target: &str, min_replica_count: &Value) -> Value {
+    json!({
+        "apiVersion": "keda.sh/v1alpha1", "kind": "ScaledObject",
+        "metadata": { "name": name, "namespace": ns },
+        "spec": {
+            "scaleTargetRef": { "name": target },
+            "minReplicaCount": min_replica_count.clone(),
+            "maxReplicaCount": 5,
+            "triggers": [ { "type": "cpu", "metricType": "Utilization", "metadata": { "value": "50" } } ]
+        }
+    })
+}
+
+/// Constats complets de la vérification `check` sur `objs`, par `render_lint::all`, pour
+/// lire les messages (nommés comme `check_findings`, sans la liste triée de noms).
+fn check_reports(check: &str, objs: &[Value]) -> Vec<Value> {
+    let mut rhai = lib_script();
+    set_objs(&mut rhai, &Value::Array(objs.to_vec()));
+    eval_json(
+        &mut rhai,
+        &format!(
+            r#"import "render_lint" as render_lint;
+               render_lint::all(objs, #{{}}, #{{only: ["{check}"]}})"#
+        ),
+    )
+    .as_array()
+    .expect("tableau de constats")
+    .clone()
+}
+
+#[test]
+fn an_hpa_minimum_replaces_the_missing_replica_count() {
+    // Scénario de render_lint_workload.sdd : Deployment sans spec.replicas (compte 1), HPA
+    // minReplicas 2 qui le cible, PDB minAvailable 1 : le compte devient 2, 2 > 1, rien.
+    let objs = [
+        pdb_workload("app", "web", "apps/v1", "Deployment", None),
+        hpa_targeting("app", "web-hpa", "web", Some(json!(2))),
+        pdb_budget("app", "web", &json!(1)),
+    ];
+    let got = check_findings("pdb-min-available", &objs, "#{}");
+    assert!(got.is_empty(), "minimum 2 remplace le compte absent : {got:?}");
+}
+
+#[test]
+fn an_hpa_at_one_replica_still_blocks_eviction() {
+    // Même ensemble avec minReplicas 1 : le compte reste 1, minAvailable 1 bloque toujours.
+    let objs = [
+        pdb_workload("app", "web", "apps/v1", "Deployment", None),
+        hpa_targeting("app", "web-hpa", "web", Some(json!(1))),
+        pdb_budget("app", "web", &json!(1)),
+    ];
+    assert_eq!(check_findings("pdb-min-available", &objs, "#{}"), vec![
+        "PodDisruptionBudget/web"
+    ]);
+    let reports = check_reports("pdb-min-available", &objs);
+    let message = reports[0]["message"].as_str().unwrap_or_default();
+    assert!(message.contains("compte 1 réplica"), "{message}");
+}
+
+#[test]
+fn an_hpa_in_another_namespace_is_ignored() {
+    // Le HPA est dans un autre namespace que la PDB : ignoré, le workload compte 1 réplica.
+    let objs = [
+        pdb_workload("app", "web", "apps/v1", "Deployment", None),
+        hpa_targeting("autre", "web-hpa", "web", Some(json!(2))),
+        pdb_budget("app", "web", &json!(1)),
+    ];
+    assert_eq!(check_findings("pdb-min-available", &objs, "#{}"), vec![
+        "PodDisruptionBudget/web"
+    ]);
+    let reports = check_reports("pdb-min-available", &objs);
+    let message = reports[0]["message"].as_str().unwrap_or_default();
+    assert!(message.contains("compte 1 réplica"), "{message}");
+}
+
+#[test]
+fn an_explicit_single_replica_is_replaced_by_the_hpa_minimum() {
+    // replicas: 1 explicite est remplacé comme un compte absent.
+    let objs = [
+        pdb_workload("app", "web", "apps/v1", "Deployment", Some(1)),
+        hpa_targeting("app", "web-hpa", "web", Some(json!(2))),
+        pdb_budget("app", "web", &json!(1)),
+    ];
+    let got = check_findings("pdb-min-available", &objs, "#{}");
+    assert!(got.is_empty(), "minimum 2 remplace le compte 1 : {got:?}");
+}
+
+#[test]
+fn an_hpa_does_not_replace_two_or_more_replicas() {
+    // Un compte d'au moins 2 n'est jamais remplacé : 2 <= minAvailable 2, constat sur 2 réplicas.
+    let objs = [
+        pdb_workload("app", "web", "apps/v1", "Deployment", Some(2)),
+        hpa_targeting("app", "web-hpa", "web", Some(json!(3))),
+        pdb_budget("app", "web", &json!(2)),
+    ];
+    assert_eq!(check_findings("pdb-min-available", &objs, "#{}"), vec![
+        "PodDisruptionBudget/web"
+    ]);
+    let reports = check_reports("pdb-min-available", &objs);
+    let message = reports[0]["message"].as_str().unwrap_or_default();
+    assert!(message.contains("compte 2 réplica"), "{message}");
+}
+
+#[test]
+fn an_hpa_without_minreplicas_counts_one_replica() {
+    // HPA sans minReplicas : minimum 1, le compte 1 n'est pas levé.
+    let objs = [
+        pdb_workload("app", "web", "apps/v1", "Deployment", None),
+        hpa_targeting("app", "web-hpa", "web", None),
+        pdb_budget("app", "web", &json!(1)),
+    ];
+    assert_eq!(check_findings("pdb-min-available", &objs, "#{}"), vec![
+        "PodDisruptionBudget/web"
+    ]);
+}
+
+#[test]
+fn the_hpa_target_is_matched_by_name_only() {
+    // kind et apiVersion de scaleTargetRef sont ignorés : la cible est rapprochée par nom seul.
+    let hpa = json!({
+        "apiVersion": "autoscaling/v2", "kind": "HorizontalPodAutoscaler",
+        "metadata": { "name": "web-hpa", "namespace": "app" },
+        "spec": {
+            "scaleTargetRef": { "apiVersion": "other.example/v1", "kind": "StatefulSet", "name": "web" },
+            "minReplicas": 2, "maxReplicas": 5
+        }
+    });
+    let objs = [
+        pdb_workload("app", "web", "apps/v1", "Deployment", None),
+        hpa,
+        pdb_budget("app", "web", &json!(1)),
+    ];
+    let got = check_findings("pdb-min-available", &objs, "#{}");
+    assert!(got.is_empty(), "rapprochement par nom seul : {got:?}");
+}
+
+#[test]
+fn the_last_hpa_on_a_target_wins() {
+    // Deux HPA sur la même cible : le dernier dans l'ordre de la liste l'emporte.
+    let dep = pdb_workload("app", "web", "apps/v1", "Deployment", None);
+    let pdb = pdb_budget("app", "web", &json!(1));
+    let first = hpa_targeting("app", "web-hpa-a", "web", Some(json!(3)));
+    let second = hpa_targeting("app", "web-hpa-b", "web", Some(json!(1)));
+    let got = check_findings(
+        "pdb-min-available",
+        &[dep.clone(), first.clone(), second.clone(), pdb.clone()],
+        "#{}",
+    );
+    assert_eq!(
+        got,
+        vec!["PodDisruptionBudget/web"],
+        "3 puis 1 : le compte reste 1"
+    );
+    let got = check_findings("pdb-min-available", &[dep, second, first, pdb], "#{}");
+    assert!(got.is_empty(), "1 puis 3 : le compte devient 3 : {got:?}");
+}
+
+#[test]
+fn a_keda_scaledobject_counts_as_an_autoscaler() {
+    // ScaledObject keda.sh/v1alpha1 : minReplicaCount 2 remplace le compte ; 0 vaut 1, donc
+    // minAvailable 1 bloque toujours.
+    let dep = pdb_workload("app", "web", "apps/v1", "Deployment", None);
+    let pdb = pdb_budget("app", "web", &json!(1));
+    let scaled = keda_scaled_object("app", "web-so", "web", &json!(2));
+    let got = check_findings("pdb-min-available", &[dep.clone(), scaled, pdb.clone()], "#{}");
+    assert!(got.is_empty(), "minReplicaCount 2 remplace le compte : {got:?}");
+    let zero = keda_scaled_object("app", "web-so", "web", &json!(0));
+    let got = check_findings("pdb-min-available", &[dep, zero, pdb], "#{}");
+    assert_eq!(got, vec!["PodDisruptionBudget/web"], "minReplicaCount 0 vaut 1");
+}
+
+#[test]
+fn an_hpa_kind_outside_the_autoscaling_group_is_ignored() {
+    // Un HorizontalPodAutoscaler du groupe other.example n'est pas un autoscaler : le compte
+    // reste 1.
+    let hpa = json!({
+        "apiVersion": "other.example/v1", "kind": "HorizontalPodAutoscaler",
+        "metadata": { "name": "web-hpa", "namespace": "app" },
+        "spec": { "scaleTargetRef": scale_target_ref("web"), "minReplicas": 2, "maxReplicas": 5 }
+    });
+    let objs = [
+        pdb_workload("app", "web", "apps/v1", "Deployment", None),
+        hpa,
+        pdb_budget("app", "web", &json!(1)),
+    ];
+    assert_eq!(check_findings("pdb-min-available", &objs, "#{}"), vec![
+        "PodDisruptionBudget/web"
+    ]);
+}
+
+#[test]
+fn an_hpa_does_not_give_replicas_to_a_daemonset() {
+    // Le DaemonSet compte 0 réplica : un compte de 0 n'est jamais remplacé.
+    let objs = [
+        pdb_workload("app", "ds", "apps/v1", "DaemonSet", None),
+        hpa_targeting("app", "ds-hpa", "ds", Some(json!(2))),
+        pdb_budget("app", "ds", &json!(1)),
+    ];
+    assert_eq!(check_findings("pdb-min-available", &objs, "#{}"), vec![
+        "PodDisruptionBudget/ds"
+    ]);
+    let reports = check_reports("pdb-min-available", &objs);
+    let message = reports[0]["message"].as_str().unwrap_or_default();
+    assert!(message.contains("compte 0 réplica"), "{message}");
+}
+
 // ===== Thème network : dangling-service, exposed-services =====
 
 #[test]
