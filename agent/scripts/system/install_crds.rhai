@@ -1,4 +1,5 @@
 import "yaml_docs" as yd;
+import "crd_ready" as crd_ready;
 fn run(instance, context) {
     let ctx = import_run("install_crds_pre", instance, context);
     if type_of(ctx) == "map" {
@@ -34,6 +35,7 @@ fn run(instance, context) {
                 }
             }
         }
+        crd_ready::established(applied_crds, 60);
         if instance.status != () && instance.status.crds != () {
             for old in instance.status.crds {
                 if ! applied_crds.some(|newi| newi == old) {

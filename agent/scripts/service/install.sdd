@@ -102,18 +102,24 @@ Must:
     `schedule_backup` et `delete_backup` sont jetés entiers.
   Rafraîchir l'instance après chaque bucket de manifestes pris avec
     `@get_service_instance(instance.metadata.namespace, instance.metadata.name)` — pour `crds`
-    juste après @update_k8s_crd_cache, que le côté cœur traite en best-effort (garde l'ancien
-    cache et ne fait qu'un tracing-warn sur refresh raté ; no-op en mock selon
-    /common/src/k8smock.sdd). La copie rafraîchie est ce que lisent la clôture et les guards
-    `init_from`/backup ; les lanes `init_from` et backup elles-mêmes ne rafraîchissent jamais.
+    juste avant `crd_ready::served`, dont chaque @update_k8s_crd_cache est best-effort côté
+    cœur (garde l'ancien cache et ne fait qu'un tracing-warn sur refresh raté ; no-op en mock
+    selon /common/src/k8smock.sdd). La copie rafraîchie est ce que lisent la clôture et les
+    guards `init_from`/backup ; les lanes `init_from` et backup elles-mêmes ne rafraîchissent
+    jamais.
+  Dans la lane `crds` (#329), rafraîchir d'abord l'instance par @get_service_instance, puis remplacer l'appel nu
+    de @update_k8s_crd_cache par `crd_ready::served(instance.status.crds, 15, 2)` de
+    ./../lib/crd_ready.sdd : la discovery est rafraîchie jusqu'à ce que chaque kind posé se
+    résolve (au plus 15 rafraîchissements espacés de 2 s), sinon l'install lève avant tout
+    bucket suivant. Le module est chargé par `import "crd_ready" as crd_ready` de top-level.
   Logger l'unique ligne littérale, `Installing CRDs from ${context.package_dir}/crds from
     ${instance.metadata.namespace} ${instance.metadata.name}` via @log_info, dans le gate `crds`
     pris et avant son import_run ; aucune autre instruction de log ne vit à ce niveau.
   Clore en succès via @set_status_ready avec le tag demandé (`instance.requested` de
     build_context = `args.tag`), qui timbre aussi le digest des options et peut faire échouer toute
     l'installation selon Raises.
-  Charger ./../lib/tofu_gen.rhai (et transitivement ./../lib/tofu.rhai) à l'import via l'unique
-    `import "tofu_gen" as tfg` de premier niveau — avant tout appel `run`, package sans fichiers
+  Charger ./../lib/tofu_gen.rhai (et transitivement ./../lib/tofu.rhai) à l'import via
+    `import "tofu_gen" as tfg` de premier niveau (avec `import "crd_ready" as crd_ready`) — avant tout appel `run`, package sans fichiers
     `.tf` compris.
   Résoudre chaque module de stage/hook contre les quatre répertoires de résolution gelés par la
     lane Rust, de sorte qu'un répertoire `scripts/` de package éclipse les lanes livrées : un
@@ -129,7 +135,7 @@ Must not:
     guards `init_from` et backup lisent un statut antérieur.
 
 Depends on:
-  ./../lib/tofu_gen.rhai — le seul import ; @has_tofu_files répond au gate `tofu` (sa spec
+  ./../lib/tofu_gen.rhai et ./../lib/crd_ready.rhai — les deux seuls imports ; @has_tofu_files répond au gate `tofu` (sa spec
     ./../lib/tofu_gen.sdd).
   Les modules de stage livrés de ce répertoire, tous avec spec en attente : ./install_crds.rhai,
     ./install_befores.rhai, ./install_vitals.rhai, ./install_tofu.rhai, ./init_from.rhai,
@@ -161,8 +167,8 @@ Scenario: full bucket order with directories present
     sur un moteur réel
   When @run s'exécute
   Then les modules de stage sont importés dans l'ordre exact pre → crds → befores → vitals → tofu
-    → others → scalables → posts → backup → post, @update_k8s_crd_cache part entre l'apply des
-    crds et son refresh, et un refresh suit chaque bucket de manifestes pris
+    → others → scalables → posts → backup → post, l'instance est rafraîchie après l'apply des
+    crds puis `crd_ready::served` rafraîchit la discovery, et un refresh suit chaque bucket de manifestes pris
   And la clôture tourne en dernier quels que soient les retours des buckets
   Aucun test mappé : ./../../tests/fixtures/package ne contient que `package.yaml`, donc chaque
     gate est faux.
@@ -213,6 +219,8 @@ Scenario: tofu context merge clobber
   Aucun test mappé ; comportement consigné, voir Tasks.
 
 Tasks:
+  [x] #329 Lane `crds` : rafraîchir l'instance puis `crd_ready::served(instance.status.crds, 15, 2)`
+      à la place de l'appel nu de `k8s::update_crd_cache()`, plus l'import de top-level.
   [ ] Mapper les Scenarios vers /agent/tests/rhai_lifecycle.rs : ajouter un package fixture avec
       répertoires de catégories et des mocks pour les refs, épingler l'ordre/refresh/gates
       ci-dessus ; @service_install_runs_without_error d'aujourd'hui n'affirme que le Ok de @eval

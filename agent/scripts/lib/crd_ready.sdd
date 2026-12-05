@@ -1,0 +1,108 @@
+Spec: LibCrdReady
+
+Platform: bibliothèque de scripts Rhai (moteur vynil-core)
+
+Purpose:
+  Rendre utilisables les CRD qu'une install vient de poser avant que les stages suivants ne
+    posent des objets de leurs kinds (#329). Au premier install, `install_crds` crée les CRD
+    et l'orchestrateur rafraîchit aussitôt le cache de discovery : l'API server peut ne pas
+    servir encore le nouveau groupe, le cache rafraîchi ne contient pas le kind, et le stage
+    suivant lève `kind: X is unknown from the apiServer`. Deux attentes, dans cet ordre :
+    chaque CRD posé porte la condition `Established`, puis chaque kind posé se résout dans
+    le cache de discovery rafraîchi.
+
+Exposes:
+  @established(names, timeout) — attend la condition `Established` de chaque CRD nommé ;
+    appelé par ./../service/install_crds.rhai (et son jumeau system) sous
+    `import "crd_ready" as crd_ready`.
+  @served(names, attempts, delay) — rafraîchit le cache de discovery jusqu'à ce que chaque
+    kind nommé s'y résolve ; appelé par ./../service/install.rhai et
+    ./../system/install.rhai à la place de l'appel nu de @update_crd_cache.
+
+Accepts:
+  @names — tableau de @String, des noms de CRD `pluriel.groupe` (la forme de `status.crds`) ;
+    `()` est traité comme `[]`.
+  @timeout — secondes entières transmises verbatim à @wait_condition, par CRD.
+  @attempts — nombre maximal de rafraîchissements (entier ≥ 1).
+  @delay — secondes de @sleep entre deux rafraîchissements.
+
+Returns:
+  @established : rien d'observable (unit) au succès.
+  @served : le nombre de rafraîchissements effectués (entier, au moins 1).
+
+Raises:
+  @established : l'erreur du core quand le CRD est introuvable ou que le budget s'écoule
+    (Elapsed) — relayée sans capture.
+  @served : après @attempts rafraîchissements sans que tous les kinds se résolvent, @throw
+    d'un texte qui commence par `CRD kinds not served by discovery after ` et nomme chaque
+    CRD encore absent.
+
+Handles:
+  @names vide ou `()` : @established ne fait rien ; @served fait un seul rafraîchissement et
+    retourne 1 (le comportement d'avant #329 pour un paquet sans CRD posé).
+  Un nom sans `.` n'a pas de groupe : il est cherché avec le groupe vide.
+
+Must:
+  @established : pour chaque nom, dans l'ordre, @log_info
+    `Waiting for CRD ${name} to be established` puis
+    `k8s::resource("CustomResourceDefinition").get_obj(name).wait_condition("Established", timeout)`.
+  @served : à chaque tentative, `k8s::update_crd_cache()` d'abord, puis, pour chaque nom,
+    `k8s::resource(groupe, pluriel, "").exist()` avec `pluriel` = le premier segment du nom
+    et `groupe` = le reste après le premier `.` ; tous résolus → retourner le nombre de
+    rafraîchissements faits. Sinon, s'il reste des tentatives, @log_info nommant les kinds
+    absents puis `core::sleep(delay)` et recommencer ; sinon lever (Raises).
+  Le groupe est passé à la résolution : un même pluriel servi par un autre groupe ne compte
+    pas.
+
+Must not:
+  Avaler une erreur de @wait_condition ou la convertir en avertissement.
+  Poser, modifier ou supprimer un objet : ce module ne fait qu'attendre et rafraîchir.
+
+Depends on:
+  API du moteur vynil-core (/common/src/rhaihandler.sdd) : `k8s::resource` à un et trois
+    arguments, @get_obj, @wait_condition, @exist, `k8s::update_crd_cache`, `core::sleep`,
+    `host::log_info`.
+
+Tasks:
+  [x] #329 Écrire ./crd_ready.rhai et les tests des scénarios dans
+      /agent/tests/rhai_crd_ready.rs (module `k8s` remplacé par un faux, compteur de
+      rafraîchissements côté Rust).
+
+Scenario: each applied CRD is awaited established
+  Given un faux module `k8s` dont @wait_condition lève un texte nommant le CRD, la condition et
+    le budget
+  When @established(["foos.example.com"], 60) s'exécute
+  Then l'erreur nomme `foos.example.com`, `Established` et `60`
+  Test @each-applied-crd-is-awaited-established
+
+Scenario: no applied CRD waits for nothing
+  Given le même faux module
+  When @established([], 60) puis @established((), 60) s'exécutent
+  Then aucun ne lève
+  Test @no-applied-crd-waits-for-nothing
+
+Scenario: discovery is refreshed until the kind is served
+  Given un faux module `k8s` où `foos` du groupe `example.com` ne se résout qu'à partir du
+    deuxième rafraîchissement
+  When @served(["foos.example.com"], 5, 0) s'exécute
+  Then il retourne 2 et le cache a été rafraîchi deux fois
+  Test @discovery-is-refreshed-until-the-kind-is-served
+
+Scenario: a kind never served fails the install
+  Given un faux module `k8s` où `bars` du groupe `other.io` ne se résout jamais, `foos` toujours
+  When @served(["foos.example.com", "bars.other.io"], 3, 0) s'exécute
+  Then l'appel lève un texte commençant par `CRD kinds not served by discovery after ` qui nomme
+    `bars.other.io` et pas `foos.example.com`, après exactement trois rafraîchissements
+  Test @a-kind-never-served-fails-the-install
+
+Scenario: the group is part of the match
+  Given un faux module `k8s` où `foos` ne se résout que dans le groupe `example.com`
+  When @served(["foos.other.io"], 2, 0) s'exécute
+  Then l'appel lève
+  Test @the-group-is-part-of-the-match
+
+Scenario: no applied CRD refreshes once
+  Given un faux module `k8s` qui compte les rafraîchissements
+  When @served([], 5, 0) s'exécute
+  Then il retourne 1 après un seul rafraîchissement
+  Test @no-applied-crd-refreshes-once

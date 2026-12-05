@@ -1,4 +1,5 @@
 import "tofu_gen" as tfg;
+import "crd_ready" as crd_ready;
 fn run(instance, context) {
     let ctx = import_run("install_pre", instance, context);
     if type_of(ctx) == "map" {
@@ -10,8 +11,8 @@ fn run(instance, context) {
         if type_of(ctx) == "map" {
             context = ctx;
         }
-        k8s::update_crd_cache();
         instance = get_system_instance(instance.metadata.namespace, instance.metadata.name);
+        crd_ready::served(instance.status.crds, 15, 2);
     }
     if tfg::has_tofu_files(`${context.package_dir}/tofu`) {
         host::log_info(`Running tofu apply from ${context.package_dir}/tofu from ${instance.metadata.namespace} ${instance.metadata.name}`);

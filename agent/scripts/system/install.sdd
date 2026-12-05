@@ -89,10 +89,16 @@ Must:
     sans aucun bloc `ctx` (Tasks) ; le retour d'`install_post` est carrément jeté.
   Rafraîchir l'instance après chaque bucket pris via
     `@get_system_instance(instance.metadata.namespace, instance.metadata.name)` — dans la lane
-    `crds`, juste après @update_k8s_crd_cache, que le côté core rend best-effort (garde l'ancien
-    cache et ne fait qu'un tracing-warn sur refresh raté ; no-op sous mock selon
-    /common/src/k8smock.sdd). La copie rafraîchie est le récepteur de @set_status_ready et la
-    source d'arguments du log et du refresh du bucket suivant.
+    `crds`, juste avant `crd_ready::served`, dont chaque @update_k8s_crd_cache est best-effort
+    côté core (garde l'ancien cache et ne fait qu'un tracing-warn sur refresh raté ; no-op sous
+    mock selon /common/src/k8smock.sdd). La copie rafraîchie est le récepteur de
+    @set_status_ready et la source d'arguments du log et du refresh du bucket suivant.
+  Dans la lane `crds` (#329), rafraîchir d'abord l'instance par @get_system_instance, puis
+    remplacer l'appel nu de @update_k8s_crd_cache par
+    `crd_ready::served(instance.status.crds, 15, 2)` de ./../lib/crd_ready.sdd : la discovery
+    est rafraîchie jusqu'à ce que chaque kind posé se résolve (au plus 15 rafraîchissements
+    espacés de 2 s), sinon l'install lève avant tout bucket suivant. Le module est chargé par
+    `import "crd_ready" as crd_ready` de top-level.
   Logger exactement trois lignes, chacune dans son gate pris et avant son import_run, via
     @log_info : `Installing CRDs from ${context.package_dir}/crds`,
     `Running tofu apply from ${context.package_dir}/tofu` et
@@ -103,7 +109,7 @@ Must:
     build_context = `args.tag`), qui stamp aussi le digest des options et peut, selon Raises, faire
     échouer l'install entière.
   Charger ./../lib/tofu_gen.rhai (et transitivement ./../lib/tofu.rhai) à l'import-time via
-    l'unique `import "tofu_gen" as tfg` de top-level — avant tout appel de `run`, paquet sans
+    `import "tofu_gen" as tfg` de top-level (avec `import "crd_ready" as crd_ready`) — avant tout appel de `run`, paquet sans
     fichiers `.tf` inclus.
   Résoudre chaque module de stage/hook contre les quatre répertoires resolver gelés par la lane
     Rust, de sorte qu'un répertoire `scripts/` de paquet masque les lanes fournies : un paquet qui
@@ -122,7 +128,7 @@ Must not:
     jamais.
 
 Depends on:
-  ./../lib/tofu_gen.rhai — le seul import ; @has_tofu_files répond au gate `tofu` (sa spec
+  ./../lib/tofu_gen.rhai et ./../lib/crd_ready.rhai — les deux seuls imports ; @has_tofu_files répond au gate `tofu` (sa spec
     ./../lib/tofu_gen.sdd).
   Les modules de stage fournis de ce répertoire : ./install_crds.rhai (jumeau identique à l'octet
     près du stage service, gelé par ./../service/install_crds.sdd), ./install_tofu.rhai et
@@ -156,7 +162,7 @@ Scenario: full bucket order with all directories present
     auteur-utilisateur et un répertoire `systems`, sur un moteur live
   When @run s'exécute
   Then les modules de stage sont importés dans l'ordre exact pre → crds → tofu → systems → post,
-    @update_k8s_crd_cache se déclenche entre l'apply crds et son refresh, et un refresh suit chaque
+    l'instance est rafraîchie après l'apply crds puis `crd_ready::served` rafraîchit la discovery, et un refresh suit chaque
     bucket pris
   And la close s'exécute en dernier, quels que soient les retours des buckets
   Aucun test mappé : /agent/tests/rhai_lifecycle.rs ne construit que le harnais service.
@@ -197,6 +203,8 @@ Scenario: install_post cannot alter the close
   Aucun test mappé ; savoir si ce jet est voulu reste ouvert (Tasks).
 
 Tasks:
+  [x] #329 Lane `crds` : rafraîchir l'instance puis `crd_ready::served(instance.status.crds, 15, 2)`
+      à la place de l'appel nu de `k8s::update_crd_cache()`, plus l'import de top-level.
   [ ] Mapper les Scenarios vers /agent/tests/rhai_lifecycle.rs : le fichier est service-only
       aujourd'hui (@make_service_script et les quatre tests `service_*`), donc cette lane system a
       zéro coverage ; ajouter une fixture de paquet avec les trois répertoires de bucket et des
