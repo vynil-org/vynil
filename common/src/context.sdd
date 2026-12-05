@@ -5,7 +5,8 @@ Purpose:
     payloads de package — @JukeBox, @ServiceInstance, @TenantInstance, @SystemInstance, ou le
     @VynilContext::None initial — incarne l'unité de travail courante, et faire de ce slot la
     matière dont les objets appliqués ont besoin via @get_owner_ns, @get_owner et
-    @get_labels ; porter l'identité d'écriture cluster (@get_client_name, @get_short_name,
+    @get_labels ; calculer ces labels communs par la fonction pure @labels_for, que le
+    moteur de test réutilise hors cluster ; porter l'identité d'écriture cluster (@get_client_name, @get_short_name,
     @get_reporter) et les fournisseurs de @kube::Client que sont @get_client et
     @get_client_async ; @wire_core_k8s injecte les accesseurs dans `vynil-core` pour que les
     chemins d'apply génériques labellisent et possèdent les objets via le même contexte.
@@ -45,14 +46,22 @@ Must:
     avec un champ absent sérialisé en `""`, plus `blockOwnerDeletion: true` et
     `controller: true` codés en dur — un contexte JukeBox produit donc une référence d'owner
     JukeBox même si @get_owner_ns en refuse une.
-  @get_labels ne retourne @None que pour @VynilContext::None ; chaque variante payload
+  @labels_for est l'unique source des labels communs : fonction pure, sans verrou, sans
+    runtime ni lecture cluster, elle façonne l'objet décrit ci-dessous à partir du
+    @VynilContext et du nom de tenant reçus ; ce nom n'est lu que pour
+    @VynilContext::TenantInstance et ignoré par les autres variantes.
+  @get_labels prend le verrou en lecture, résout pour la seule variante tenant le nom de
+    tenant via @crate::TenantInstance::rhai_get_tenant_name (échec aplati en `""`), puis
+    délègue à @labels_for ; il n'a aucune autre logique de façonnage.
+  @labels_for ne retourne @None que pour @VynilContext::None ; chaque variante payload
     produit un objet de labels portant `app.kubernetes.io/managed-by` (le littéral `vynil`)
     et `app.kubernetes.io/instance` (tiré de `metadata.name`, `""` si absent) ; les trois
     variantes d'instance ajoutent `app.kubernetes.io/name` tiré de `spec.package`,
     `vynil.solidite.fr/owner-namespace` tiré de `metadata.namespace` et
     `vynil.solidite.fr/owner-category` tiré de `spec.category` (les champs de metadata
     absents deviennent `""`) ; `vynil.solidite.fr/owner-type` distingue les variantes en
-    `tenant`, `system`, `service` ou `jukebox` ; l'objet @VynilContext::JukeBox ne porte que
+    `tenant`, `system`, `service` ou `jukebox` ; la variante tenant ajoute
+    `vynil.solidite.fr/tenant`, valeur du nom de tenant reçu ; l'objet @VynilContext::JukeBox ne porte que
     les trois clés `app.kubernetes.io/managed-by`, `app.kubernetes.io/instance` et
     `vynil.solidite.fr/owner-type`.
 
@@ -92,6 +101,8 @@ Exposes:
     @None.
   @get_owner — @must_use @pub fn @get_owner() -> @Option<@serde_json::Value> : objet de
     référence d'owner pour toute variante payload, @None pour @VynilContext::None.
+  @labels_for — @must_use @pub fn @labels_for(ctx: &@VynilContext, tenant: &@str) ->
+    @Option<@serde_json::Value> : labels communs d'un contexte donné, sans état ni cluster.
   @get_labels — @must_use @pub fn @get_labels() -> @Option<@serde_json::Value> : objet de
     labels pour toute variante payload, @None pour @VynilContext::None ; la branche tenant
     effectue en plus une lecture cluster de namespace dont les échecs sont aplatiss en `""`
@@ -115,6 +126,8 @@ Accepts:
     @ServiceInstance, @TenantInstance ou @SystemInstance — sans validation, déduplication ni
     rejet d'aucune sorte : n'importe quelle valeur d'instance remplace le contexte stocké
     sans condition.
+  @labels_for accepte n'importe quel @VynilContext emprunté et n'importe quelle chaîne de
+    tenant, vide comprise, sans validation ; il ne requiert aucun runtime.
   @get_owner_ns, @get_owner, @get_labels, @get_client_name, @get_short_name, @get_reporter,
     @get_client, @init_k8s et @wire_core_k8s ne prennent aucun argument ; parmi eux, les
     synchrones portent comme précondition implicite un runtime tokio multi-thread vivant
@@ -178,6 +191,8 @@ Handles:
     hook via la @OnceLock côté core.
 
 Tasks:
+  [x] Extraire @labels_for de @get_labels, couvert par les tests de même nom que les scénarios
+      common-labels-are-computed-without-a-cluster et the-tenant-name-only-labels-tenants.
   [ ] Couvrir les trois getters sur le défaut @VynilContext::None intact retournant @None.
   [ ] Couvrir la sémantique de remplacement des @set_* : le second appel écrase le premier,
       les séquences de sortes mixtes finissent à la dernière écriture, pas d'erreur à
@@ -360,3 +375,21 @@ Example:
     `vynil.solidite.fr/tenant: "acme"`
   noms de client atteignables : `agent.vynil.solidite.fr`, `controller.vynil.solidite.fr`,
     `vynil.solidite.fr` ; noms courts dérivés `vynil-agent`, `vynil-controller`, `vynil`
+
+Scenario: common labels are computed without a cluster
+  Given un @VynilContext::SystemInstance nommé `cert` dans `infra`, de `spec.package`
+    `cert-manager` et `spec.category` `core`, et aucun runtime tokio
+  When @labels_for s'exécute avec le tenant `ignored`
+  Then l'objet porte exactement `app.kubernetes.io/managed-by: vynil`,
+    `app.kubernetes.io/name: cert-manager`, `app.kubernetes.io/instance: cert`,
+    `vynil.solidite.fr/owner-namespace: infra`, `vynil.solidite.fr/owner-category: core` et
+    `vynil.solidite.fr/owner-type: system`
+  And @VynilContext::None donne @None
+  Test @common-labels-are-computed-without-a-cluster
+
+Scenario: the tenant name only labels tenants
+  Given un @VynilContext::TenantInstance et un @VynilContext::ServiceInstance
+  When @labels_for s'exécute avec le tenant `acme` sur chacun
+  Then seul l'objet tenant porte `vynil.solidite.fr/tenant: acme`
+  And un tenant vide publie `vynil.solidite.fr/tenant: ""` sur l'objet tenant
+  Test @the-tenant-name-only-labels-tenants

@@ -11,8 +11,10 @@ use super::{
     vyniltestset::{VynilAssert, VynilAssertResult, VynilAssertSelector, VynilTestSet, VynilTestSetMocks},
 };
 use common::{
+    context::{VynilContext, labels_for},
     handlebarshandler::HandleBars,
     httpmock::HttpMockItem,
+    k8smock::K8sInstanceMock,
     rhaihandler::{Dynamic, Map, Script},
     vynilpackage::{VynilPackageSource, VynilPackageType, read_package_yaml},
     yamlhandler::YamlDoc,
@@ -352,6 +354,105 @@ fn virtual_instance_dynamic(
     });
     let text = serde_json::to_string(&instance_obj).map_err(common::Error::SerializationError)?;
     serde_json::from_str(&text).map_err(common::Error::SerializationError)
+}
+
+/// [`prepare_handle`]'s merge rule (vynil-core), labels only: `metadata` forced to a map,
+/// `metadata.labels` forced to a map when it is absent or not one, then every missing label
+/// key added without ever replacing an existing value. Owner references are not posed.
+fn pose_labels_in_place(obj: &mut serde_json::Value, labels: &serde_json::Value) {
+    let Some(map) = obj.as_object_mut() else {
+        return;
+    };
+    if !map.get("metadata").is_some_and(serde_json::Value::is_object) {
+        map.insert("metadata".to_string(), serde_json::json!({}));
+    }
+    let Some(metadata) = map.get_mut("metadata").and_then(serde_json::Value::as_object_mut) else {
+        // unreachable: the branch above just forced metadata to be an object
+        return;
+    };
+    if !metadata.get("labels").is_some_and(serde_json::Value::is_object) {
+        metadata.insert("labels".to_string(), serde_json::json!({}));
+    }
+    if let (Some(label_map), Some(existing)) = (
+        labels.as_object(),
+        metadata
+            .get_mut("labels")
+            .and_then(serde_json::Value::as_object_mut),
+    ) {
+        for (key, value) in label_map {
+            if !existing.contains_key(key.as_str()) {
+                existing.insert(key.clone(), value.clone());
+            }
+        }
+    }
+}
+
+/// Poses the common installation labels on every object of the created-objects sink, after
+/// the install snippet succeeded and before the asserts templating.
+///
+/// The labels are [`labels_for`] applied to the race's mocked instance: the scope `instance`,
+/// deserialized into the package usage's instance type. A `status` that is an empty map
+/// carries no information and counts as absent. The tenant name is the one the mock resolves
+/// (`get_tenant_name` of the mocked instance), ignored outside the tenant usage. The sink is
+/// modified in place, so asserts, lint and the template dump see the objects as the cluster
+/// would receive them.
+///
+/// # Errors
+///
+/// Returns an error when the mocked instance is absent from the scope, its object cannot
+/// round-trip through JSON, the tenant name cannot be resolved, or the instance does not
+/// deserialize into the usage's instance type.
+fn pose_install_labels(
+    rhai: &Script,
+    created_objects: &Arc<Mutex<Vec<Dynamic>>>,
+    usage: &VynilPackageType,
+) -> common::Result<()> {
+    let Some(mut mock) = rhai.ctx.get_value::<K8sInstanceMock>("instance") else {
+        return Err(common::Error::Other(
+            "the mocked instance is absent from the test scope".to_string(),
+        ));
+    };
+    let tenant = match usage {
+        VynilPackageType::Tenant => mock
+            .get_tenant_name()
+            .map_err(|e| common::Error::Other(format!("tenant name unresolved: {e}")))?,
+        _ => String::new(),
+    };
+    let mut object = serde_json::to_value(&mock.obj).map_err(common::Error::SerializationError)?;
+    if let Some(map) = object.as_object_mut()
+        && map
+            .get("status")
+            .and_then(serde_json::Value::as_object)
+            .is_some_and(serde_json::Map::is_empty)
+    {
+        map.remove("status");
+    }
+    let context = match usage {
+        VynilPackageType::Tenant => VynilContext::TenantInstance(
+            serde_json::from_value(object).map_err(common::Error::SerializationError)?,
+        ),
+        VynilPackageType::System => VynilContext::SystemInstance(
+            serde_json::from_value(object).map_err(common::Error::SerializationError)?,
+        ),
+        VynilPackageType::Service => VynilContext::ServiceInstance(
+            serde_json::from_value(object).map_err(common::Error::SerializationError)?,
+        ),
+    };
+    let Some(labels) = labels_for(&context, &tenant) else {
+        return Err(common::Error::Other(
+            "the mocked instance carries no common labels".to_string(),
+        ));
+    };
+    let mut objects = created_objects
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    for obj in objects.iter_mut() {
+        let mut value = serde_json::to_value(&*obj).map_err(common::Error::SerializationError)?;
+        pose_labels_in_place(&mut value, &labels);
+        *obj = serde_json::from_value(value).map_err(common::Error::SerializationError)?;
+    }
+    drop(objects);
+    Ok(())
 }
 
 /// Mocks and asserts collected by one templating walk over a test and its testSets.
@@ -921,6 +1022,10 @@ impl TestHandler {
         )?;
         let _ = rhai.eval("import(\"install\") as install;\ninstall::run(instance, context);")?;
 
+        // After the successful install: pose the common installation labels on every sink
+        // object, as the cluster would receive them (handler.sdd, « Après le snippet d'install »).
+        pose_install_labels(&rhai, created_objects, &self.package.metadata.usage)?;
+
         // Template asserts against the same context the scripts and templates received
         let loaded = self.loaded_test(name)?;
         let assert_ctx = self.assert_context(loaded, &context)?;
@@ -1083,7 +1188,7 @@ mod tests {
     use super::*;
     use crate::testing::lint::finding::{ObjectRef, Severity};
     use serde_json::{Value, json};
-    use std::{cell::Cell, fs};
+    use std::{cell::Cell, fmt::Write as _, fs};
 
     const PACKAGE_YAML: &str = "apiVersion: vinyl.solidite.fr/v1beta1\nkind: Package\nmetadata:\n  name: demo\n  category: core\n  description: demo package\n  type: tenant\n  features: []\nrequirements: []\n";
 
@@ -2249,5 +2354,208 @@ fn lint(objs, ctx) {
                 assert!(!message.contains("jukebox"), "{message}");
             }
         }
+    }
+
+    // ── Labels communs posés sur les objets de l'install ────────────────────
+
+    const SYSTEM_YAML: &str = "apiVersion: vinyl.solidite.fr/v1beta1\nkind: Package\nmetadata:\n  name: repro\n  category: test\n  description: system package\n  type: system\n  features: []\nrequirements: []\n";
+
+    /// Installation qui crée un `ConfigMap` `name` dans `ns`, sans labels.
+    fn install_cm(ns: &str, name: &str) -> String {
+        format!(
+            r#"fn run(instance, context) {{
+    let h = k8s_resource("configmaps", "{ns}");
+    h.create(#{{ apiVersion: "v1", kind: "ConfigMap", metadata: #{{ name: "{name}", namespace: "{ns}" }} }});
+}}
+"#
+        )
+    }
+
+    /// Assert `exact: 1` sur le `ConfigMap` `cm` de `ns`, dont les labels doivent contenir `labels`.
+    fn labels_assert(cm: &str, ns: &str, labels: &[(&str, &str)]) -> String {
+        let mut out = format!(
+            "asserts:\n  - name: labels\n    matcher:\n      exact: 1\n    selector:\n      kind: ConfigMap\n      name: {cm}\n      namespace: {ns}\n    value:\n      metadata:\n        labels:\n"
+        );
+        for (key, value) in labels {
+            writeln!(out, "          \"{key}\": \"{value}\"").expect("écriture dans un String");
+        }
+        out
+    }
+
+    #[test]
+    fn installed_objects_carry_the_common_labels() {
+        let asserts = labels_assert("cm", "ns", &[
+            ("app.kubernetes.io/managed-by", "vynil"),
+            ("app.kubernetes.io/name", "repro"),
+            ("app.kubernetes.io/instance", "inst"),
+            ("vynil.solidite.fr/owner-namespace", "ns"),
+            ("vynil.solidite.fr/owner-category", "test"),
+            ("vynil.solidite.fr/owner-type", "system"),
+        ]);
+        let instance = "  name: inst\n  namespace: ns\n";
+        let fx = fixture(
+            &[("default.yaml", test_doc(instance, &asserts))],
+            &install_cm("ns", "cm"),
+            None,
+        );
+        fs::write(fx.package.join("package.yaml"), SYSTEM_YAML).expect("package.yaml système");
+        let mut h = handler(&fx);
+        let created = sink();
+        h.run_test("default", &created);
+        let rows = rows(&h);
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0]["passed"], true, "{rows:?}");
+        // Le dump template écrit le sink de l'appelant : les labels doivent y être.
+        let objects: Vec<Value> = created
+            .lock()
+            .expect("sink")
+            .iter()
+            .map(|o| serde_json::to_value(o).expect("objet JSON"))
+            .collect();
+        assert_eq!(objects.len(), 1);
+        assert_eq!(
+            objects[0]["metadata"]["labels"]["app.kubernetes.io/managed-by"],
+            "vynil"
+        );
+        assert_eq!(
+            objects[0]["metadata"]["labels"]["vynil.solidite.fr/owner-type"],
+            "system"
+        );
+    }
+
+    #[test]
+    fn existing_labels_are_never_overridden() {
+        let install = r#"fn run(instance, context) {
+    let h = k8s_resource("configmaps", "app");
+    h.create(#{ apiVersion: "v1", kind: "ConfigMap", metadata: #{
+        name: "cm", namespace: "app",
+        labels: #{ "app.kubernetes.io/name": "custom", team: "a" }
+    } });
+}
+"#;
+        let asserts = labels_assert("cm", "app", &[
+            ("app.kubernetes.io/name", "custom"),
+            ("team", "a"),
+            ("app.kubernetes.io/managed-by", "vynil"),
+            ("app.kubernetes.io/instance", "demo"),
+            ("vynil.solidite.fr/owner-type", "tenant"),
+        ]);
+        let fx = fixture(
+            &[("default.yaml", test_doc(DEMO_INSTANCE, &asserts))],
+            install,
+            None,
+        );
+        let mut h = handler(&fx);
+        h.run_test("default", &sink());
+        let rows = rows(&h);
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0]["passed"], true, "{rows:?}");
+    }
+
+    #[test]
+    fn the_tenant_label_follows_the_mocked_namespace() {
+        let instance = "  name: demo\n  namespace: apps-ns\n";
+        let asserts = labels_assert("cm", "apps-ns", &[("vynil.solidite.fr/tenant", "acme")]);
+        let mocks = "mocks:\n  kubernetes:\n    - apiVersion: v1\n      kind: Namespace\n      metadata:\n        name: apps-ns\n        labels:\n          vynil.solidite.fr/tenant: acme\n";
+        let fx = fixture(
+            &[("default.yaml", test_doc(instance, &format!("{asserts}{mocks}")))],
+            &install_cm("apps-ns", "cm"),
+            None,
+        );
+        let mut h = handler(&fx);
+        let created = sink();
+        h.run_test("default", &created);
+        let first = rows(&h);
+        assert_eq!(first.len(), 1, "{first:?}");
+        assert_eq!(first[0]["passed"], true, "{first:?}");
+        assert_eq!(created.lock().map(|o| o.len()).unwrap_or_default(), 1);
+
+        // Sans Namespace mocké, le tenant est le namespace de l'instance.
+        let asserts = labels_assert("cm", "apps-ns", &[("vynil.solidite.fr/tenant", "apps-ns")]);
+        let fx = fixture(
+            &[("default.yaml", test_doc(instance, &asserts))],
+            &install_cm("apps-ns", "cm"),
+            None,
+        );
+        let mut h = handler(&fx);
+        h.run_test("default", &sink());
+        let found = rows(&h);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0]["passed"], true, "{found:?}");
+    }
+
+    /// Lint qui n'active que `dangling-servicemonitor`, via la vraie bibliothèque `render_lint`.
+    const LINT_DANGLING_SERVICEMONITOR: &str = r#"import "render_lint" as render_lint;
+fn lint(objs, ctx) {
+    render_lint::all(objs.all, (), #{ only: ["dangling-servicemonitor"], include_optional: true })
+}
+"#;
+
+    /// Installation d'un Service `web` aux labels `service_labels` (carte rhai) et d'un
+    /// `ServiceMonitor` dont le sélecteur exige `name`, `instance` et `component: web`.
+    fn servicemonitor_install(service_labels: &str) -> String {
+        format!(
+            r#"fn run(instance, context) {{
+    let svc = k8s_resource("services", "app");
+    svc.create(#{{ apiVersion: "v1", kind: "Service", metadata: #{{ name: "web", namespace: "app", labels: {service_labels} }},
+        spec: #{{ selector: #{{ "app.kubernetes.io/component": "web" }}, ports: [#{{ name: "http", port: 80 }}] }} }});
+    let sm = k8s_resource("ServiceMonitor", "app");
+    sm.create(#{{ apiVersion: "monitoring.coreos.com/v1", kind: "ServiceMonitor", metadata: #{{ name: "web", namespace: "app" }},
+        spec: #{{ selector: #{{ matchLabels: #{{ "app.kubernetes.io/name": "demo", "app.kubernetes.io/instance": "demo", "app.kubernetes.io/component": "web" }} }},
+            endpoints: [#{{ port: "http" }}] }} }});
+}}
+"#
+        )
+    }
+
+    /// Lignes de la course pour un package tenant dont le Service porte `service_labels`.
+    fn servicemonitor_rows(service_labels: &str) -> Vec<Value> {
+        let fx = fixture(
+            &[("default.yaml", test_doc(DEMO_INSTANCE, ""))],
+            &servicemonitor_install(service_labels),
+            Some(LINT_DANGLING_SERVICEMONITOR),
+        );
+        let real_scripts = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scripts");
+        let mut h = TestHandler::new(
+            fx.package.clone(),
+            real_scripts.clone(),
+            fx.package.clone(),
+            real_scripts,
+            None,
+        )
+        .expect("chargement du handler")
+        .with_lint(&fx.lint, None)
+        .expect("lint configuré");
+        h.run_test("default", &sink());
+        rows(&h)
+    }
+
+    #[test]
+    fn a_servicemonitor_selecting_injected_labels_is_not_dangling() {
+        let rows = servicemonitor_rows(r#"#{ "app.kubernetes.io/component": "web" }"#);
+        assert!(
+            !rows.iter().any(|r| r["name"] == "execution"),
+            "la voie install doit avoir tenu : {rows:?}"
+        );
+        let dangling: Vec<&Value> = rows
+            .iter()
+            .filter(|r| {
+                r["name"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains("dangling-servicemonitor")
+            })
+            .collect();
+        assert!(dangling.is_empty(), "{dangling:?}");
+
+        // Contrepartie : un Service sans le label `component` reste signalé.
+        let rows = servicemonitor_rows("#{}");
+        assert!(
+            rows.iter().any(|r| r["name"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("dangling-servicemonitor")),
+            "{rows:?}"
+        );
     }
 }
