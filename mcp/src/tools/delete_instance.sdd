@@ -1,0 +1,134 @@
+Spec: delete_instance
+
+Purpose:
+  Fournir l'outil MCP `delete_instance`, réservé aux administrateurs : @call supprime une instance
+    Tenant/System/Service et, si `wait` est demandé, attend (par sondage) que la suppression soit
+    effective, ou qu'elle échoue ou expire, en remontant les logs du job de teardown et du contrôleur, lus via l'API de diagnostic.
+
+Owns:
+  ./delete_instance.rs
+
+References:
+  ./mod.rs — déclare le module et fournit `format_job_logs` (30 dernières lignes, indentées, ANSI retiré,
+    ou `(no logs available from the job)` si vide) et `log_lines` ; le répartiteur de `../mcp.rs` appelle @call.
+  ../mcp.rs — @JsonRpcResponse et la description de l'outil (avertissement d'irréversibilité).
+  ../auth.rs — @AuthInfo et @AccessLevel (`Admin` requis).
+  ../vynil/client.rs — @VynilClient : `install_job_name`, `get_job_run`, `delete_instance`,
+    `wait_for_instance_deletion` (écritures et attente, lectures directes), `diag`, champ `vynil_namespace`.
+  ../vynil/diag.sdd — @DiagClient::agent_log et operator_log : les logs de teardown et du contrôleur.
+  ../vynil/types.rs — @DeleteWaitOutcome, @JobRun.
+
+Exposes:
+  @call — `pub async fn @call(id: @Option<@Value>, params: @Value, state: &@AppState, auth: &@AuthInfo)
+    -> @JsonRpcResponse` ; unique point d'entrée.
+
+Accepts:
+  `params` : `kind` (`tenant`, `system` ou `service`, requis), `name` (requis), `namespace` (requis),
+    `wait` (booléen, défaut `false`), `timeout` (entier non signé en secondes, défaut `120`, utilisé
+    seulement avec `wait`). Une valeur non conforme au type attendu est traitée comme absente (donc
+    défaut pour `wait`/`timeout`). Validation dans l'ordre `kind`, `name`, `namespace`.
+  @AuthInfo : `access` doit valoir @AccessLevel::Admin.
+
+Returns:
+  Sans `wait` : @JsonRpcResponse::tool_ok `Instance {namespace}/{name} ({kind}) — deletion initiated.`
+    avec l'avertissement sur les sauvegardes (jusqu'à 24 h de retard, perte de données possible) et la
+    mention que l'opérateur nettoie les ressources.
+  Avec `wait`, selon @DeleteWaitOutcome : `Deleted` → tool_ok `deletion confirmed after {n}s` avec le
+    même avertissement et `All resources created by this instance have been cleaned up.` ;
+    `JobFailed` → tool_err `VMP-406` ; `TimedOut` → tool_err `VMP-401`.
+
+Raises:
+  Erreur de protocole : `-32003` `VMP-301: Admin access required for delete_instance` (vérifié en premier) ;
+    `-32602` `VMP-201` pour `kind` absent ou invalide, `name` ou `namespace` absent.
+  Erreurs d'outil : `VMP-204` (instance introuvable à la suppression, renvoie vers `list_instances`) ;
+    `VMP-101` (échec de l'API Kubernetes à la suppression) ; `VMP-406` (job de teardown en échec, avec
+    ses logs) ; `VMP-401` (toujours en terminaison à l'échéance, avec logs du job et du contrôleur).
+
+Handles:
+  Référence de base : quand `wait` est vrai, @call lit le dernier run du job (nom
+    @VynilClient::install_job_name, namespace Vynil) AVANT la suppression et le passe à
+    `wait_for_instance_deletion` pour distinguer un échec frais d'un échec ancien ; une erreur de cette
+    lecture est ignorée (référence absente). Sans `wait`, aucune lecture.
+  Attente (@wait_and_report) : intervalle de sondage fixe de 5 s, échéance `timeout` secondes.
+  `JobFailed` : item `agentlog` de l'instance (encore présente, en terminaison) ; une erreur de lecture
+    donne zéro ligne.
+  `TimedOut` : items `agentlog` et `operatorlog` de l'instance (erreurs ignorées), chacun rendu par
+    `format_job_logs`. Les logs sont anonymisés par le serveur de diagnostic.
+
+Must:
+  L'accès administrateur est vérifié avant toute validation de paramètre et tout accès au cluster.
+  La suppression n'est émise qu'une fois les trois paramètres valides.
+  La référence de base du job est capturée avant d'émettre la suppression.
+  Une instance introuvable n'est jamais une erreur de protocole.
+
+Must not:
+  Ne pas supprimer sans niveau `Admin`.
+  Ne pas lire de logs ni sonder quand `wait` est faux.
+
+Depends on:
+  serde_json — paramètres.
+  tokio::time via @VynilClient pour le sondage.
+  tracing — journalisation de l'appel et de l'échec de suppression.
+  @DiagClient (`../vynil/diag.rs`) pour les logs.
+
+Tasks:
+  [ ] Écrire les tests des scénarios ci-dessous.
+  [?] `timeout = 0` avec `wait` : comportement dépend de `wait_for_instance_deletion` (spec du client) ;
+      aucune borne maximale n'est appliquée à `timeout`.
+  [?] `VMP-204` ici contre `VMP-202` dans les autres outils pour « introuvable » ; harmoniser ou confirmer.
+  [x] Lecture des logs par l'API de diagnostic (plus de lecture directe des pods ni du contrôleur).
+  [?] Le bloc « Controller logs » du `VMP-401` est rendu par `format_job_logs`, dont le texte de repli
+      parle de « job » ; libellé trompeur pour des logs de contrôleur.
+  [?] Le paramètre `wait` ou `timeout` de type invalide est ignoré silencieusement (défauts) au lieu
+      de produire une erreur `VMP-201`.
+
+Done when:
+  Chaque Scenario correspond à un test vert, chaque `[?]` est résolu, et `cargo test -p vynil-mcp` est vert.
+
+Scenario: Non-admin is refused first
+  Given un appelant au niveau lecture et des paramètres même invalides
+  When @call s'exécute
+  Then la réponse est l'erreur `-32003` `VMP-301` et aucun accès au cluster n'a lieu
+  Aucun test mappé n'existe.
+
+Scenario: Missing or invalid parameters
+  Given un administrateur et `kind`, `name` ou `namespace` manquant, ou `kind` hors liste
+  When @call s'exécute
+  Then la réponse est l'erreur `-32602` `VMP-201` correspondante
+  Aucun test mappé n'existe.
+
+Scenario: Delete without waiting
+  Given un administrateur et une instance existante, `wait` absent
+  When @call s'exécute
+  Then la suppression est émise et la réponse est `deletion initiated` avec l'avertissement de sauvegarde
+  Aucun test mappé n'existe.
+
+Scenario: Instance not found
+  Given une suppression qui renvoie « introuvable »
+  When @call s'exécute
+  Then la réponse est une erreur d'outil `VMP-204`
+  Aucun test mappé n'existe.
+
+Scenario: Kubernetes failure on delete
+  Given une suppression en erreur
+  When @call s'exécute
+  Then la réponse est une erreur d'outil `VMP-101`
+  Aucun test mappé n'existe.
+
+Scenario: Wait confirms deletion
+  Given `wait` vrai et une instance qui disparaît avant l'échéance
+  When @call s'exécute
+  Then la réponse indique `deletion confirmed after {n}s`
+  Aucun test mappé n'existe.
+
+Scenario: Wait reports teardown job failure
+  Given `wait` vrai et un job de teardown en échec
+  When @call s'exécute
+  Then la réponse est une erreur d'outil `VMP-406` incluant les logs du run
+  Aucun test mappé n'existe.
+
+Scenario: Wait times out
+  Given `wait` vrai et une instance encore en terminaison à l'échéance
+  When @call s'exécute
+  Then la réponse est une erreur d'outil `VMP-401` incluant logs du job et du contrôleur
+  Aucun test mappé n'existe.

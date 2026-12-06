@@ -1,0 +1,134 @@
+Spec: force_package_scan
+
+Purpose:
+  Fournir l'outil MCP `force_package_scan`, réservé aux administrateurs : @call déclenche un nouveau scan
+    d'un jukebox en posant l'annotation `vynil.solidite.fr/force-scan` (valeur `{category}/{package}`),
+    attend que l'opérateur consomme l'annotation puis que le job `scan-{jukebox}` frais se termine, et
+    rapporte l'issue.
+
+Owns:
+  ./force_package_scan.rs
+
+References:
+  ./mod.rs — déclare le module et fournit `format_job_logs` ; le répartiteur de `../mcp.rs` appelle @call.
+  ../mcp.rs — @JsonRpcResponse et le schéma de l'outil.
+  ../auth.rs — @AuthInfo et @AccessLevel (`Admin` requis).
+  ../vynil/client.rs — @VynilClient : `get_jukebox`, `get_job_run`, `annotate_jukebox_scan`,
+    `jukebox_has_annotation`, `wait_for_fresh_job`, `get_job_run_logs`, champ `vynil_namespace`.
+  ../vynil/types.rs — @JobWaitOutcome, @JobRun.
+  ./get_package_info.sdd — outil suggéré après un scan réussi pour voir les métadonnées rafraîchies.
+
+Exposes:
+  @call — `pub async fn @call(id: @Option<@Value>, params: @Value, state: &@AppState, auth: &@AuthInfo)
+    -> @JsonRpcResponse` ; unique point d'entrée.
+
+Accepts:
+  `params` : `jukebox`, `category`, `package` (chaînes, requis, validés dans cet ordre) ;
+    `interval` (secondes, défaut 5), `annotation_timeout` (secondes, défaut 30), `job_timeout` (secondes,
+    défaut 120), tous trois des entiers non signés lus par @parse_durations ; une valeur invalide donne le défaut.
+  @AuthInfo : `access` doit valoir @AccessLevel::Admin.
+
+Returns:
+  Succès : @JsonRpcResponse::tool_ok `Package {category}/{package} scan completed in JukeBox "{jukebox}"
+    after {n}s.` suivi d'une invitation à utiliser `get_package_info`.
+
+Raises:
+  Erreur de protocole : `-32003` `VMP-301: Admin access required for force_package_scan` (en premier) ;
+    `-32602` `VMP-201` pour `jukebox`, `category` ou `package` absent ; `-32602` `VMP-202` quand le
+    jukebox n'existe pas (renvoie vers `list_packages`).
+  Erreurs d'outil : `VMP-101` (échec de lecture du JukeBox, d'annotation, ou erreur pendant l'attente
+    du job) ; `VMP-403` (annotation non consommée dans `annotation_timeout`, opérateur peut-être arrêté) ;
+    `VMP-405` (job en échec, avec logs du run quand son UID est connu, sinon message `(no logs …)` ; seul usage restant de @VynilClient::get_job_run_logs : un scan de JukeBox n'a pas d'instance, donc pas d'item de diagnostic) ;
+    `VMP-404` (job non terminé dans `job_timeout`).
+
+Handles:
+  Séquence : 1) vérifier l'existence du jukebox ; 2) lire la référence du job `scan-{jukebox}` dans le
+    namespace Vynil (erreur ignorée → référence absente) AVANT de poser l'annotation ; 3) poser l'annotation
+    avec la valeur `{category}/{package}` ; 4) @wait_annotation_consumed ; 5) @wait_scan_job.
+  @wait_annotation_consumed : boucle qui, à chaque tour, échoue en `VMP-403` si le temps écoulé dépasse
+    `annotation_timeout`, sinon interroge `jukebox_has_annotation` : absente → fin avec succès ; présente
+    ou lecture en erreur (journalisée en avertissement) → attente `interval` puis nouveau tour.
+  @wait_scan_job : délègue à `wait_for_fresh_job` avec la référence, `interval` et `job_timeout`.
+
+Must:
+  L'accès administrateur est vérifié avant toute autre étape.
+  La référence du job est capturée avant la pose de l'annotation, pour ne pas confondre un scan
+    antérieur terminé avec le scan demandé.
+  Le jukebox est vérifié avant toute écriture.
+  L'annotation ne porte que `{category}/{package}` ; rien n'est validé sur ces deux valeurs.
+
+Must not:
+  Ne pas modifier le jukebox sans niveau `Admin`.
+  Ne pas annoncer un succès tant que le job frais n'est pas `Completed`.
+
+Depends on:
+  serde_json — paramètres.
+  tokio::time — sommeil du sondage.
+  tracing — journalisation.
+  @VynilClient (`../vynil/client.rs`).
+
+Tasks:
+  [ ] Écrire les tests des scénarios ci-dessous.
+  [?] `category` et `package` ne sont validés ni contre le jukebox ni contre son statut, et le scan porte
+      sur le job du jukebox entier ; le message de succès parle d'un paquet précis alors que rien ne le
+      garantit. À confirmer.
+  [?] `VMP-202` (jukebox introuvable) est une erreur de protocole `-32602` ici mais une erreur d'outil
+      dans `./get_instance_status.sdd` ; harmoniser ou confirmer.
+  [?] `interval = 0` provoque une boucle active sans pause dans @wait_annotation_consumed ;
+      `annotation_timeout = 0` échoue en `VMP-403` dès le premier tour sans avoir lu l'annotation. Aucune
+      borne n'est appliquée.
+  [?] Le test de dépassement est évalué avant la lecture : une annotation consommée juste à l'échéance
+      est rapportée comme expirée.
+  [?] Le message `VMP-403` désigne l'opérateur comme arrêté alors que des erreurs répétées de lecture de
+      l'annotation produisent aussi ce timeout ; cause masquée (seulement journalisée).
+
+Done when:
+  Chaque Scenario correspond à un test vert, chaque `[?]` est résolu, et `cargo test -p vynil-mcp` est vert.
+
+Scenario: Non-admin is refused first
+  Given un appelant au niveau lecture
+  When @call s'exécute
+  Then la réponse est l'erreur `-32003` `VMP-301`
+  Aucun test mappé n'existe.
+
+Scenario: Missing parameter
+  Given un administrateur et `jukebox`, `category` ou `package` manquant
+  When @call s'exécute
+  Then la réponse est l'erreur `-32602` `VMP-201` correspondante
+  Aucun test mappé n'existe.
+
+Scenario: Unknown jukebox
+  Given un jukebox inexistant
+  When @call s'exécute
+  Then la réponse est l'erreur `-32602` `VMP-202` et aucune annotation n'est posée
+  Aucun test mappé n'existe.
+
+Scenario: Annotation never consumed
+  Given une annotation qui reste présente au-delà de `annotation_timeout`
+  When @call s'exécute
+  Then la réponse est une erreur d'outil `VMP-403`
+  Aucun test mappé n'existe.
+
+Scenario: Scan completes
+  Given une annotation consommée puis un job frais `Completed`
+  When @call s'exécute
+  Then la réponse est un succès `scan completed ... after {n}s`
+  Aucun test mappé n'existe.
+
+Scenario: Scan job fails
+  Given un job frais en échec
+  When @call s'exécute
+  Then la réponse est une erreur d'outil `VMP-405` incluant les logs du run
+  Aucun test mappé n'existe.
+
+Scenario: Scan job times out
+  Given un job frais non terminé à `job_timeout`
+  When @call s'exécute
+  Then la réponse est une erreur d'outil `VMP-404`
+  Aucun test mappé n'existe.
+
+Scenario: Default durations
+  Given aucun de `interval`, `annotation_timeout`, `job_timeout`
+  When @parse_durations lit les paramètres
+  Then elle renvoie 5 s, 30 s et 120 s
+  Aucun test mappé n'existe.

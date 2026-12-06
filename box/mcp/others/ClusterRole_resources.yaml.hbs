@@ -1,0 +1,21 @@
+---
+kind: ClusterRole
+apiVersion: rbac.authorization.k8s.io/v1
+metadata:
+  name: {{instance.namespace}}-{{instance.appslug}}-resources
+rules:
+- apiGroups: ["vynil.solidite.fr"]
+  resources: ["tenantinstances", "serviceinstances", "systeminstances"]
+  verbs: ["get", "create", "patch", "delete"]
+- apiGroups: ["vynil.solidite.fr"]
+  resources: ["jukeboxes"]
+  verbs: ["get", "list", "patch"]
+# API agrégée de diagnostic (paquet vynil)
+- apiGroups: ["admin.vynil.solidite.fr"]
+  resources: ["tenantinstances/*", "serviceinstances/*", "systeminstances/*"]
+  verbs: ["get"]
+- nonResourceURLs: ["/apis/admin.vynil.solidite.fr", "/apis/admin.vynil.solidite.fr/v1"]
+  verbs: ["get"]
+- apiGroups: [""]
+  resources: ["namespaces"]
+  verbs: ["get"]

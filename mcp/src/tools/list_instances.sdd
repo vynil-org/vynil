@@ -1,0 +1,174 @@
+Spec: list_instances
+
+Purpose:
+  Implémenter l'outil MCP `list_instances` : lister les instances Vynil installées que l'inventaire de
+    l'API de diagnostic (item `packages`, ../vynil/diag.sdd) expose — `SystemInstance` et
+    `ServiceInstance` — avec, pour chacune, l'espace de noms, le nom, le paquet, le tag installé et un
+    état (`Ready` ou `NOT READY`), sous forme d'un texte groupé par sorte. Filtres optionnels :
+    espace de noms (`namespace`), sorte (`kind`) et « seulement les instances en échec »
+    (`errors_only`). L'outil est en lecture seule. Les `TenantInstance` ne sont pas dans cet inventaire
+    (frontière inter-tenant du serveur de diagnostic) : l'outil le dit au lieu de les lister.
+
+Owns:
+  ./list_instances.rs
+
+References:
+  ../mcp.sdd — route l'appel `list_instances` vers @call, publie son schéma d'entrée et sa
+    description, et définit @JsonRpcResponse (`err`, `tool_ok`, `tool_err`).
+  ../vynil/diag.sdd — @DiagClient::packages, @PackageEntry, @DiagError.
+  ./mod.sdd — @diag_failure_message.
+  ./get_instance_status.sdd — l'outil vers lequel renvoie la note sur les tenants, et qui donne le détail
+    d'un état `NOT READY`.
+
+Exposes:
+  @call(id, params, state, _auth) — async, seul item public ; rend une @JsonRpcResponse.
+  Privés : @display_lines, @build_instances_output, @format_instance_line, @TENANT_NOTE.
+
+Accepts:
+  `params` est un objet JSON dont trois clés sont lues, toutes optionnelles :
+    `namespace` (chaîne) — restreint les listes à cet espace de noms (filtre appliqué ici sur l'inventaire,
+    qui est cluster-wide) ; `kind` (chaîne parmi `tenant`, `system`, `service`) — restreint à une sorte ;
+    `errors_only` (booléen, `false` par défaut). Une valeur du mauvais type (p.ex. `namespace` numérique,
+    `errors_only` chaîne) est ignorée comme si la clé était absente.
+  `_auth` n'est pas utilisé : l'autorisation est celle du serveur de diagnostic sur l'identité du MCP.
+
+Returns:
+  Succès : @JsonRpcResponse::tool_ok avec un texte, jamais d'erreur JSON-RPC.
+  En-tête : `Instances ({total} total):` ou, avec `errors_only`, `Failing instances ({total} total):`,
+    où `total` est le nombre d'instances affichées (APRÈS filtrage `errors_only`).
+  Sections, dans l'ordre fixe `SYSTEM INSTANCES ({n})`, `SERVICE INSTANCES ({n})`, chacune seulement si non
+    vide après filtrage, où `{n}` compte les lignes affichées. Une ligne d'instance :
+    `  {ns}/{name}  {paquet}:{tag}  {état}`, avec `?` pour un tag absent ; la catégorie n'est pas dans
+    l'inventaire. Une ligne vide sépare l'en-tête de la première section ; deux lignes vides séparent
+    deux sections consécutives. L'ordre à l'intérieur d'une section est celui du serveur.
+  `état` vaut `Ready` si `ready` est vrai, sinon `NOT READY` (le détail est dans `get_instance_status`).
+  Sans aucune section : `No instances found.` ou, avec `errors_only`,
+    `No failing instances found — all instances are Ready.` (précédés d'une ligne vide, après l'en-tête).
+  Avec `kind` `system` ou `service` et zéro instance affichée : message court
+    `No {system|service} instances found.` — ou `No failing {kind} instances found.` avec `errors_only`
+    — sans en-tête.
+  Avec `kind` `tenant` : uniquement @TENANT_NOTE (les `TenantInstance` ne sont pas listées par le serveur
+    de diagnostic ; renvoi vers `get_instance_status`). Sans `kind`, @TENANT_NOTE termine la sortie.
+
+Raises:
+  `kind` fourni et hors des trois valeurs : erreur JSON-RPC code `-32602`, message
+    `VMP-201: Invalid kind. Must be one of: 'tenant', 'system', 'service'.` ; validation faite avant tout appel.
+  Échec de lecture de l'inventaire : résultat d'outil d'erreur (`isError: true`) classé par
+    @diag_failure_message (`VMP-103` identité refusée, `VMP-102` API indisponible ou item `packages`
+    désactivé sur le serveur — message complété d'un renvoi vers `get_instance_status` — , `VMP-101` sinon),
+    journalisé (`tracing::error!`).
+
+Handles:
+  `kind` absent : les deux sortes de l'inventaire sont listées, dans cet ordre, suivies de @TENANT_NOTE.
+  `kind` `system` ou `service` : seule cette sorte est affichée.
+  `errors_only` : une instance est gardée ssi elle n'est pas `ready`.
+  `namespace` absent : inventaire complet.
+  Une ligne de l'inventaire dont le `kind` n'est ni `SystemInstance` ni `ServiceInstance` est ignorée.
+
+Must:
+  Journaliser `tool called` (info, `tool = "list_instances"`) à chaque appel.
+  Valider `kind` avant d'interroger le serveur de diagnostic.
+  Construire une ligne avec la même mise en forme pour les deux sortes.
+
+Must not:
+  Écrire dans le cluster ni modifier la moindre ressource.
+  Lire directement les instances ni appliquer de filtre de tenant ou de niveau d'accès : c'est le serveur
+    de diagnostic qui porte l'autorisation.
+  Rendre une erreur JSON-RPC pour un échec d'API : c'est un résultat d'outil `isError: true`.
+
+Depends on:
+  @crate::AppState (champ `vynil`), @crate::auth::AuthInfo (non lu), @crate::mcp::JsonRpcResponse,
+    @crate::vynil::diag (@DiagError, @PackageEntry), @serde_json::Value, @std::fmt::Write, @tracing.
+
+Tasks:
+  [x] Lecture directe des trois sortes remplacée par l'item `packages` de l'API de diagnostic.
+  [?] Les `TenantInstance` ne sont pas listées, ni la catégorie (première version : acceptée en
+      l'état). Cause : l'item `packages` du diagnostic n'énumère que System et Service, exclusion
+      voulue (server/src/collect/packages.rs) car lister les tenants cluster-wide révélerait les
+      workloads des autres tenants à tout appelant autorisé sur une seule instance ; un tenant se
+      découvre aujourd'hui par `get_instance_status` sur une instance connue. Question ouverte (le
+      mainteneur du diagnostic préfère l'option A, le point de blocage est noté en B) :
+      A. Étendre `packages` aux tenants (et à la catégorie) avec filtrage par appelant : le diag
+          lit tous les `TenantInstance` et ne garde que celles où une SubjectAccessReview `get`
+          de l'appelant est positive. Autorisation centralisée, mais modification de code de
+          sécurité du crate `server`, une SAR par instance, et règle `Must` de packages.sdd à
+          réécrire.
+      B. Le filtre de A ne cloisonne rien tant que l'appelant du diag est le ServiceAccount du MCP,
+          qui peut `get` toutes les instances : il faut d'abord propager l'identité de
+          l'utilisateur (impersonation, voir ../../mcp.sdd).
+      C. Droit `list` direct du MCP sur `tenantinstances` : plus simple, une lecture directe de
+          plus, aucun filtre.
+      D. Laisser tel quel et documenter.
+  [?] Les états `Unknown` (instance sans statut) disparaissent : le serveur ne liste pas les instances
+      sans `status`.
+  [?] Pas de limite ni de pagination de la sortie : un cluster avec des milliers d'instances produit un
+      texte non borné.
+  [ ] Test de bout en bout de @call (exige un client de diagnostic simulé) ; seuls les helpers purs sont
+      testés.
+
+Done when:
+  Chaque Scenario a un test passant mappé, les décisions `[?]` consignées, et
+    `cargo test -p vynil-mcp` avec clippy et fmt est vert.
+
+Scenario: Invalid kind is rejected before any query
+  Given `params` `{"kind":"bogus"}`
+  When @call est appelé
+  Then la réponse est une erreur JSON-RPC `-32602` de message `VMP-201: Invalid kind. …`
+  And aucun appel au serveur de diagnostic n'est fait
+  Test : `read_tools_validate_parameters_before_reading_the_cluster` dans `../../tests/http.rs`.
+
+Scenario: Kinds listed in fixed order
+  Given des instances system et service, et aucun filtre
+  When la sortie est construite
+  Then elle commence par `Instances ({total} total):` suivi des sections `SYSTEM INSTANCES`,
+    `SERVICE INSTANCES` dans cet ordre, séparées comme décrit
+  Test : `kinds_listed_in_fixed_order_with_blank_lines`.
+
+Scenario: Namespace filter scopes the listing
+  Given un inventaire avec une instance system dans `kydah-core` et une service dans `ns1`, `namespace` `ns1`
+  When la sortie est construite
+  Then seule l'instance de `ns1` est affichée
+  Test : `namespace_filter_is_applied_to_the_inventory`.
+
+Scenario: Instance line format
+  Given une instance sans tag, `NOT READY`
+  When sa ligne est formatée
+  Then elle vaut `{ns}/{name}  {paquet}:?  NOT READY`
+  Test : `missing_tag_is_a_question_mark`.
+
+Scenario: errors_only keeps only non-ready instances
+  Given deux instances prêtes et une non prête, avec `errors_only` à `true`
+  When la sortie est construite
+  Then l'en-tête est `Failing instances (1 total):` et seule l'instance en échec est listée
+  Test : `errors_only_keeps_only_non_ready_instances`.
+
+Scenario: errors_only with nothing failing
+  Given uniquement des instances prêtes, avec `errors_only` à `true` et sans `kind`
+  When la sortie est construite
+  Then elle contient `No failing instances found — all instances are Ready.`
+  Test : `errors_only_with_nothing_failing`.
+
+Scenario: Filtered kind with no instance
+  Given `kind` `service` sans @ServiceInstance, ou `kind` `system` toutes prêtes avec `errors_only`
+  When la sortie est construite
+  Then `No service instances found.` ou `No failing system instances found.`
+  Tests : `filtered_kind_without_instance_gives_short_message`,
+    `filtered_kind_all_ready_with_errors_only_gives_short_message`.
+
+Scenario: No instances at all
+  Given aucun filtre et aucune instance
+  When la sortie est construite
+  Then le texte commence par `Instances (0 total):` puis une ligne vide et `No instances found.`
+  Test : `no_instances_at_all`.
+
+Scenario: Tenants are explained, not listed
+  Given `kind` `tenant`, puis aucun `kind`
+  When la sortie est construite
+  Then @TENANT_NOTE seule, puis la liste terminée par @TENANT_NOTE ; avec `kind` `system`, aucune note
+  Test : `tenant_kind_explains_that_tenants_are_not_listed`, `unfiltered_listing_ends_with_the_tenant_note`.
+
+Scenario: Diagnostic failure becomes a tool error
+  Given une lecture de `packages` qui échoue
+  When @call est appelé
+  Then le résultat porte `isError: true` et un message `VMP-101`, `VMP-102` ou `VMP-103`
+  Test : `diag_failures_get_distinct_codes` dans `./mod.rs` ; l'appel exige un cluster.

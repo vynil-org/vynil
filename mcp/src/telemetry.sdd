@@ -1,0 +1,107 @@
+Spec: telemetry
+
+Purpose:
+  Observabilité du processus : installation du recorder Prometheus global et rendu texte de
+    son instantané, initialisation du subscriber `tracing` (logs structurés) avec export de
+    traces OpenTelemetry OTLP/gRPC optionnel et non fatal, et flush des spans à l'arrêt.
+
+Owns:
+  ./telemetry.rs
+
+References:
+  ./config.sdd — fournit `otel_endpoint` passé à @init ; @init est censée précéder la validation de config.
+  ./main.sdd — appelle @init au démarrage et @shutdown_otel à l'arrêt.
+  ./lib.sdd — le handler `/metrics` consomme @render_metrics.
+  ./auth.sdd — incrémente des compteurs `mcp_auth_errors_total` via le recorder installé ici.
+
+Exposes:
+  @init_prometheus — `pub fn() -> Result<()>`.
+  @render_metrics — `pub fn() -> Option<String>`.
+  @init — `pub fn(otel_endpoint: Option<&str>) -> Result<()>`.
+  @shutdown_otel — `pub fn()`.
+
+Accepts:
+  @init : un endpoint OTLP optionnel (`None` désactive les traces) ; le filtre de logs vient
+    de la variable d'environnement de filtre `tracing` (@EnvFilter::try_from_default_env).
+
+Returns:
+  @init_prometheus : `Ok(())`, y compris quand le recorder est déjà installé.
+  @render_metrics : `None` avant @init_prometheus, sinon le texte au format d'exposition
+    Prometheus courant.
+  @init : `Ok(())` dès que le recorder est installé, avec ou sans export OTel.
+
+Raises:
+  @init_prometheus et @init : une erreur @anyhow « failed to install Prometheus metrics
+    recorder » quand l'installation du recorder global échoue. Aucun id d'erreur stable.
+
+Handles:
+  Filtre de logs par défaut `vynil_mcp=info,tower_http=debug` quand l'environnement ne fournit
+    pas de filtre valide.
+  Échec de construction de l'exporteur OTLP : message `WARN  OpenTelemetry init failed
+    (continuing without traces): …` sur stderr, démarrage poursuivi sans couche OTel.
+  Échec de @shutdown_otel : message `WARN  OTel shutdown error: …` sur stderr, sans propagation.
+
+Must:
+  @init_prometheus est idempotent : si le handle statique est déjà posé il retourne `Ok(())`
+    sans réinstaller ; le handle est stocké dans un @OnceLock.
+  @render_metrics est lecture seule et ne panique jamais.
+  @init appelle d'abord @init_prometheus, puis installe un registre `tracing` composé du filtre,
+    d'une couche `fmt` et de la couche OTel optionnelle, via `.init()`.
+  Le tracer OTel est construit avec exporteur tonic, processeur par lots, ressource
+    `service.name` = nom du package et `service.version` = version du package ; le provider est
+    enregistré globalement et conservé dans un @OnceLock pour @shutdown_otel.
+  @shutdown_otel ne fait rien si OTel n'a jamais été initialisé.
+  L'endpoint `/metrics` n'est pas authentifié ici (protection réseau laissée au déploiement) ;
+    pas de propagation de contexte de trace, pas de métriques OTel, seulement des traces.
+
+Must not:
+  Ne jamais faire échouer le démarrage à cause d'OTel.
+  Ne jamais appeler @init plus d'une fois par processus : le second `.init()` du subscriber
+    global paniquerait (voir Tasks).
+
+Depends on:
+  @metrics_exporter_prometheus — recorder et @PrometheusHandle.
+  @opentelemetry, @opentelemetry_sdk, @opentelemetry_otlp et @tracing_opentelemetry — export
+    de traces (versions : voir /mcp/Cargo.toml).
+  @tracing_subscriber — registre, filtre et couche `fmt`.
+  @anyhow — erreurs de contexte.
+
+Tasks:
+  [!] Les erreurs d'installation du recorder n'ont pas d'identifiant stable `VMP-xxx`, contre la
+      règle produit de /.specdd/bootstrap.project.md.
+  [!] @init n'est pas idempotent (contrairement à @init_prometheus) : un second appel déclenche
+      un échec du `.init()` du subscriber global ; les tests ne l'appellent donc pas.
+  [!] Les avertissements OTel passent par `eprintln!` et non par `tracing`, car le subscriber
+      n'est pas encore installé ; ils n'ont aucun id stable.
+  [?] @init_prometheus ignore le résultat de `PROMETHEUS.set` : en cas de course entre deux
+      appels simultanés, le second recorder échouerait à s'installer plutôt que d'être ignoré.
+  [?] Le commentaire du module mentionne des « fork owners » (héritage d'un template) :
+      décider si ce vocabulaire doit rester.
+  [ ] Aucun test n'existe dans le fichier ; couvrir les Scenario ci-dessous.
+
+Done when:
+  Chaque Scenario correspond à un test vert et les décisions `[?]`/`[!]` sont prises.
+
+Scenario: render_metrics is None before installation
+  Given un processus où @init_prometheus n'a pas été appelé
+  When @render_metrics est appelée
+  Then elle retourne `None`
+  No mapped test exists.
+
+Scenario: init_prometheus is idempotent
+  Given @init_prometheus déjà appelée avec succès
+  When elle est appelée de nouveau
+  Then elle retourne `Ok(())` et @render_metrics retourne `Some`
+  No mapped test exists.
+
+Scenario: OTel failure is not fatal
+  Given @init avec un endpoint OTLP dont la construction de l'exporteur échoue
+  When @init s'exécute
+  Then un avertissement est écrit sur stderr et @init retourne `Ok(())` sans couche OTel
+  No mapped test exists.
+
+Scenario: shutdown without OTel is a no-op
+  Given aucun provider OTel enregistré
+  When @shutdown_otel est appelée
+  Then rien ne se passe et rien n'est écrit
+  No mapped test exists.

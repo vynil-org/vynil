@@ -1,0 +1,233 @@
+Spec: auth
+
+Purpose:
+  Authentifier et autoriser les requêtes HTTP du serveur MCP : middleware axum @require_auth
+    qui, selon la configuration, accepte un contournement de développement, un jeton statique,
+    un JWT ES256 auto-signé (cert-manager) ou un jeton OIDC RS256 validé contre un JWKS mis en
+    cache ; @AuthState::check_access convertit les groupes du jeton en @AccessLevel ; chaque
+    échec est rendu par @AuthError en réponse JSON avec, pour les 401, un en-tête
+    `WWW-Authenticate` portant l'URI absolue `resource_metadata` (RFC 9728).
+
+Owns:
+  ./auth.rs
+
+References:
+  ./config.sdd — champs `no_auth`, `static_token`, `local_jwt`, `local_jwt_issuer`,
+    `local_jwt_audience`, `oidc_issuer`, `oidc_audience`, `oidc_ca_cert`, `public_url`,
+    @Config::admin_groups, @Config::read_groups et @oauth_metadata_url.
+  ./local_jwt.sdd — mint les jetons que @AuthState::validate_local_token valide, et installe
+    la clé via @AuthState::set_local_jwt_cert.
+  ./lib.sdd — définit @AppState (champs `config`, `auth`) et branche @require_auth.
+  ./telemetry.sdd — le recorder qui reçoit les compteurs `mcp_auth_errors_total`.
+  ./error.sdd — vocabulaire `VMP-xxx` ; @AuthError ne l'utilise pas (voir Tasks).
+
+Exposes:
+  @AuthState — `pub struct` (config, cache JWKS sous @RwLock, client HTTP @reqwest, clé locale
+    sous @RwLock) ; @Debug manuel n'affichant que `config`.
+  @AuthState::new — `pub fn(Arc<Config>) -> Result<Self>`.
+  @AuthState::set_local_jwt_cert — `pub async fn(&self, tls_crt_pem: &[u8]) -> Result<()>`.
+  @AuthState::validate_local_token — `pub async fn(&self, &str) -> Result<Claims, AuthError>`.
+  @AuthState::validate_token — `pub async fn(&self, &str) -> Result<Claims, AuthError>` (OIDC).
+  @AuthState::check_access — `pub fn(&self, &Claims) -> Result<AccessLevel, AuthError>`.
+  @Claims — `pub struct` @Debug, @Clone, @Deserialize : `sub: String`, `groups: Option<Vec<String>>`.
+  @AccessLevel — `pub enum` `Admin` | `Read`, @Debug, @Clone, @PartialEq, @Eq.
+  @AuthInfo — `pub struct` @Debug, @Clone : `subject: String`, `access: AccessLevel`, injectée
+    dans les extensions de la requête ; marquée `allow(dead_code)`.
+  @AuthError — `pub enum` @thiserror::Error, six variantes (messages en anglais) :
+    `MissingToken` « missing or malformed Authorization header », `InvalidToken` « invalid or
+    expired token », `JwksFetchFailed` « could not fetch JWKS from identity provider »,
+    `KeyNotFound` « signing key not found in JWKS », `UnsupportedAlgorithm` « unsupported
+    signing algorithm (RS256 required) », `InsufficientPermissions` « insufficient permissions
+    — check your group membership ».
+  @IntoResponse for @AuthError — rendu avec `public_url` absent (défaut localhost).
+  @require_auth — `pub async fn(State<AppState>, Request, Next) -> Response`, le middleware.
+
+Accepts:
+  @require_auth : n'importe quelle requête ; seul l'en-tête `Authorization` est lu, première
+    occurrence, qui doit être du texte visible commençant par l'exact préfixe sensible à la
+    casse `Bearer ` ; sinon @AuthError::MissingToken.
+  @AuthState::new : une @Config partagée ; lit et parse le certificat CA OIDC si `oidc_ca_cert`
+    est défini et l'ajoute aux racines du client HTTP.
+
+Returns:
+  @require_auth : la réponse de la couche suivante quand l'authentification et l'autorisation
+    réussissent, avec un @AuthInfo inséré ; sinon la réponse d'erreur (voir Raises).
+  Ordre de décision, le premier qui s'applique gagne :
+    1. `no_auth` : @AuthInfo `dev-no-auth`, @AccessLevel::Admin, aucun jeton lu.
+    2. `static_token` défini : jeton Bearer requis ; égal (comparaison en temps constant) au secret → `static-token`,
+      Admin ; sinon @AuthError::InvalidToken. Aucun contrôle de groupes.
+    3. `local_jwt` : jeton Bearer validé par @AuthState::validate_local_token puis
+      @AuthState::check_access ; sujet = `sub`.
+    4. sinon OIDC : @AuthState::validate_token puis @AuthState::check_access ; sujet = `sub`.
+  @AuthState::check_access : @AccessLevel::Admin si un groupe du jeton égale un groupe admin
+    configuré (priorité), sinon @AccessLevel::Read si égal à un groupe lecture, sinon
+    @AuthError::InsufficientPermissions ; `groups` absent équivaut à vide.
+  @AuthState::validate_local_token : les @Claims quand le jeton est ES256, de bon émetteur
+    (`local_jwt_issuer`), bonne audience (`local_jwt_audience`), non expiré (marge par défaut
+    de la bibliothèque) ; @AuthError::InvalidToken si aucune clé n'est installée ou si la
+    validation échoue (cause loguée au niveau debug).
+  @AuthState::validate_token : décode l'en-tête du jeton, exige un `kid`, rafraîchit le JWKS si
+    absent ou plus vieux d'une heure, trouve la clé par `kid`, n'accepte que les clés RSA, puis
+    valide en RS256 avec `oidc_audience` et `oidc_issuer` (chaîne vide quand non configurés).
+  @AuthError rendu : corps JSON `{"error": <code>, "error_description": <Display>}` ;
+    `InsufficientPermissions` → `403` / `insufficient_scope` sans `WWW-Authenticate` ; toutes
+    les autres variantes → `401` / `invalid_token` avec `WWW-Authenticate: Bearer
+    error="invalid_token", resource_metadata="<@oauth_metadata_url>"`.
+
+Raises:
+  @AuthError::MissingToken : en-tête absent, non textuel ou sans préfixe `Bearer `.
+  @AuthError::InvalidToken : jeton statique faux, en-tête JWT illisible ou sans `kid`, clé RSA
+    inconstructible, signature/claims invalides, clé locale absente.
+  @AuthError::JwksFetchFailed : échec de découverte ou de récupération du JWKS (cause loguée
+    en `error`), ou cache vide après rafraîchissement.
+  @AuthError::KeyNotFound : `kid` absent du JWKS en cache.
+  @AuthError::UnsupportedAlgorithm : la clé trouvée n'est pas RSA.
+  @AuthError::InsufficientPermissions : aucun groupe ne correspond.
+  @AuthState::new, @AuthState::set_local_jwt_cert : erreurs @anyhow ; `VMP-120` pour une clé EC
+    PEM invalide dans @AuthState::set_local_jwt_cert ; lecture ou parse du CA OIDC et
+    construction du client sans id.
+
+Handles:
+  Rafraîchissement JWKS : découverte `<issuer sans slash final>/.well-known/openid-configuration`
+    puis récupération du `jwks_uri` ; l'URI est mémorisée dans le cache et réutilisée aux
+    rafraîchissements suivants sans nouvelle découverte ; TTL d'une heure.
+  Si `oidc_issuer` n'est pas configuré, la découverte échoue et le jeton donne
+    @AuthError::JwksFetchFailed.
+  Compteur `mcp_auth_errors_total` avec label `reason` : `missing_token`, `invalid_token`,
+    `insufficient_permissions` (modes statique et local) ; en OIDC les raisons
+    `invalid_token`, `jwks_fetch_failed`, `key_not_found`, `unsupported_algorithm`, `unknown`
+    (autre variante), puis `insufficient_permissions` pour check_access.
+  Une valeur d'en-tête `WWW-Authenticate` invalide est omise silencieusement (la réponse reste
+    `401`).
+
+Must:
+  Aucun jeton, secret ni identité n'est jamais écrit dans les logs ; seules les causes
+    d'échec le sont (`JWKS refresh failed` en error, `JWT validation failed` et `local JWT
+    validation failed` en debug).
+  Les verrous @RwLock ne sont jamais tenus pendant un `.await` d'E/S réseau (clé du cache clonée
+    ou verrou relâché avant usage).
+  Les jetons non ES256 sont refusés en mode local et non RS256 en mode OIDC (algorithme fixé
+    par @Validation::new, jamais lu depuis l'en-tête du jeton).
+  `no_auth` et `static_token` priment sur les deux autres modes ; `local_jwt` prime sur OIDC.
+  Les groupes de configuration sont comparés après découpage par virgule et trim (voir @Config).
+
+Must not:
+  Ne jamais logger le jeton ni son contenu.
+  Ne pas définir de comportement d'extracteur axum : @AuthInfo est lu par les handlers via les
+    extensions de requête.
+
+Depends on:
+  @crate::config::Config et @crate::AppState — configuration et état partagé.
+  @jsonwebtoken — décodage, @DecodingKey, @Validation, @JwkSet.
+  @reqwest — client HTTP de découverte et JWKS (CA personnalisé optionnel).
+  @axum — middleware, @Json, en-têtes, @StatusCode.
+  @metrics — compteurs ; @tracing — logs ; @thiserror, @anyhow, @tokio::sync::RwLock.
+  Versions : voir /mcp/Cargo.toml.
+
+Tasks:
+  [x] Le jeton statique est comparé en temps constant (@constant_time_eq : longueur puis XOR
+      cumulatif ; test constant_time_eq_compares_exactly).
+  [x] `check_access` ignore les groupes vides (config filtrée, groupes du jeton trimés/filtrés ;
+      test empty_configured_group_never_matches).
+  [x] Message de @AuthError::InsufficientPermissions neutre (test
+      insufficient_permissions_message_is_neutral).
+  [!] @AuthError n'a pas d'identifiant stable `VMP-xxx` (règle produit) ; seul `VMP-120` et
+      l'invariant `VMP-130` (commentaire sur l'en-tête `WWW-Authenticate`) existent dans le fichier.
+  [!] Un `kid` inconnu après un cache valide donne @AuthError::KeyNotFound sans rafraîchissement
+      forcé : une rotation de clés n'est vue qu'après l'expiration du TTL d'une heure.
+  [!] En OIDC, `oidc_audience`/`oidc_issuer` absents deviennent `""` ; la validation échoue
+      alors sur le claim mais sans erreur de configuration explicite (dépend de Config::validate).
+  [!] Les modes `no_auth` et `static_token` n'enregistrent aucune métrique de succès ; seuls les
+      échecs sont comptés.
+  [?] Les raisons de métrique du mode local ne distinguent pas clé absente et jeton invalide.
+  [?] @AuthInfo est `allow(dead_code)` (« lu par des projets dérivés ») : décider du maintien.
+  [ ] Couvrir par des tests @require_auth pour chaque mode (aucun test n'existe) : `no_auth`,
+      jeton statique bon/faux/absent, `local_jwt` et la précédence des modes.
+  [ ] Couvrir la validation OIDC avec un JWKS simulé (kid absent, clé non RSA, TTL).
+
+Done when:
+  Chaque Scenario correspond à un test vert, les décisions `[?]`/`[!]` sont prises et
+    `cargo test -p vynil-mcp` est vert.
+
+Scenario: admin_group_grants_admin_access
+  Given des groupes admin `kubernetes-admin` et lecture `kubernetes-view`
+  When check_access reçoit un jeton du groupe `kubernetes-admin`
+  Then le résultat est @AccessLevel::Admin
+
+Scenario: read_group_grants_read_access
+  Given la même configuration
+  When check_access reçoit un jeton du groupe `kubernetes-view`
+  Then le résultat est @AccessLevel::Read
+
+Scenario: admin_takes_precedence_over_read
+  Given un jeton portant les deux groupes
+  When check_access s'exécute
+  Then le résultat est @AccessLevel::Admin
+
+Scenario: unknown_group_is_denied
+  Given un jeton portant un groupe inconnu
+  When check_access s'exécute
+  Then le résultat est @AuthError::InsufficientPermissions
+
+Scenario: no_groups_claim_is_denied
+  Given un jeton dont `groups` est absent
+  When check_access s'exécute
+  Then le résultat est @AuthError::InsufficientPermissions
+
+Scenario: multi_group_config_all_read_groups_accepted
+  Given des groupes lecture `kubernetes-view,kubernetes-edit`
+  When check_access reçoit successivement chacun des deux groupes
+  Then les deux donnent @AccessLevel::Read
+
+Scenario: missing_token_returns_401_with_www_authenticate
+  Given @AuthError::MissingToken
+  When il est rendu via @IntoResponse
+  Then le statut est `401` et `WWW-Authenticate` est présent
+
+Scenario: invalid_token_returns_401_with_www_authenticate
+  Given @AuthError::InvalidToken
+  When il est rendu
+  Then le statut est `401` et `WWW-Authenticate` est présent
+
+Scenario: insufficient_permissions_returns_403_without_www_authenticate
+  Given @AuthError::InsufficientPermissions
+  When il est rendu
+  Then le statut est `403` et `WWW-Authenticate` est absent
+
+Scenario: www_authenticate_uses_absolute_resource_metadata_uri
+  Given @AuthError::InvalidToken rendu avec `public_url` `https://mcp.example.com`
+  When l'en-tête est lu
+  Then il vaut exactement `Bearer error="invalid_token",
+    resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource"` (sur une ligne)
+
+Scenario: www_authenticate_defaults_to_localhost_absolute_uri
+  Given @AuthError::MissingToken rendu sans `public_url`
+  When l'en-tête est lu
+  Then il contient `resource_metadata="http://localhost:3000/.well-known/oauth-protected-resource"`
+
+Scenario: Static token mode accepts only the exact secret
+  Given `static_token` défini
+  When une requête porte `Bearer <secret>`, puis un autre jeton, puis aucun en-tête
+  Then respectivement Admin `static-token`, @AuthError::InvalidToken, @AuthError::MissingToken
+  No mapped test exists.
+
+Scenario: no_auth bypasses everything
+  Given `no_auth` vrai et aucun en-tête
+  When @require_auth s'exécute
+  Then la couche suivante est appelée avec @AuthInfo `dev-no-auth` Admin
+  No mapped test exists.
+
+Scenario: empty_configured_group_never_matches
+  Given des groupes configurés vides et un jeton portant un groupe vide
+  When check_access s'exécute
+  Then le résultat est @AuthError::InsufficientPermissions
+
+Scenario: insufficient_permissions_message_is_neutral
+  Given @AuthError::InsufficientPermissions
+  When son message est lu
+  Then il ne cite aucun produit
+
+Scenario: constant_time_eq_compares_exactly
+  Given des paires d'octets égales, différentes, de longueurs différentes
+  When constant_time_eq compare
+  Then seule la paire égale donne vrai

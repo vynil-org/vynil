@@ -1,0 +1,101 @@
+# Spec de répertoire pour le crate `mcp` : le serveur MCP de Vynil. Les modules sont
+# spécifiés par des specs de même nom de base, plus proches.
+
+Spec: mcp
+
+Platform: Rust/Kubernetes
+
+Purpose:
+  Le serveur MCP (Model Context Protocol, `vynil-mcp`) de Vynil. Il permet à un client LLM de
+  lire et de modifier les ressources Vynil d'un cluster (jukeboxes, paquets, instances) via
+  HTTP Streamable POST-only : authentification (OIDC/JWKS, JWT auto-signé cert-manager ou
+  token statique), tools MCP de lecture et d'écriture, métriques Prometheus et traces
+  OpenTelemetry optionnelles. Architecture d'accès au cluster : les lectures d'état d'instance
+  (statut, liste, logs, enfants, prérequis installés) passent par l'API de diagnostic de
+  `vynil-server` (API agrégée `admin.vynil.solidite.fr`, qui autorise l'identité du MCP et
+  anonymise les secrets) ; seuls restent en accès direct le catalogue JukeBox, les écritures et les
+  lectures dont elles dépendent.
+
+Structure:
+  ./src/main.rs: Point d'entrée, épinglage du provider rustls, amorçage du serveur
+  ./src/lib.rs: Racine de bibliothèque, routeur et serveur de métriques
+  ./src/mcp.rs: Protocole JSON-RPC MCP, définitions et dispatch des tools
+  ./src/auth.rs: Authentification des requêtes
+  ./src/local_jwt.rs: Mode JWT auto-signé cert-manager
+  ./src/config.rs: Configuration (arguments et variables d'environnement)
+  ./src/error.rs: Erreurs du serveur
+  ./src/telemetry.rs: Métriques et traces
+  ./src/vynil/: Client Kubernetes direct, client de l'API de diagnostic et types des CRD Vynil
+  ./src/tools/: Un fichier par tool MCP
+  ./tests/http.rs: Tests d'intégration HTTP
+  ./docs/architecture.md: Documentation d'architecture du crate
+  ./parent.toml: Manifeste de workspace autonome pour la build de l'image (généré)
+  ./Dockerfile: Build de l'image runtime (contrat dans ./Dockerfile.sdd)
+
+Owns:
+  ./Cargo.toml
+  ./parent.toml
+  ./README.md
+  ./docs/architecture.md
+
+Must:
+  Authentifier chaque requête MCP avant tout accès au cluster, sauf `/health` et les
+    métadonnées OAuth publiques.
+  Exposer les métriques Prometheus uniquement sur le port interne, jamais sur le port public.
+  Épingler le provider crypto rustls sur `ring` avant la construction du client Kubernetes.
+  Lire l'état des instances uniquement par l'API de diagnostic (jamais de lecture directe des
+    instances, pods, logs ou événements pour un tool de lecture) : l'autorisation et l'anonymisation
+    des secrets y sont faites.
+
+Must not:
+  Appliquer les règles de cycle de vie des paquets ; la réconciliation relève du crate `operator`.
+  Dépendre des crates `agent`, `operator`, `server` ou `common` (l'API de diagnostic s'appelle en HTTP
+    à travers l'API server Kubernetes, ses DTO sont copiés localement et minimaux).
+  Ré-implémenter l'autorisation ou l'anonymisation de secrets que le serveur de diagnostic fournit.
+  Contenir de donnée propre à un cluster ou à un tenant : noms de domaines, registry, issuer.
+
+Depends on:
+  `axum`, `kube`, `k8s-openapi`, `jsonwebtoken`, `serde_yaml` (décodage de l'item `state`), et à
+  l'exécution le serveur de diagnostic `vynil-server` (APIService `v1.admin.vynil.solidite.fr`).
+
+Done when:
+  Chaque module a une spec revue et `cargo test -p vynil-mcp` est vert.
+
+Tasks:
+  [?] Questions ouvertes, non tranchées, hors de la première version (détail dans les specs citées) :
+      - lister les `TenantInstance` et la catégorie : ./src/tools/list_instances.sdd ;
+      - événements Kubernetes (FailedScheduling, ImagePullBackOff, PVC) : demander un item `events` au
+        serveur de diagnostic, ./src/tools/get_instance_status.sdd ;
+      - cloisonnement par tenant : propager l'identité de l'utilisateur au diagnostic (impersonation
+        `Impersonate-User`/`Impersonate-Group` depuis les claims du JWT, droit `impersonate`
+        correspondant) ou filtrer par namespace dans le MCP ; sans cela l'appelant du diagnostic
+        est le ServiceAccount du MCP, voir /box/mcp/mcp.sdd.
+  [x] #0 Import du serveur MCP dans le workspace, harnais clippy/fmt appliqué.
+  [x] Lectures d'instance via le serveur de diagnostic (./src/vynil/diag.sdd) ; accès direct réduit au
+      catalogue, aux écritures et aux lectures dont elles dépendent.
+  [x] clippy `result_large_err` (toolchain 1.99.0, au niveau workspace) corrigé sans `#[allow]` dans
+      ./src/tools/upsert_instance.rs.
+  [ ] Prérequis RBAC du ServiceAccount du MCP (à fournir par le packaging du projet) :
+      - API de diagnostic : groupe `admin.vynil.solidite.fr`, ressources `*` (ou les trois kinds et les
+        sous-ressources `state`, `children`, `agentlog`, `childlogs`, `operatorlog`, `packages`), verbe
+        `get` ; le serveur de diagnostic fait en plus un SubjectAccessReview `get` sur
+        `vynil.solidite.fr/{tenantinstances,serviceinstances,systeminstances}` au nom du MCP (voir
+        /server/src/authz.rs) — l'agrégat `view` de Vynil donne ces deux jeux de droits.
+      - Droits directs conservés, exactement : `vynil.solidite.fr` `tenantinstances`, `serviceinstances`,
+        `systeminstances` : `get` (existence), `create` + `patch` (Server-Side Apply, annotations),
+        `delete` ; `vynil.solidite.fr` `jukeboxes` : `get`, `list`, `patch` ; `batch` `jobs` dans le
+        namespace Vynil : `get` ; core `pods` : `list` et `pods/log` : `get` dans le namespace Vynil
+        (logs d'un Job de scan en échec) ; core `namespaces` : `get` (label tenant) ; core `secrets`
+        dans le namespace du MCP : `get`, `create`, `patch` (mode JWT auto-signé seulement).
+      - Plus aucun droit sur `events`, ni `list` des instances, ni `pods/log` hors du namespace Vynil.
+
+References:
+  ./src/main.sdd, ./src/lib.sdd, ./src/mcp.sdd, ./src/auth.sdd, ./src/local_jwt.sdd,
+    ./src/config.sdd, ./src/error.sdd, ./src/telemetry.sdd, ./src/vynil/client.sdd,
+    ./src/vynil/diag.sdd, ./src/vynil/types.sdd, ./src/tools/mod.sdd, ./src/tools/list_instances.sdd,
+    ./src/tools/list_packages.sdd, ./src/tools/get_instance_status.sdd,
+    ./src/tools/get_package_info.sdd, ./src/tools/delete_instance.sdd,
+    ./src/tools/force_package_scan.sdd, ./src/tools/upsert_instance.sdd,
+    ./tests/http.sdd — les contrats au niveau fichier ; cette spec de répertoire reste grossière.
+    `./src/vynil/mod.rs` est un shim de ré-export sans comportement, sans spec fichier selon
+    `.specdd/bootstrap.project.md`.

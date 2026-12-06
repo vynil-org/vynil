@@ -1,0 +1,190 @@
+Spec: upsert_instance
+
+Purpose:
+  Fournir l'outil MCP `upsert_instance`, réservé aux administrateurs : @call valide les paramètres, vérifie
+    (pour `tenant`) l'étiquette du namespace et l'existence du paquet dans le jukebox, puis crée ou met à
+    jour l'instance (server-side apply de `jukebox`/`category`/`package`/`options`), ou force une
+    réinstallation par annotation quand l'instance existe déjà et qu'aucune option n'est fournie ; avec
+    `wait`, il attend le job d'installation frais et rapporte l'état des conditions.
+
+Owns:
+  ./upsert_instance.rs
+
+References:
+  ./mod.rs — déclare le module et fournit `format_job_logs` et `log_lines` ; le répartiteur de `../mcp.rs` appelle @call.
+  ../mcp.rs — @JsonRpcResponse et la description de l'outil (workflow, contraintes de namespace par kind).
+  ../auth.rs — @AuthInfo et @AccessLevel (`Admin` requis).
+  ../vynil/client.rs — @VynilClient : `namespace_has_tenant_label`, `list_jukeboxes`, `instance_exists`,
+    `annotate_instance`, `upsert_instance`, `install_job_name`, `get_job_run`, `wait_for_fresh_job`
+    (écriture et attente, lectures directes), `diag`, champ `vynil_namespace`.
+  ../vynil/diag.sdd — @DiagClient::state (conditions de l'instance après l'attente), agent_log (logs d'un
+    échec d'install), @conditions_from_state.
+  ../vynil/types.rs — @JobWaitOutcome, @ConditionsStatus, @InstanceCondition, @JobRun.
+  ./get_instance_status.sdd — rend aussi des conditions et est l'outil de suivi suggéré.
+
+Exposes:
+  @call — `pub async fn @call(id: @Option<@Value>, params: @Value, state: &@AppState, auth: &@AuthInfo)
+    -> @JsonRpcResponse` ; unique point d'entrée. Tout le reste du fichier est privé.
+
+Accepts:
+  `params` : `kind` (`tenant`, `system`, `service`), `name`, `namespace`, `jukebox`, `category`, `package`
+    (tous requis, chaînes, validés dans cet ordre par @parse_upsert_params) ; `options` (objet, facultatif) ;
+    `wait` (booléen, défaut `false`) ; `timeout` (entier non signé en secondes, défaut 300).
+    Un `options` qui n'est pas un objet, ou qui est un objet vide, est traité comme absent. Un type
+    invalide pour `wait`/`timeout` donne le défaut.
+  @AuthInfo : `access` doit valoir @AccessLevel::Admin.
+
+Returns:
+  Sans `wait` : tool_ok `Instance {namespace}/{name} ({kind}) — upsert applied.` avec
+    `Package: {category}/{package} from jukebox "{jukebox}"` et l'invitation à utiliser
+    `get_instance_status`.
+  Avec `wait` et job `Completed` : tool_ok `install job completed after {n}s.` avec la même ligne
+    paquet puis la liste des conditions (`  ✓ {label}` ou `  ✗ {label} — "{message}"` si `False`,
+    `  ✗ {label}` sinon ; lues dans l'item `state` du diagnostic, vide si cette lecture échoue ou est absente).
+  Job `Failed` : tool_err `VMP-402` avec les 30 dernières lignes de l'item `agentlog` du diagnostic (vide si
+    la lecture échoue) ; `TimedOut` : tool_err `VMP-401`, invitant à utiliser `get_instance_status` ;
+    erreur d'attente : tool_err `VMP-101`.
+
+Raises:
+  Erreurs de protocole : `-32003` `VMP-301` (non administrateur, vérifié en premier) ; `-32602` `VMP-201`
+    (paramètre requis absent, `kind` invalide) ; `-32602` `VMP-202` (paquet absent du jukebox, renvoie vers
+    `list_packages`) ; `-32602` pour `tenant` sans étiquette de namespace (message `VMP-205`) (l'échec de lecture du namespace est une erreur d'outil `VMP-101`).
+  Erreurs d'outil : `VMP-101` (lecture du namespace ou de l'instance, vérification du paquet impossible, création/mise à jour ou attente en
+    erreur), `VMP-401`, `VMP-402`.
+
+Handles:
+  Étiquette tenant (@ensure_tenant_label), seulement pour `kind = tenant` : si `namespace_has_tenant_label`
+    est faux → erreur `VMP-205` expliquant la clé `vynil.solidite.fr/tenant` ; une erreur de l'API
+    donne une erreur d'outil `VMP-101` (@tenant_label_gate).
+  Existence du paquet (@check_package_exists / @check_package_response) : le paquet est trouvé si un jukebox
+    de même nom a un `status` contenant `category` et `name` égaux ; sinon `VMP-202`.
+  Choix d'application (@apply_force_reinstall_or_spec) : l'existence de l'instance est lue (erreur propagée) ; si elle existe ET `options` est absent → annotation
+    `vynil.solidite.fr/force-reinstall = "true"` SEULE, sans réappliquer la spec (retour `true`) ; sinon
+    @apply_instance_spec applique `{jukebox, category, package}` plus `options` s'il est présent (retour
+    `false`).
+  Attente (@wait_after_write, seulement si `wait`) : la référence du job d'install est lue AVANT l'écriture
+    (@read_baseline_job, erreur ignorée) ; après l'écriture, @wait_for_reconciliation, intervalle 5 s,
+    échéance `timeout`.
+  Note de paramètres ignorés (@ignored_params_notice) : ajoutée à la réponse (sans `wait` et job `Completed`)
+    quand une réinstallation seule a été forcée ou qu'`options` a été ignoré.
+
+Must:
+  L'accès administrateur est vérifié avant la validation des paramètres.
+  Les paramètres sont tous validés avant tout accès au cluster ; la vérification de l'étiquette tenant
+    précède celle du paquet, qui précède toute écriture.
+  Une instance existante sans options reçoit uniquement l'annotation de réinstallation : une réapplication
+    de spec identique ne ferait pas progresser `metadata.generation` et ré-appliquer sans l'annotation
+    l'effacerait (même field manager).
+  Avec `wait`, une seule attente est effectuée.
+
+Must not:
+  Ne pas écrire sans niveau `Admin`.
+  Ne pas modifier `jukebox`, `category` ni `package` d'une instance existante quand `options` est absent.
+
+Depends on:
+  serde_json — paramètres et spec JSON.
+  anyhow — erreurs internes des assistants.
+  tracing — journalisation.
+  @VynilClient (`../vynil/client.rs`).
+
+Tasks:
+  [ ] Écrire les tests des scénarios ci-dessous.
+  [x] Double attente corrigée : une seule attente (`wait_after_write`), appelée seulement si `wait`.
+  [x] La référence du job d'install est lue AVANT l'écriture (`read_baseline_job`), comme delete_instance /
+      force_package_scan.
+  [x] clippy `result_large_err` (toolchain 1.99.0, au niveau workspace) : @parse_upsert_params,
+      @tenant_label_gate et @check_package_response rendent `Result<_, Box<@JsonRpcResponse>>` (la réponse
+      d'erreur est déboîtée par `*resp` dans @call), sans `#[allow]`.
+  [x] Lectures d'après-écriture (conditions, logs d'échec) par l'API de diagnostic.
+  [x] @ensure_tenant_label renvoie `Result<bool>` (doc alignée) ; @tenant_label_gate distingue refus
+      (`-32602` `VMP-205`) et échec d'API (erreur d'outil `VMP-101`).
+  [!] Les structures @UpsertParams, @UpsertSpec et @ReconcileParams dupliquent les mêmes champs ;
+      @UpsertParams porte l'`id` JSON-RPC (donnée de transport) parmi des paramètres métier, et
+      @ReconcileParams le recopie.
+  [x] Comportement conservé mais plus silencieux : la réponse porte une note (@ignored_params_notice) quand
+      `jukebox`/`category`/`package` ne sont pas appliqués (réinstallation seule) ou quand `options` est ignoré
+      (non objet ou `{}`). Vider les options via `{}` reste non supporté (décision à part).
+  [x] Une erreur de `instance_exists` est propagée (erreur d'outil `VMP-101`).
+  [?] `VMP-202` (paquet absent) est une erreur de protocole `-32602` ici alors que `./get_package_info.sdd`
+      renvoie une erreur d'outil `VMP-202` ; harmoniser ou confirmer.
+  [?] @format_conditions_summary duplique la logique d'icônes de @format_conditions de
+      `./get_instance_status.rs` ; factoriser ou confirmer.
+  [?] Le code `VMP-401` désigne ici un timeout d'installation et, dans `./delete_instance.sdd`, une
+      suppression bloquée ; confirmer le sens du code.
+
+Done when:
+  Chaque Scenario correspond à un test vert, chaque `[!]`/`[?]` est résolu, et `cargo test -p vynil-mcp`
+    est vert.
+
+Scenario: Non-admin is refused first
+  Given un appelant au niveau lecture
+  When @call s'exécute
+  Then la réponse est l'erreur `-32003` `VMP-301`
+  Aucun test mappé n'existe.
+
+Scenario: Missing or invalid parameters
+  Given un administrateur et un paramètre requis manquant ou `kind` hors liste
+  When @call s'exécute
+  Then la réponse est l'erreur `-32602` `VMP-201` correspondante
+  Aucun test mappé n'existe.
+
+Scenario: Options normalization
+  Given `options` valant `{}`, une chaîne ou un objet non vide
+  When @parse_upsert_params s'exécute
+  Then les deux premiers donnent `options` absent (et `options_ignored`) et le troisième est conservé
+  Test : `options_normalization`.
+
+Scenario: Tenant label gate
+  Given le résultat de la vérification d'étiquette : présente, absente, échec d'API
+  When @tenant_label_gate s'exécute
+  Then suite normale, erreur `-32602` `VMP-205`, erreur d'outil `VMP-101`
+  Tests : `tenant_label_present_continues`, `tenant_label_missing_is_protocol_refusal`,
+    `tenant_label_api_failure_is_tool_error`.
+
+Scenario: Ignored parameters are reported
+  Given une réinstallation forcée et/ou un `options` ignoré
+  When @ignored_params_notice s'exécute
+  Then une note `Note: …` nomme les paramètres non appliqués ; sinon aucune note
+  Test : `notice_reports_ignored_parameters`.
+
+Scenario: Tenant namespace without label
+  Given `kind = tenant` et un namespace sans l'étiquette tenant
+  When @call s'exécute
+  Then la réponse est l'erreur `-32602` portant le message `VMP-205` et aucune écriture n'a lieu
+  Test : `tenant_label_missing_is_protocol_refusal` (partie @tenant_label_gate ; le reste sans cluster non testé).
+
+Scenario: Unknown package
+  Given un paquet absent du jukebox
+  When @call s'exécute
+  Then la réponse est l'erreur `-32602` `VMP-202` et aucune écriture n'a lieu
+  Aucun test mappé n'existe.
+
+Scenario: New instance
+  Given un paquet existant et une instance inexistante
+  When @call s'exécute sans `wait`
+  Then la spec est appliquée et la réponse est `upsert applied`
+  Aucun test mappé n'existe.
+
+Scenario: Existing instance without options forces reinstall
+  Given une instance existante et `options` absent
+  When @call s'exécute
+  Then seule l'annotation `force-reinstall` est posée et la spec n'est pas réappliquée
+  Aucun test mappé n'existe.
+
+Scenario: Existing instance with options updates the spec
+  Given une instance existante et des `options` non vides
+  When @call s'exécute
+  Then la spec est appliquée avec les options et aucune annotation n'est posée
+  Aucun test mappé n'existe.
+
+Scenario: Wait completes
+  Given `wait` vrai et un job d'install qui se termine
+  When @call s'exécute
+  Then la réponse indique `install job completed after {n}s` avec les conditions
+  Aucun test mappé n'existe.
+
+Scenario: Wait failure and timeout
+  Given `wait` vrai et un job en échec, puis un job qui expire
+  When @call s'exécute
+  Then les réponses sont des erreurs d'outil `VMP-402` (avec logs) puis `VMP-401`
+  Aucun test mappé n'existe.

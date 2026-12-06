@@ -24,6 +24,7 @@ Structure:
   ./agent/agent.sdd: Crate binaire et CLI agent
   ./operator/operator.sdd: Crate contrôleur réconciliateur
   ./server/server.sdd: Crate serveur API diagnostic
+  ./mcp/mcp.sdd: Crate serveur MCP (`vynil-mcp`)
   ./kubectl-vynil/kubectl-vynil.sdd: Crate plugin kubectl
   ./box/box.sdd: Box livrée paquet système `vynil`
   ./deploy/deploy.sdd: Manifestes CRD et bootstrap cluster
@@ -73,12 +74,12 @@ Must:
   Garder définition de build, image, job CI et box livrée de chaque crate cohérents
     avec version workspace dans `./Cargo.toml`.
   Préserver le sens des dépendances : `common` dépend de `vynil-core` ; `agent`,
-    `operator` et `server` dépendent de `common` ; jamais de dépendance vers un crate binaire.
+    `operator` et `server` dépendent de `common` ; `mcp` est autonome et ne dépend d'aucun crate du workspace ; jamais de dépendance vers un crate binaire.
 
 Must not:
   Publier ou référencer une image ou un paquet sur Docker Hub : la seule registry est
-    `ghcr.io/vynil-org` (images `vynil-agent`, `vynil-operator`, `vynil-server`, et le paquet
-    `vynil`). `docker.io/sebt3` n'est cité que comme origine héritée à migrer.
+    `ghcr.io/vynil-org` (images `vynil-agent`, `vynil-operator`, `vynil-server`, `vynil-mcp`, et les paquets
+    `vynil` et `vynil-mcp`). `docker.io/sebt3` n'est cité que comme origine héritée à migrer.
   Offrir une indirection de projet ou d'organisation dans l'outillage de release (variable
     `PROJECT`, profils par développeur) : une seule cible, `ghcr.io/vynil-org`.
   Réintroduire workflow retiré `docs/conception/` plus `.tasks/` ou le lire comme

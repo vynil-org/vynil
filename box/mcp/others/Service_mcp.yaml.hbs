@@ -1,0 +1,13 @@
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: '{{ instance.appslug }}-mcp'
+spec:
+  ports:
+  - name: http
+    port: 80
+    protocol: TCP
+    targetPort: mcp
+  selector: {{json_to_str (selector_from_ctx this comp="mcp")}}
+  type: ClusterIP

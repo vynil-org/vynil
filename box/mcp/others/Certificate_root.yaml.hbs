@@ -1,0 +1,22 @@
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: '{{ instance.appslug }}-root'
+spec:
+  isCA: true
+  duration: 87660h   # 10 years
+  issuerRef:
+    group: cert-manager.io
+    kind: Issuer
+    name: "{{ instance.appslug }}-selfsigned"
+  commonName: "{{ instance.appslug }}.{{ instance.namespace }}.root.ca"
+  secretName: "{{ instance.appslug }}-root-ca"
+  subject:
+    organizations:
+    - mcp.vynil.solidite.fr
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+  dnsNames:
+  - "{{ instance.appslug }}.{{ instance.namespace }}.mcp.vynil.solidite.fr"

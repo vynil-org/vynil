@@ -1,0 +1,151 @@
+Spec: diag
+
+Purpose:
+  Porter le client de l'API de diagnostic de `vynil-server` pour le serveur MCP : l'API agrégée
+    Kubernetes en lecture seule `GET /apis/admin.vynil.solidite.fr/v1/namespaces/{ns}/{kind}/{name}/{item}`,
+    appelée par l'API server Kubernetes avec l'identité du client kube enveloppé (le ServiceAccount du
+    MCP). Le fichier construit les chemins, appelle (@DiagClient), classe les échecs HTTP
+    (@DiagError) et décode les items consommés par les outils de lecture : `packages` (inventaire des
+    instances installées), `state` (objet d'instance YAML), `children` (objets enfants live) et les
+    logs texte `agentlog`, `childlogs`, `operatorlog`. L'autorisation (SubjectAccessReview sur
+    l'identité appelante) et l'anonymisation des secrets sont faites par le serveur de diagnostic : ce
+    fichier ne les réimplémente pas. Les DTO sont des copies locales minimales (`Deserialize` seul) ;
+    le crate ne dépend ni de `common` ni de `server`.
+
+Owns:
+  ./diag.rs
+
+References:
+  ./client.sdd — @VynilClient::diag construit @DiagClient sur le même client kube.
+  ./types.sdd — @InstanceCondition, rendu par @conditions_from_state.
+  ../tools/get_instance_status.sdd, ../tools/list_instances.sdd, ../tools/get_package_info.sdd,
+    ../tools/upsert_instance.sdd, ../tools/delete_instance.sdd, ../tools/mod.sdd — les consommateurs ;
+    ce fichier ne formate rien pour l'utilisateur.
+  /server/src/server.sdd, /server/src/authz.sdd, /server/src/error.sdd, /server/src/dto.sdd,
+    /server/src/collect/packages.sdd — le contrat du serveur : routes, autorisation par item, ids
+    `DIAG-xxx`, forme de `PackagesState` et `ChildWithState`, périmètre de `packages`.
+
+Exposes:
+  @API_BASE — `/apis/admin.vynil.solidite.fr/v1`. @ANCHOR_NAME — `vynil-mcp`, nom d'ancrage des items
+    cluster-wide.
+  @Item — `Packages`, `State`, `Children`, `AgentLog`, `ChildLogs`, `OperatorLog` ; @Item::as_str rend
+    le segment de chemin (`packages`, `state`, `children`, `agentlog`, `childlogs`, `operatorlog`).
+  @DiagError — @thiserror : `Forbidden`, `NotFound`, `Disabled`, `Unavailable`, `UnknownKind`,
+    `InvalidName`, `Other`, chacune portant une chaîne.
+  @PackageEntry — `kind`, `namespace`, `name`, `package`, `tag` (@Option), `ready`.
+  @ChildRef — `kind`, `name`, `namespace` (@Option) ; @ChildState — `child` (@ChildRef) et `state`
+    (@Option<@serde_json::Value>).
+  @kind_plural(kind) — `tenant`→`tenantinstances`, `system`→`systeminstances`,
+    `service`→`serviceinstances`, @None sinon.
+  @item_path(namespace, kind_plural, name, item) — chemin complet de l'item.
+  @classify_error(code, message) — @DiagError d'un échec HTTP.
+  @parse_packages(body), @parse_state(body), @parse_children(body) — décodage pur des corps.
+  @conditions_from_state(state) — `status.conditions` typées d'un `state`.
+  @DiagClient — champs privés `client` (@kube::Client) et `anchor_namespace` ; @Debug à la main sans le
+    client. @DiagClient::new(client, anchor_namespace) — `const fn`, aucun appel réseau.
+    @DiagClient::packages(), state(kind, ns, name), children(kind, ns, name), agent_log(kind, ns, name),
+    child_logs(kind, ns, name), operator_log(kind, ns, name) — async, `kind` parmi `tenant`, `system`,
+    `service`.
+
+Accepts:
+  `kind` court (`tenant`, `system`, `service`) ; `ns` et `name` comme chaînes quelconques, validées ici
+    comme sous-domaines DNS-1123 minuscules (`[a-z0-9.-]`, début et fin alphanumériques) avant toute
+    construction de chemin.
+  `anchor_namespace` : l'espace de noms Vynil ; il adresse @DiagClient::packages.
+
+Returns:
+  @item_path rend `/apis/admin.vynil.solidite.fr/v1/namespaces/{ns}/{kind_plural}/{name}/{item}`.
+  @DiagClient::packages rend les lignes de `items` (`SystemInstance` et `ServiceInstance`, jamais de
+    `TenantInstance` : frontière inter-tenant du serveur) dans l'ordre du serveur, sur le chemin
+    `item_path(anchor_namespace, systeminstances, ANCHOR_NAME, packages)`.
+  @DiagClient::state rend l'objet YAML d'instance (`apiVersion`, `kind`, `metadata`, `spec`, `status`,
+    déjà anonymisé) comme @serde_json::Value.
+  @DiagClient::children rend un @ChildState par enfant ; `state` vaut @None quand le serveur n'a pas pu
+    lire l'objet.
+  Les trois logs rendent le texte brut anonymisé du serveur, éventuellement vide.
+  @conditions_from_state rend une liste vide quand `status.conditions` est absent ou mal formé.
+
+Raises:
+  @classify_error : un message contenant `DIAG-007` donne `Disabled` quel que soit le code ; sinon
+    `403` → `Forbidden` ; `404` contenant `DIAG-002` → `NotFound` ; tout autre `404` (route inconnue :
+    APIService absent) et `503` → `Unavailable` ; tout autre code → `Other("HTTP {code}: {message}")`.
+  @DiagError::UnknownKind pour un `kind` hors liste, @DiagError::InvalidName pour un `ns` ou `name`
+    invalide, dans les deux cas avant tout appel réseau et sans panic.
+  @DiagError::Other pour un échec de transport ou de décodage (JSON ou YAML inattendu).
+
+Handles:
+  Une erreur API de kube (@kube::Error::Api) est classée par code et message ; toute autre erreur kube
+    (transport) devient `Other`.
+  Les clés inconnues des items sont ignorées ; `tag` absent ou `null` donne @None.
+
+Must:
+  Passer exclusivement par @kube::Client::request_text sur l'API server Kubernetes, en `GET` : jamais de
+    connexion directe au pod `vynil-server`, jamais d'écriture.
+  Ne jamais mettre dans un chemin un `ns` ou `name` non validé.
+  Ne jamais anonymiser ni filtrer le contenu : le serveur de diagnostic en est responsable.
+
+Must not:
+  Dépendre de `common` ou `server`, ni mémoriser une réponse (chaque appel interroge le serveur).
+  Formater un message utilisateur ni choisir un code d'erreur JSON-RPC : c'est le rôle des outils.
+
+Depends on:
+  @kube::Client, @axum::http::Request, @serde, @serde_json, @serde_yaml, @thiserror.
+  ./types.sdd — @InstanceCondition.
+
+Done when:
+  Chaque Scenario a un test passant et `cargo test -p vynil-mcp` est vert hors cluster.
+
+Scenario: Item path
+  Given le namespace `kydah-core`, le pluriel `systeminstances`, le nom `reloader` et l'item `state`
+  When @item_path est appelé
+  Then le chemin est `/apis/admin.vynil.solidite.fr/v1/namespaces/kydah-core/systeminstances/reloader/state`
+  Test : `item_path_is_built_from_the_plural_kind`, `item_segments`, `kind_plurals`
+
+Scenario: Unsafe names never reach the path
+  Given un `ns` ou `name` vide, `../x`, `a/b`, en majuscules, `-a`, `a-`, avec espace ou `?`
+  When @item_path est appelé
+  Then @DiagError::InvalidName est rendu ; `a.b-c` et `x1` sont acceptés
+  Test : `invalid_names_never_reach_the_path`
+
+Scenario: HTTP failures are classified
+  Given un `403`, un `404` `DIAG-002`, un `404` `DIAG-007`, un `503` `DIAG-007`, un `503` simple, un
+    `404` sans id et un `500`
+  When @classify_error est appelé
+  Then `Forbidden`, `NotFound`, `Disabled`, `Disabled`, `Unavailable`, `Unavailable` et `Other`
+  Test : `http_failures_are_classified`
+
+Scenario: Packages parsing
+  Given un corps `{"items":[...]}` avec un `tag` renseigné et un `tag` `null`
+  When @parse_packages est appelé
+  Then deux @PackageEntry avec `tag` @Some puis @None ; `{}` et un corps non JSON sont rejetés
+  Test : `packages_are_parsed_with_optional_tag`
+
+Scenario: State parsing
+  Given un YAML d'instance
+  When @parse_state est appelé
+  Then un @serde_json::Value exposant `spec` et `status` ; un YAML invalide est rejeté
+  Test : `state_yaml_becomes_json_value`
+
+Scenario: Children parsing
+  Given un tableau avec un enfant à `state` objet et un enfant à `state` `null` sans `namespace`
+  When @parse_children est appelé
+  Then deux @ChildState dont le second a `namespace` et `state` @None
+  Test : `children_are_parsed_with_null_state`
+
+Scenario: Conditions from state
+  Given un `state` avec une condition `Ready`, un `state` vide et un `status.conditions` non tableau
+  When @conditions_from_state est appelé
+  Then une condition, puis deux listes vides
+  Test : `conditions_come_from_the_status`
+
+Scenario: Unknown kind and invalid name are rejected offline
+  Given un @DiagClient pointant vers une adresse injoignable
+  When `state` est appelé avec le `kind` `bogus`, et `agent_log` avec le nom `../x`
+  Then @DiagError::UnknownKind puis @DiagError::InvalidName, sans appel réseau
+  Test : `unknown_kind_is_rejected_before_any_call`, `invalid_name_is_rejected_before_any_call`
+
+Scenario: Transport failure
+  Given un @DiagClient pointant vers une adresse injoignable
+  When @DiagClient::packages est appelé
+  Then @DiagError::Other
+  Test : `transport_failure_is_other`

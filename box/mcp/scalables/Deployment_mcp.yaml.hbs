@@ -1,0 +1,99 @@
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{instance.appslug}}
+spec:
+  replicas: 1
+  revisionHistoryLimit: 3
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 100%
+  selector:
+    matchLabels: {{json_to_str (selector_from_ctx this comp="mcp")}}
+  template:
+    metadata:
+      labels: {{json_to_str (selector_from_ctx this comp="mcp")}}
+    spec:
+      serviceAccountName: {{instance.appslug}}
+      automountServiceAccountToken: true
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 30
+      topologySpreadConstraints:
+      - labelSelector:
+          matchLabels: {{json_to_str (selector_from_ctx this comp="mcp")}}
+        maxSkew: 1
+        topologyKey: kubernetes.io/hostname
+        whenUnsatisfiable: ScheduleAnyway
+      containers:
+      - name: vynil-mcp
+        image: {{image_from_ctx this "mcp"}}
+        imagePullPolicy: IfNotPresent
+        resources: {{json_to_str (resources_from_ctx this "mcp")}}
+        env:
+        - name: RUST_LOG
+          value: "vynil_mcp={{values.log_level}}"
+        - name: VYNIL_NAMESPACE
+          value: "{{cluster.vynil_namespace}}"
+        - name: POD_NAMESPACE
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.namespace
+        - name: AUTH_GROUPS_ADMIN
+          value: "{{values.admin_groups}}"
+        - name: AUTH_GROUPS_READ
+          value: "{{values.read_groups}}"
+        - name: LOCAL_JWT
+          value: "true"
+        - name: LOCAL_JWT_SIGNING_SECRET
+          value: "{{instance.appslug}}-token-signer"
+        - name: LOCAL_JWT_SECRET_ADMIN
+          value: "{{instance.appslug}}-token-admin"
+        - name: LOCAL_JWT_SECRET_READ
+          value: "{{instance.appslug}}-token-read"
+        - name: LOCAL_JWT_TTL_SECS
+          value: "{{values.token_ttl_secs}}"
+{{#if values.otlp_endpoint}}
+        - name: OTEL_EXPORTER_OTLP_ENDPOINT
+          value: "{{values.otlp_endpoint}}"
+{{/if}}
+        ports:
+        - containerPort: 3000
+          name: http
+          protocol: TCP
+        - containerPort: 9090
+          name: metrics
+          protocol: TCP
+        startupProbe:
+          httpGet:
+            path: /health
+            port: http
+          periodSeconds: 10
+          failureThreshold: 60
+        readinessProbe:
+          httpGet:
+            path: /health
+            port: http
+          periodSeconds: 10
+          failureThreshold: 3
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: http
+          periodSeconds: 10
+          failureThreshold: 3
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          runAsNonRoot: true
+          capabilities:
+            drop:
+            - ALL
