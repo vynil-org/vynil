@@ -181,7 +181,9 @@ Must:
     où `type_dir` est le @VynilPackageType en minuscules `tenant`/`system`/`service` et
     `{config_dir}` le répertoire de configuration de la course, puis
     passe les listes de mocks @http_mocks et @kubernetes plus un clone du sink d'objets créés.
-  Exécute @package.value_script en premier s'il existe : au succès, empile la ligne passante
+  Exécute @package.value_script en premier s'il existe, après avoir posé `instance` dans le scope
+    (`{fun_name}(namespace, nom)` de l'instance testée, comme `set_rhai_instance` de l'opérateur ; rien
+    d'autre n'est injecté) ; au succès, empile la ligne passante
     `name: "value_script"`, `description: Some("Value script execution")`,
     `message: "value script executed successfully"`, et sérialise le résultat du script avec
     ses erreurs de sérialisation habituelles avalées : un échec @to_dynamic dégrade silencieusement

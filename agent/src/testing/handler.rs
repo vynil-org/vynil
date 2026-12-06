@@ -970,9 +970,11 @@ impl TestHandler {
         // Create mock rhai interpreter
         let mut rhai = Script::new_mock(resolver_path, http_mocks, k8s_mocks, created_objects.clone());
 
-        // Execute value_script if present, otherwise empty map
+        // Execute value_script if present, otherwise empty map. As at runtime
+        // (`apply_value_script`), the script sees `instance` — and only that.
         let mut asserts: Vec<VynilAssertResult> = Vec::new();
         let controller_values = if let Some(ref vs) = self.package.value_script {
+            self.inject_instance(&mut rhai, &test)?;
             match rhai.eval(vs) {
                 Ok(val) => {
                     asserts.push(VynilAssertResult {
@@ -1004,13 +1006,9 @@ impl TestHandler {
 
         // Build instance object for rhai (kept out of the runtime wiring on purpose)
         let _instance_json = self.build_test_instance(&test);
-        let fun_name = match self.package.metadata.usage {
-            VynilPackageType::Tenant => "get_tenant_instance",
-            VynilPackageType::System => "get_system_instance",
-            VynilPackageType::Service => "get_service_instance",
-        };
 
         // Build the context, then run the install script (`instance` and `context` stay in scope)
+        let fun_name = self.instance_getter();
         let context = rhai.eval(
             format!(
                 "import(\"context\") as ctx;\n\
@@ -1099,6 +1097,28 @@ impl TestHandler {
             )));
         }
         Ok(resolved)
+    }
+
+    /// Name of the rhai getter resolving the mocked instance for this package usage.
+    const fn instance_getter(&self) -> &'static str {
+        match self.package.metadata.usage {
+            VynilPackageType::Tenant => "get_tenant_instance",
+            VynilPackageType::System => "get_system_instance",
+            VynilPackageType::Service => "get_service_instance",
+        }
+    }
+
+    /// Puts `instance` in scope, as the operator does for the `value_script`.
+    fn inject_instance(&self, rhai: &mut Script, test: &VynilTest) -> common::Result<()> {
+        let getter = self.instance_getter();
+        let _ = rhai.eval(
+            format!(
+                "let instance = {getter}(\"{}\", \"{}\");",
+                test.instance.namespace, test.instance.name
+            )
+            .as_str(),
+        )?;
+        Ok(())
     }
 
     /// Builds the rhai `args` object exposed to the install scripts during a test run.
@@ -1293,6 +1313,24 @@ mod tests {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    #[test]
+    fn value_script_sees_the_test_instance() {
+        let fx = fixture(
+            &[("default.yaml", plain_test("default"))],
+            INSTALL_ONE_CONFIGMAP,
+            None,
+        );
+        let mut pkg = fs::read_to_string(fx.package.join("package.yaml")).expect("package.yaml");
+        pkg.push_str("value_script: \"if instance.metadata.name != \\\"demo\\\" { throw \\\"no instance\\\"; } #{ ok: true }\"\n");
+        fs::write(fx.package.join("package.yaml"), pkg).expect("package.yaml");
+        let mut h = handler(&fx);
+        h.run_test("default", &sink());
+        let doc = report(&h);
+        let row = &doc["tests"][0]["asserts"][0];
+        assert_eq!(row["name"], "value_script");
+        assert_eq!(row["passed"], true, "{row}");
     }
 
     #[test]
