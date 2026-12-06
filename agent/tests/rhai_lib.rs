@@ -4461,3 +4461,87 @@ fn yaml_docs_yaml_invalide() {
         "erreur YamlError attendue, obtenu : {err}"
     );
 }
+
+fn eval_json(script: &str) -> serde_json::Value {
+    let mut rhai = make_lib_script();
+    serde_json::to_value(rhai.eval(script).unwrap()).unwrap()
+}
+
+#[test]
+fn a_property_default_fills_an_object_whose_default_is_empty() {
+    // Scenario "a property default fills an object whose default is empty"
+    let defs = r#"#{ db: #{ type: "object", "default": #{}, properties: #{
+        host: #{ "default": "pg" }, port: #{ "default": 5432 } } } }"#;
+    assert_eq!(
+        eval_json(&format!(
+            r#"import "build_context" as bc; bc::get_default({defs})"#
+        )),
+        serde_json::json!({"db": {"host": "pg", "port": 5432}}),
+        "les défauts de propriétés complètent un default vide"
+    );
+    assert_eq!(
+        eval_json(&format!(
+            r#"import "build_context" as bc;
+            bc::get_values(#{{ db: #{{ port: 6432 }} }}, bc::get_default({defs}))"#
+        )),
+        serde_json::json!({"db": {"host": "pg", "port": 6432}}),
+        "la valeur d'instance gagne, le défaut de propriété comble le reste"
+    );
+    assert_eq!(
+        eval_json(
+            r#"import "build_context" as bc;
+            bc::get_default(#{ db: #{ type: "object", "default": #{ port: 1 }, properties: #{
+                port: #{ "default": 2 } } } })"#
+        ),
+        serde_json::json!({"db": {"port": 1}}),
+        "le default de l'objet gagne sur celui de la propriété"
+    );
+}
+
+#[test]
+fn a_closed_object_drops_and_reports_unknown_keys() {
+    // Scenario "a closed object drops and reports unknown keys"
+    let call = |f: &str| {
+        eval_json(&format!(
+            r#"import "build_context" as bc;
+            bc::{f}(#{{ db: #{{ host: "x", typo: 1 }} }}, #{{ db: #{{ type: "object",
+                additionalProperties: false, properties: #{{ host: #{{ "default": "pg" }} }} }} }})"#
+        ))
+    };
+    assert_eq!(
+        call("prune_options"),
+        serde_json::json!({"db": {"host": "x"}}),
+        "la clé inconnue d'un objet fermé est écartée"
+    );
+    assert_eq!(
+        call("unknown_properties"),
+        serde_json::json!(["db.typo"]),
+        "le chemin pointé est rapporté"
+    );
+}
+
+#[test]
+fn an_object_without_additionalproperties_false_stays_free() {
+    // Scenario "an object without additionalProperties false stays free"
+    let call = |f: &str| {
+        eval_json(&format!(
+            r#"import "build_context" as bc;
+            bc::{f}(#{{ db: #{{ host: "x", typo: 1 }} }}, #{{ db: #{{ type: "object",
+                properties: #{{ host: #{{ "default": "pg" }} }} }} }})"#
+        ))
+    };
+    assert_eq!(
+        call("prune_options"),
+        serde_json::json!({"db": {"host": "x", "typo": 1}})
+    );
+    assert_eq!(call("unknown_properties"), serde_json::json!([]));
+}
+
+#[test]
+fn a_null_instance_key_falls_back_to_the_default() {
+    // Scenario "a null instance key falls back to the default"
+    assert_eq!(
+        eval_json(r#"import "build_context" as bc; bc::get_values(#{ a: () }, #{ a: 1 })"#),
+        serde_json::json!({"a": 1})
+    );
+}
