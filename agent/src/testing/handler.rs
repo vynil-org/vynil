@@ -974,27 +974,11 @@ impl TestHandler {
         // (`apply_value_script`), the script sees `instance` — and only that.
         let mut asserts: Vec<VynilAssertResult> = Vec::new();
         let controller_values = if let Some(ref vs) = self.package.value_script {
-            self.inject_instance(&mut rhai, &test)?;
-            match rhai.eval(vs) {
-                Ok(val) => {
-                    asserts.push(VynilAssertResult {
-                        name: "value_script".to_string(),
-                        description: Some("Value script execution".to_string()),
-                        passed: true,
-                        message: "value script executed successfully".to_string(),
-                    });
-                    serde_json::to_string(&common::rhaihandler::to_dynamic(&val).unwrap_or_default())
-                        .unwrap_or_else(|_| "{}".to_string())
-                }
-                Err(e) => {
-                    asserts.push(VynilAssertResult {
-                        name: "value_script".to_string(),
-                        description: Some("Value script execution".to_string()),
-                        passed: false,
-                        message: format!("{e}"),
-                    });
-                    return Ok(asserts);
-                }
+            let (row, values) = self.run_value_script(&mut rhai, &test, vs);
+            asserts.push(row);
+            match values {
+                Some(v) => v,
+                None => return Ok(asserts),
             }
         } else {
             "{}".to_string()
@@ -1108,17 +1092,51 @@ impl TestHandler {
         }
     }
 
+    /// Runs the `value_script` with `instance` in scope; returns its report row and, on success,
+    /// the serialized result. Any failure (injection included) is a failed row, never an `Err`.
+    fn run_value_script(
+        &self,
+        rhai: &mut Script,
+        test: &VynilTest,
+        vs: &str,
+    ) -> (VynilAssertResult, Option<String>) {
+        let row = |passed: bool, message: String| VynilAssertResult {
+            name: "value_script".to_string(),
+            description: Some("Value script execution".to_string()),
+            passed,
+            message,
+        };
+        if let Err(e) = self.inject_instance(rhai, test) {
+            return (row(false, format!("instance injection failed: {e}")), None);
+        }
+        match rhai.eval(vs) {
+            Ok(val) => (
+                row(true, "value script executed successfully".to_string()),
+                Some(
+                    serde_json::to_string(&common::rhaihandler::to_dynamic(&val).unwrap_or_default())
+                        .unwrap_or_else(|_| "{}".to_string()),
+                ),
+            ),
+            Err(e) => (row(false, format!("{e}")), None),
+        }
+    }
+
     /// Puts `instance` in scope, as the operator does for the `value_script`.
     fn inject_instance(&self, rhai: &mut Script, test: &VynilTest) -> common::Result<()> {
-        let getter = self.instance_getter();
-        let _ = rhai.eval(
-            format!(
-                "let instance = {getter}(\"{}\", \"{}\");",
-                test.instance.namespace, test.instance.name
-            )
-            .as_str(),
-        )?;
+        let _ = rhai.eval(&self.instance_script(test))?;
         Ok(())
+    }
+
+    /// Rhai statement binding `instance`; names go through JSON string escaping (a valid rhai
+    /// literal), so a `"`, a `\` or a newline cannot break the generated script.
+    fn instance_script(&self, test: &VynilTest) -> String {
+        let lit = |s: &str| serde_json::to_string(s).unwrap_or_else(|_| "\"\"".to_string());
+        format!(
+            "let instance = {}({}, {});",
+            self.instance_getter(),
+            lit(&test.instance.namespace),
+            lit(&test.instance.name)
+        )
     }
 
     /// Builds the rhai `args` object exposed to the install scripts during a test run.
@@ -1331,6 +1349,39 @@ mod tests {
         let row = &doc["tests"][0]["asserts"][0];
         assert_eq!(row["name"], "value_script");
         assert_eq!(row["passed"], true, "{row}");
+    }
+
+    #[test]
+    fn value_script_does_not_see_args() {
+        let fx = fixture(
+            &[("default.yaml", plain_test("default"))],
+            INSTALL_ONE_CONFIGMAP,
+            None,
+        );
+        let mut pkg = fs::read_to_string(fx.package.join("package.yaml")).expect("package.yaml");
+        pkg.push_str("value_script: \"if is_def_var(\\\"args\\\") { throw \\\"args leaked\\\"; } #{}\"\n");
+        fs::write(fx.package.join("package.yaml"), pkg).expect("package.yaml");
+        let mut h = handler(&fx);
+        h.run_test("default", &sink());
+        let row = &report(&h)["tests"][0]["asserts"][0];
+        assert_eq!(row["name"], "value_script");
+        assert_eq!(row["passed"], true, "{row}");
+    }
+
+    #[test]
+    fn instance_script_escapes_names() {
+        let fx = fixture(
+            &[("default.yaml", plain_test("default"))],
+            INSTALL_ONE_CONFIGMAP,
+            None,
+        );
+        let h = handler(&fx);
+        let mut test = h.resolve_test("default", false).expect("test");
+        test.instance.name = "a\"b\\c\nd".to_string();
+        assert_eq!(
+            h.instance_script(&test),
+            "let instance = get_tenant_instance(\"app\", \"a\\\"b\\\\c\\nd\");"
+        );
     }
 
     #[test]
