@@ -62,6 +62,14 @@ Done when:
   Chaque module a une spec revue et `cargo test -p vynil-mcp` est vert.
 
 Tasks:
+  [?] Questions ouvertes, non tranchées, hors de la première version (détail dans les specs citées) :
+      - lister les `TenantInstance` et la catégorie : ./src/tools/list_instances.sdd ;
+      - événements Kubernetes (FailedScheduling, ImagePullBackOff, PVC) : demander un item `events` au
+        serveur de diagnostic, ./src/tools/get_instance_status.sdd ;
+      - cloisonnement par tenant : propager l'identité de l'utilisateur au diagnostic (impersonation
+        `Impersonate-User`/`Impersonate-Group` depuis les claims du JWT, droit `impersonate`
+        correspondant) ou filtrer par namespace dans le MCP ; sans cela l'appelant du diagnostic
+        est le ServiceAccount du MCP, voir /box/mcp/mcp.sdd.
   [x] #0 Import du serveur MCP dans le workspace, harnais clippy/fmt appliqué.
   [x] Lectures d'instance via le serveur de diagnostic (./src/vynil/diag.sdd) ; accès direct réduit au
       catalogue, aux écritures et aux lectures dont elles dépendent.

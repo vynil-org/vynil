@@ -82,8 +82,23 @@ Depends on:
 
 Tasks:
   [x] Lecture directe des trois sortes remplacée par l'item `packages` de l'API de diagnostic.
-  [?] Les `TenantInstance` ne sont plus listées (inventaire du serveur : System et Service seulement,
-      frontière inter-tenant voulue côté serveur) ; confirmer ou étendre l'API de diagnostic.
+  [?] Les `TenantInstance` ne sont pas listées, ni la catégorie (première version : acceptée en
+      l'état). Cause : l'item `packages` du diagnostic n'énumère que System et Service, exclusion
+      voulue (server/src/collect/packages.rs) car lister les tenants cluster-wide révélerait les
+      workloads des autres tenants à tout appelant autorisé sur une seule instance ; un tenant se
+      découvre aujourd'hui par `get_instance_status` sur une instance connue. Question ouverte (le
+      mainteneur du diagnostic préfère l'option A, le point de blocage est noté en B) :
+      A. Étendre `packages` aux tenants (et à la catégorie) avec filtrage par appelant : le diag
+          lit tous les `TenantInstance` et ne garde que celles où une SubjectAccessReview `get`
+          de l'appelant est positive. Autorisation centralisée, mais modification de code de
+          sécurité du crate `server`, une SAR par instance, et règle `Must` de packages.sdd à
+          réécrire.
+      B. Le filtre de A ne cloisonne rien tant que l'appelant du diag est le ServiceAccount du MCP,
+          qui peut `get` toutes les instances : il faut d'abord propager l'identité de
+          l'utilisateur (impersonation, voir ../../mcp.sdd).
+      C. Droit `list` direct du MCP sur `tenantinstances` : plus simple, une lecture directe de
+          plus, aucun filtre.
+      D. Laisser tel quel et documenter.
   [?] Les états `Unknown` (instance sans statut) disparaissent : le serveur ne liste pas les instances
       sans `status`.
   [?] Pas de limite ni de pagination de la sortie : un cluster avec des milliers d'instances produit un
