@@ -4585,3 +4585,84 @@ fn array_items_complete_and_prune_each_supplied_element() {
         "sans items, le tableau est inchangé"
     );
 }
+
+const CHAIN: &str = r#"import "build_context" as bc;
+    fn chain(opts, def) {
+        bc::get_values(bc::fill_items(bc::prune_options(opts, def), def), bc::get_default(def))
+    }"#;
+
+#[test]
+fn the_full_chain_completes_nested_objects_and_arrays_at_mixed_depth() {
+    // Scenario "the full chain completes nested objects and arrays at mixed depth"
+    let run = |body: &str| eval_json(&format!("{CHAIN}\n{body}"));
+    assert_eq!(
+        run(
+            r#"chain(#{ db: #{ tls: #{ verify: false } } }, #{ db: #{ type: "object", properties: #{
+            tls: #{ type: "object", properties: #{ mode: #{ "default": "require" }, verify: #{ "default": true } } } } } })"#
+        ),
+        serde_json::json!({"db": {"tls": {"mode": "require", "verify": false}}})
+    );
+    assert_eq!(
+        run(
+            r#"chain(#{ db: #{ host: () } }, #{ db: #{ type: "object", "default": #{}, properties: #{
+            host: #{ "default": "pg" } } } })"#
+        ),
+        serde_json::json!({"db": {"host": "pg"}})
+    );
+    assert_eq!(
+        run(
+            r#"let def = #{ m: #{ type: "array", items: #{ type: "array", items: #{ type: "object",
+                additionalProperties: false, properties: #{ y: #{} } } } } };
+            bc::unknown_properties(#{ m: [[#{ y: 1 }, #{ y: 2, z: 3 }]] }, def)"#
+        ),
+        serde_json::json!(["m[0][1].z"])
+    );
+    let svc = r#"let def = #{ svc: #{ type: "array", items: #{ type: "object", properties: #{
+            name: #{}, tls: #{ type: "object", additionalProperties: false, properties: #{
+                mode: #{ "default": "require" } } } } } } };
+        let opts = #{ svc: [#{ name: "a", tls: #{ typo: 1 } }, #{ name: "b" }] };"#;
+    assert_eq!(
+        run(&format!("{svc} bc::unknown_properties(opts, def)")),
+        serde_json::json!(["svc[0].tls.typo"])
+    );
+    assert_eq!(
+        run(&format!("{svc} chain(opts, def)")),
+        serde_json::json!({"svc": [{"name": "a", "tls": {"mode": "require"}},
+                                   {"name": "b", "tls": {"mode": "require"}}]})
+    );
+    assert_eq!(
+        run(
+            r#"chain(#{ rules: [#{ host: "c" }] }, #{ rules: #{ type: "array", "default": [#{ host: "a" }],
+            items: #{ type: "object", properties: #{ host: #{}, port: #{ "default": 80 } } } } })"#
+        ),
+        serde_json::json!({"rules": [{"host": "c", "port": 80}]})
+    );
+}
+
+#[test]
+fn known_limits_of_the_definition_driven_merge() {
+    // Scenario "known limits of the definition-driven merge"
+    let run = |body: &str| eval_json(&format!("{CHAIN}\n{body}"));
+    assert_eq!(
+        run(
+            r#"chain(#{}, #{ rules: #{ type: "array", "default": [#{ host: "a" }],
+            items: #{ type: "object", properties: #{ host: #{}, port: #{ "default": 80 } } } } })"#
+        ),
+        serde_json::json!({"rules": [{"host": "a"}]}),
+        "le default d'un tableau n'est pas complété par items"
+    );
+    let open = r#"#{ db: #{ type: "object", properties: #{ host: #{ "default": "pg" } } } }"#;
+    assert_eq!(
+        run(&format!(
+            r#"let def = {open}; [chain(#{{ db: #{{ host: "x", typo: 1 }} }}, def),
+            bc::unknown_properties(#{{ db: #{{ typo: 1 }} }}, def)]"#
+        )),
+        serde_json::json!([{"db": {"host": "x", "typo": 1}}, []]),
+        "objet ouvert : clé inconnue conservée, sans warning"
+    );
+    assert_eq!(
+        run(r#"chain(#{ db: "oops" }, #{ db: #{ type: "object", "default": #{ host: "pg" } } })"#),
+        serde_json::json!({"db": "oops"}),
+        "aucune validation de type"
+    );
+}

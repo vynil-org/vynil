@@ -110,6 +110,14 @@ Raises:
     bornes et les props absentes d'un CR enregistré sont une autre lane (lèvent).
 
 Handles:
+  Limites connues de la fusion pilotée par la définition (figées par un test) : @fill_items
+    ne complète que les éléments fournis par l'instance, pas ceux du `default` d'un tableau ;
+    un objet ouvert garde ses clés inconnues sans warning (les packages existants n'ont pas
+    `additionalProperties: false`) ; aucune validation de type des valeurs ; non lus :
+    `required`, `enum`, `minimum`/`maximum`, `example`, et `additionalProperties` donné sous
+    forme de schéma (seul `false` ferme un objet) ; un objet sans `default` dont les
+    propriétés en portent reçoit une carte de @default_of (aligné sur `properties_improve`),
+    plus `()`.
   `controller_values` absent, non-JSON ou non-string — `try`/`catch` autour de
     @json_decode ; @type_of(e) `string` est relayé verbatim par @log_warn, toute autre
     erreur est @json_encode'ée ; `controller` reste `#{}` et aucun message n'est levé.
@@ -412,6 +420,25 @@ Scenario: array items complete and prune each supplied element
   And @unknown_properties répond `["rules[1].typo"]`
   But un tableau sans `items` reste inchangé
   Test @array-items-complete-and-prune-each-supplied-element
+
+Scenario: the full chain completes nested objects and arrays at mixed depth
+  Given la chaîne `get_values(fill_items(prune_options(options, def), def), get_default(def))`
+  And `db` objet dont `tls` (sans `default` propre) porte `mode: require` et `verify: true`
+  Then des options `#{db: #{tls: #{verify: false}}}` donnent `db.tls = #{mode: "require", verify: false}`
+  And `db: #{host: ()}` retombe sur le défaut de `host`
+  And un tableau de tableaux d'objets fermés élague et signale `m[0][1].z`
+  And un objet fermé dans un élément de tableau signale `svc[0].tls.typo`, tandis que le défaut
+    `tls.mode` est appliqué à chaque élément, y compris ceux qui ne posent pas `tls`
+  And un tableau fourni par l'instance remplace celui du défaut, chaque élément étant complété
+  Test @the-full-chain-completes-nested-objects-and-arrays-at-mixed-depth
+
+Scenario: known limits of the definition-driven merge
+  Given `rules` de `type: array`, `default: #{host: "a"}` en tableau et `items.properties.port.default` à 80
+  Then sans valeur d'instance `values.rules` reste `[#{host: "a"}]` (sans `port`) — @fill_items ne
+    s'applique qu'aux éléments fournis par l'instance
+  And un objet sans `additionalProperties: false` garde une clé inconnue sans warning
+  And un type incohérent (`db: "oops"`, `port: "abc"`) passe tel quel : aucune validation de type
+  Test @known-limits-of-the-definition-driven-merge
 
 Scenario: a closed object drops and reports unknown keys
   Given `pkg.options` à `#{db: #{type: "object", additionalProperties: false, properties:
