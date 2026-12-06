@@ -53,4 +53,5 @@ spec:
       creationTimestamp: null
       labels: {{json_to_str (selector_from_ctx this comp="backup")}}
     spec:
+      backoffLimit: 1
       template: {{> backup.yaml}}

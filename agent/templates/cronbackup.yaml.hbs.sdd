@@ -54,8 +54,8 @@ Returns:
     verbatim, `concurrencyPolicy: Forbid`, `failedJobsHistoryLimit: 1`,
     `successfulJobsHistoryLimit: 3`, `suspend: false`, la ligne `schedule:` nulle-part quotée,
     `jobTemplate.metadata` = `creationTimestamp: null` + labels en JSON flux = `instance.selector`
-    + `app.kubernetes.io/component: backup`, et `jobTemplate.spec.template` = l'objet Pod rendu
-    par ./backup.yaml.hbs.
+    + `app.kubernetes.io/component: backup`, `jobTemplate.spec.backoffLimit: 1`, et
+    `jobTemplate.spec.template` = l'objet Pod rendu par ./backup.yaml.hbs.
 
 Raises:
   Le template ne lève rien lui-même. Seules des erreurs @render_from remontent : bloc
@@ -105,6 +105,12 @@ Must:
     ligne 155 définit le ClusterRole `{namespace}:backups` (scale des déploiements + secrets) ;
     la priorityClass `vynil-backup` référencée par ./backup.yaml.hbs vient de
     /box/vynil/systems/PriorityClasses.yaml.hbs ligne 5.
+  Fixer `jobTemplate.spec.backoffLimit` à `1`, littéral dur : le défaut Kubernetes (6) rejoue
+    jusqu'à 7 fois le `restic backup` complet dans la même nuit — un snapshot de plus par
+    tentative — et la dernière tentative, tuée par le contrôleur de Job, laisse un lock orphelin
+    dans le dépôt. Une seule tentative de rattrapage couvre une coupure S3 transitoire sans
+    amplifier ; un échec franc se retente la nuit suivante. Le pod (`restartPolicy: OnFailure`,
+    ./backup.yaml.hbs) redémarre son conteneur sur place : la même limite borne ces redémarrages.
   Conserver les 9 annotations `ignore-check.kube-linter.io/*` verbatim : elles désarment le lint
     K8s sur le Pod de backup (secret-en-env, non-root, sondes, isolation réseau, fs root,
     priorityClass, probes).
@@ -168,6 +174,10 @@ Tasks:
       colonne 0 n'est décodé que par la tolérance de serde_yaml 0.9 (crate dépréciée) en contexte
       de flux ; une migration du parser la casserait. Décider de le verrouiller par test ou de
       réindenter le bloc.
+  [x] `backoffLimit: 1` fixé et verrouillé par un test de rendu (issue #336) — le Scenario « une
+      seule tentative de rattrapage par nuit » ; le test vit dans agent/tests/template_cronbackup.rs.
+  [?] `manualbackup.yaml.hbs` (dormant, voir ./manualbackup.yaml.hbs.sdd) ne porte pas non plus de
+      `backoffLimit` : à fixer au moment où ce gabarit est ravivé ou retiré.
   [?] `suspend: false` et les deux `*HistoryLimit` sont des littéraux durs, sans levier de
       contexte ; décider si c'est voulu ou si `suspend` doit devenir un toggle exposé.
   [ ] Aucun test ne nomme ces templates (grep `cronbackup` = les deux lanes rhai + les specs,
@@ -211,6 +221,12 @@ Scenario: affinity propagée ou absente selon la clé package
     topologie `kubernetes.io/hostname`
   But given `backup_affinity` absente, le {{#if}} ne rend rien et la clé `affinity` n'apparaît
     pas dans le template décodé
+
+Scenario: une seule tentative de rattrapage par nuit
+  Given un contexte complet (`has_files` faux, `instance.appslug` `acme`, `schedule` `0 1 * * *`)
+  When le partial `cronbackup.yaml` est rendu puis décodé par @yaml_decode_multi
+  Then le CronJob `acme-backups` porte `spec.jobTemplate.spec.backoffLimit` égal à l'entier `1`
+  And `spec.jobTemplate.spec.template` reste présent (le Pod délégué n'est pas perdu)
 
 Example:
   Ligne d'injection gelée : `template: {` suivi du JSON JsonPretty démarrant en colonne 0 —
