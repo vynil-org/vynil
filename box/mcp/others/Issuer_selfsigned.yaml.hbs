@@ -1,4 +1,3 @@
-{{#if (and (ctx_have_crd this "certificates.cert-manager.io") (ctx_have_crd this "issuers.cert-manager.io"))}}
 ---
 apiVersion: cert-manager.io/v1
 kind: Issuer
@@ -6,4 +5,3 @@ metadata:
   name: '{{ instance.appslug }}-selfsigned'
 spec:
   selfSigned: {}
-{{/if}}

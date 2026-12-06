@@ -65,38 +65,6 @@ impl InstanceConditionType {
     }
 }
 
-/// Summarize a slice of conditions into a short status string.
-/// Returns "Ready", "NOT READY — {detail}", or "Unknown".
-#[must_use]
-pub fn summarize_conditions(conditions: &[InstanceCondition]) -> String {
-    if conditions.is_empty() {
-        return "Unknown".into();
-    }
-
-    // Check for Ready=True
-    for c in conditions {
-        if c.condition_type == InstanceConditionType::Ready && c.status == ConditionsStatus::True {
-            return "Ready".into();
-        }
-    }
-
-    // Find first non-Ready condition that is False
-    for c in conditions {
-        if c.condition_type != InstanceConditionType::Ready && c.status == ConditionsStatus::False {
-            return format!("NOT READY — {}: {}", c.condition_type.label(), c.message);
-        }
-    }
-
-    // Ready is False but no other detail
-    for c in conditions {
-        if c.condition_type == InstanceConditionType::Ready && c.status == ConditionsStatus::False {
-            return format!("NOT READY — {}", c.message);
-        }
-    }
-
-    "Unknown".into()
-}
-
 #[derive(Serialize, Deserialize, Eq, PartialEq, Clone, Debug, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct InstanceCondition {
@@ -458,7 +426,7 @@ pub enum JobWaitOutcome {
     Completed {
         elapsed_secs: u64,
     },
-    /// First pod failure of the job. `job_uid` anchors log retrieval to that run.
+    /// First pod failure of the job. `job_uid` anchors log retrieval to that run (scan jobs).
     Failed {
         elapsed_secs: u64,
         job_uid: Option<String>,
@@ -478,11 +446,9 @@ pub enum DeleteWaitOutcome {
     Deleted {
         elapsed_secs: u64,
     },
-    /// The teardown job failed (first pod failure). `job_uid` anchors log retrieval
-    /// to that exact run, since the operator recreates the job in a retry loop.
+    /// The teardown job failed (first pod failure); its logs come from the diagnostic API.
     JobFailed {
         elapsed_secs: u64,
-        job_uid: Option<String>,
     },
     TimedOut {
         elapsed_secs: u64,

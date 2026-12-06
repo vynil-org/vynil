@@ -6,8 +6,9 @@ use crate::{
     AppState,
     auth::AuthInfo,
     mcp::JsonRpcResponse,
-    vynil::types::{
-        StorageCapability, VynilPackageRecommandation, VynilPackageRequirement, VynilPackageType,
+    vynil::{
+        diag::{DiagError, PackageEntry},
+        types::{StorageCapability, VynilPackageRecommandation, VynilPackageRequirement, VynilPackageType},
     },
 };
 
@@ -153,12 +154,13 @@ async fn build_package_info_output(
         let _ = writeln!(output, "Features: {features_str}");
     }
 
-    // Requirements
+    // Requirements (the installed instances are read once, through the diagnostic API)
     if !pkg.requirements.is_empty() {
+        let installed = state.vynil.diag().packages().await;
         output.push('\n');
         output.push_str("Requirements:\n");
         for req in &pkg.requirements {
-            let line = format_requirement(req, state).await;
+            let line = format_requirement(req, &installed);
             let _ = writeln!(output, "  {line}");
         }
     }
@@ -190,17 +192,20 @@ async fn build_package_info_output(
     output
 }
 
-/// Format a single requirement with satisfaction check.
-async fn format_requirement(req: &VynilPackageRequirement, state: &AppState) -> String {
+/// Format a single requirement with satisfaction check against the installed instances.
+fn format_requirement(
+    req: &VynilPackageRequirement,
+    installed: &Result<Vec<PackageEntry>, DiagError>,
+) -> String {
     match req {
         VynilPackageRequirement::SystemPackage { category, name } => {
-            check_system_instance(category, name, state).await
+            check_system_instance(category, name, installed)
         }
         VynilPackageRequirement::TenantPackage { category, name } => {
             format!("TenantPackage: {category}/{name} — check your tenant namespace")
         }
         VynilPackageRequirement::SystemService(name) | VynilPackageRequirement::TenantService(name) => {
-            check_service_instance(name, state).await
+            check_service_instance(name, installed)
         }
         VynilPackageRequirement::CustomResourceDefinition(name) => {
             format!("CustomResourceDefinition: {name} (skipped)")
@@ -236,21 +241,34 @@ async fn format_requirement(req: &VynilPackageRequirement, state: &AppState) -> 
     }
 }
 
-async fn check_system_instance(category: &str, name: &str, state: &AppState) -> String {
-    match state.vynil.list_system_instances(None).await {
-        Ok(instances) => {
-            let found = instances
-                .iter()
-                .find(|inst| inst.spec.category == category && inst.spec.package == name);
-            found.map_or_else(
-                || format!("\u{2717} SystemPackage: {category}/{name} — NOT INSTALLED (install this first)"),
-                |inst| {
-                    let inst_name = inst.metadata.name.as_deref().unwrap_or("?");
-                    let inst_ns = inst.metadata.namespace.as_deref().unwrap_or("?");
-                    format!("\u{2713} SystemPackage: {category}/{name} — installed ({inst_ns}/{inst_name})")
-                },
-            )
-        }
+/// Find an installed instance of `package` among the diagnostic inventory entries of `entry_kind`
+/// (`SystemInstance` / `ServiceInstance`). The inventory carries no category, so the match is on the
+/// package name only.
+fn find_installed<'a>(
+    installed: &'a [PackageEntry],
+    entry_kind: &str,
+    package: &str,
+) -> Option<&'a PackageEntry> {
+    installed
+        .iter()
+        .find(|p| p.kind == entry_kind && p.package == package)
+}
+
+fn check_system_instance(
+    category: &str,
+    name: &str,
+    installed: &Result<Vec<PackageEntry>, DiagError>,
+) -> String {
+    match installed {
+        Ok(entries) => find_installed(entries, "SystemInstance", name).map_or_else(
+            || format!("\u{2717} SystemPackage: {category}/{name} — NOT INSTALLED (install this first)"),
+            |inst| {
+                format!(
+                    "\u{2713} SystemPackage: {category}/{name} — installed ({}/{})",
+                    inst.namespace, inst.name
+                )
+            },
+        ),
         Err(e) => {
             tracing::error!(err = %e, "failed to list system instances for requirement check");
             format!("SystemPackage: {category}/{name} — unable to check ({e})")
@@ -258,19 +276,17 @@ async fn check_system_instance(category: &str, name: &str, state: &AppState) -> 
     }
 }
 
-async fn check_service_instance(name: &str, state: &AppState) -> String {
-    match state.vynil.list_service_instances(None).await {
-        Ok(instances) => {
-            let found = instances.iter().find(|inst| inst.spec.package == name);
-            found.map_or_else(
-                || format!("\u{2717} Service: {name} — NOT INSTALLED"),
-                |inst| {
-                    let inst_name = inst.metadata.name.as_deref().unwrap_or("?");
-                    let inst_ns = inst.metadata.namespace.as_deref().unwrap_or("?");
-                    format!("\u{2713} Service: {name} — installed ({inst_ns}/{inst_name})")
-                },
-            )
-        }
+fn check_service_instance(name: &str, installed: &Result<Vec<PackageEntry>, DiagError>) -> String {
+    match installed {
+        Ok(entries) => find_installed(entries, "ServiceInstance", name).map_or_else(
+            || format!("\u{2717} Service: {name} — NOT INSTALLED"),
+            |inst| {
+                format!(
+                    "\u{2713} Service: {name} — installed ({}/{})",
+                    inst.namespace, inst.name
+                )
+            },
+        ),
         Err(e) => {
             tracing::error!(err = %e, "failed to list service instances for requirement check");
             format!("Service: {name} — unable to check ({e})")
@@ -337,6 +353,42 @@ mod tests {
     fn name_matches_bare_name_and_full_name() {
         assert!(name_matches("vaultwarden", "apps", "vaultwarden"));
         assert!(name_matches("apps/vaultwarden", "apps", "vaultwarden"));
+    }
+
+    fn entry(kind: &str, package: &str) -> PackageEntry {
+        PackageEntry {
+            kind: kind.into(),
+            namespace: "ns".into(),
+            name: "inst".into(),
+            package: package.into(),
+            tag: None,
+            ready: true,
+        }
+    }
+
+    #[test]
+    fn requirements_are_checked_against_the_diagnostic_inventory() {
+        let installed = Ok(vec![
+            entry("SystemInstance", "longhorn"),
+            entry("ServiceInstance", "pg"),
+        ]);
+        assert_eq!(
+            check_system_instance("storage", "longhorn", &installed),
+            "\u{2713} SystemPackage: storage/longhorn — installed (ns/inst)"
+        );
+        assert!(check_system_instance("storage", "pg", &installed).contains("NOT INSTALLED"));
+        assert_eq!(
+            check_service_instance("pg", &installed),
+            "\u{2713} Service: pg — installed (ns/inst)"
+        );
+        assert!(check_service_instance("longhorn", &installed).contains("NOT INSTALLED"));
+    }
+
+    #[test]
+    fn requirement_check_failure_is_reported_not_fatal() {
+        let installed = Err(DiagError::Disabled("DIAG-007".into()));
+        let line = check_service_instance("pg", &installed);
+        assert!(line.starts_with("Service: pg — unable to check"), "{line}");
     }
 
     #[test]

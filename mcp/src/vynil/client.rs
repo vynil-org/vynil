@@ -7,9 +7,12 @@ use kube::{
 };
 use serde_json::Value;
 
-use super::types::{
-    DeleteWaitOutcome, InstanceCondition, JobRun, JobStatus, JobWaitOutcome, JukeBox, ServiceInstance,
-    SystemInstance, TenantInstance,
+use super::{
+    diag::DiagClient,
+    types::{
+        DeleteWaitOutcome, JobRun, JobStatus, JobWaitOutcome, JukeBox, ServiceInstance, SystemInstance,
+        TenantInstance,
+    },
 };
 
 pub struct VynilClient {
@@ -52,6 +55,13 @@ impl VynilClient {
         }
     }
 
+    /// Client of the diagnostic API (`vynil-server`) over the same kube client: the identity that is
+    /// authorized and scrubbed against is the one of this client.
+    #[must_use]
+    pub fn diag(&self) -> DiagClient {
+        DiagClient::new(self.client.clone(), self.vynil_namespace.clone())
+    }
+
     /// Clone of the underlying kube client, for callers needing raw API access
     /// (e.g. the self-signed JWT bootstrap reading/writing Secrets).
     #[must_use]
@@ -67,75 +77,6 @@ impl VynilClient {
     pub async fn list_jukeboxes(&self) -> Result<Vec<JukeBox>> {
         let api: Api<JukeBox> = Api::all(self.client.clone());
         Ok(api.list(&ListParams::default()).await?.items)
-    }
-
-    /// List tenant instances, optionally scoped to a namespace.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the Kubernetes API call fails.
-    pub async fn list_tenant_instances(&self, ns: Option<&str>) -> Result<Vec<TenantInstance>> {
-        let api: Api<TenantInstance> = ns.map_or_else(
-            || Api::all(self.client.clone()),
-            |n| Api::namespaced(self.client.clone(), n),
-        );
-        Ok(api.list(&ListParams::default()).await?.items)
-    }
-
-    /// List system instances, optionally scoped to a namespace.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the Kubernetes API call fails.
-    pub async fn list_system_instances(&self, ns: Option<&str>) -> Result<Vec<SystemInstance>> {
-        let api: Api<SystemInstance> = ns.map_or_else(
-            || Api::all(self.client.clone()),
-            |n| Api::namespaced(self.client.clone(), n),
-        );
-        Ok(api.list(&ListParams::default()).await?.items)
-    }
-
-    /// List service instances, optionally scoped to a namespace.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the Kubernetes API call fails.
-    pub async fn list_service_instances(&self, ns: Option<&str>) -> Result<Vec<ServiceInstance>> {
-        let api: Api<ServiceInstance> = ns.map_or_else(
-            || Api::all(self.client.clone()),
-            |n| Api::namespaced(self.client.clone(), n),
-        );
-        Ok(api.list(&ListParams::default()).await?.items)
-    }
-
-    /// Get a tenant instance by name and namespace.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the Kubernetes API call fails.
-    pub async fn get_tenant_instance(&self, name: &str, ns: &str) -> Result<Option<TenantInstance>> {
-        let api: Api<TenantInstance> = Api::namespaced(self.client.clone(), ns);
-        Ok(api.get_opt(name).await?)
-    }
-
-    /// Get a system instance by name and namespace.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the Kubernetes API call fails.
-    pub async fn get_system_instance(&self, name: &str, ns: &str) -> Result<Option<SystemInstance>> {
-        let api: Api<SystemInstance> = Api::namespaced(self.client.clone(), ns);
-        Ok(api.get_opt(name).await?)
-    }
-
-    /// Get a service instance by name and namespace.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the Kubernetes API call fails.
-    pub async fn get_service_instance(&self, name: &str, ns: &str) -> Result<Option<ServiceInstance>> {
-        let api: Api<ServiceInstance> = Api::namespaced(self.client.clone(), ns);
-        Ok(api.get_opt(name).await?)
     }
 
     /// Upsert an instance via Server-Side Apply.
@@ -208,63 +149,6 @@ impl VynilClient {
         }
     }
 
-    /// Fetch logs from the install job for an instance.
-    /// Jobs are in `vynil_namespace`, named `{kind}--{instance_ns}--{instance_name}`.
-    /// Returns lines from the most recent pod of that job (only that pod is read; a failed pod is not
-    /// given priority).
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the Kubernetes API call fails.
-    pub async fn get_install_job_logs(
-        &self,
-        kind: &str,
-        instance_name: &str,
-        instance_ns: &str,
-    ) -> Result<Vec<String>> {
-        use k8s_openapi::api::{batch::v1::Job, core::v1::Pod};
-
-        let job_name = Self::install_job_name(kind, instance_ns, instance_name);
-        let job_api: Api<Job> = Api::namespaced(self.client.clone(), &self.vynil_namespace);
-
-        // Check the job exists
-        if job_api.get_opt(&job_name).await?.is_none() {
-            return Ok(vec![]);
-        }
-
-        // Find the pods for this job
-        let pod_api: Api<Pod> = Api::namespaced(self.client.clone(), &self.vynil_namespace);
-        let lp = ListParams::default().labels(&format!("job-name={job_name}"));
-        let pods = pod_api.list(&lp).await?;
-
-        // Pick the most recent pod (no special handling of failed pods)
-        let pod = pods.items.into_iter().max_by_key(|p| {
-            p.metadata
-                .creation_timestamp
-                .as_ref()
-                .map(|t| t.0)
-                .unwrap_or_default()
-        });
-
-        let Some(pod) = pod else {
-            return Ok(vec![]);
-        };
-        let pod_name = pod.metadata.name.unwrap_or_default();
-
-        let lp = LogParams {
-            tail_lines: Some(50),
-            ..Default::default()
-        };
-        let logs = match pod_api.logs(&pod_name, &lp).await {
-            Ok(logs) => logs,
-            Err(e) => {
-                tracing::warn!(pod = %pod_name, err = %e, "failed to fetch pod logs for install job");
-                String::new()
-            }
-        };
-        Ok(logs.lines().map(std::string::ToString::to_string).collect())
-    }
-
     /// Fetch log lines from the pod of a *specific* Job run, identified by the Job's
     /// uid. Filtering by controller-uid ensures we read the failed run's pod and not a
     /// pod from a job the operator recreated under the same name during its retry loop.
@@ -319,46 +203,6 @@ impl VynilClient {
         Ok(logs.lines().map(std::string::ToString::to_string).collect())
     }
 
-    /// Fetch recent log lines from the Vynil controller that mention this instance.
-    /// Looks for pods labeled `app.kubernetes.io/name=vynil` in `vynil_namespace`.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the Kubernetes API call fails.
-    pub async fn get_controller_logs(&self, instance_name: &str, instance_ns: &str) -> Result<Vec<String>> {
-        use k8s_openapi::api::core::v1::Pod;
-
-        let pod_api: Api<Pod> = Api::namespaced(self.client.clone(), &self.vynil_namespace);
-        let lp = ListParams::default().labels("app.kubernetes.io/name=vynil");
-        let pods = pod_api.list(&lp).await?;
-
-        let mut results = vec![];
-        for pod in pods.items {
-            let Some(pod_name) = pod.metadata.name else {
-                continue;
-            };
-            let log_params = LogParams {
-                tail_lines: Some(200),
-                ..Default::default()
-            };
-            let logs = match pod_api.logs(&pod_name, &log_params).await {
-                Ok(logs) => logs,
-                Err(e) => {
-                    tracing::warn!(pod = %pod_name, err = %e, "failed to fetch controller pod logs");
-                    String::new()
-                }
-            };
-            let filter = format!("{instance_ns}/{instance_name}");
-            let alt_filter = instance_name.to_string();
-            for line in logs.lines() {
-                if line.contains(&filter) || line.contains(&alt_filter) {
-                    results.push(line.to_string());
-                }
-            }
-        }
-        Ok(results)
-    }
-
     /// Get the tenant label key (configurable via `TENANT_LABEL` env, default vynil.solidite.fr/tenant).
     #[must_use]
     pub fn tenant_label_key() -> String {
@@ -378,38 +222,6 @@ impl VynilClient {
         Ok(namespace
             .and_then(|n| n.metadata.labels)
             .is_some_and(|labels| labels.contains_key(&label_key)))
-    }
-
-    /// Fetch Warning events in a namespace for objects whose name contains the instance name.
-    /// Returns formatted lines like "Warning Reason — ObjectKind/ObjectName: Message".
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the Kubernetes API call fails.
-    pub async fn get_warning_events(&self, instance_name: &str, ns: &str) -> Result<Vec<String>> {
-        use k8s_openapi::api::core::v1::Event;
-
-        let event_api: Api<Event> = Api::namespaced(self.client.clone(), ns);
-        let events = event_api.list(&ListParams::default()).await?;
-
-        let mut results = vec![];
-        for event in events.items {
-            let Some(ref typ) = event.type_ else {
-                continue;
-            };
-            if typ != "Warning" {
-                continue;
-            }
-            let object_name = event.involved_object.name.as_deref().unwrap_or("").to_string();
-            if !object_name.contains(instance_name) {
-                continue;
-            }
-            let kind = event.involved_object.kind.as_deref().unwrap_or("?").to_string();
-            let reason = event.reason.as_deref().unwrap_or("?").to_string();
-            let message = event.message.as_deref().unwrap_or("").to_string();
-            results.push(format!("Warning {reason} — {kind}/{object_name}: {message}"));
-        }
-        Ok(results)
     }
 
     /// Get a `JukeBox` by name. Returns None if not found.
@@ -562,40 +374,20 @@ impl VynilClient {
     /// Returns an error if the Kubernetes API call fails.
     pub async fn instance_exists(&self, kind: &str, name: &str, ns: &str) -> Result<bool> {
         match kind {
-            "tenant" => Ok(self.get_tenant_instance(name, ns).await?.is_some()),
-            "system" => Ok(self.get_system_instance(name, ns).await?.is_some()),
-            "service" => Ok(self.get_service_instance(name, ns).await?.is_some()),
+            "tenant" => Ok(Api::<TenantInstance>::namespaced(self.client.clone(), ns)
+                .get_opt(name)
+                .await?
+                .is_some()),
+            "system" => Ok(Api::<SystemInstance>::namespaced(self.client.clone(), ns)
+                .get_opt(name)
+                .await?
+                .is_some()),
+            "service" => Ok(Api::<ServiceInstance>::namespaced(self.client.clone(), ns)
+                .get_opt(name)
+                .await?
+                .is_some()),
             _ => Ok(false),
         }
-    }
-
-    /// Get the conditions for an instance regardless of kind.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the Kubernetes API call fails.
-    pub async fn get_instance_conditions(
-        &self,
-        kind: &str,
-        name: &str,
-        ns: &str,
-    ) -> Result<Option<Vec<InstanceCondition>>> {
-        let conditions = match kind {
-            "tenant" => {
-                let inst = self.get_tenant_instance(name, ns).await?;
-                inst.and_then(|i| i.status.map(|s| s.conditions))
-            }
-            "system" => {
-                let inst = self.get_system_instance(name, ns).await?;
-                inst.and_then(|i| i.status.map(|s| s.conditions))
-            }
-            "service" => {
-                let inst = self.get_service_instance(name, ns).await?;
-                inst.and_then(|i| i.status.map(|s| s.conditions))
-            }
-            _ => None,
-        };
-        Ok(conditions)
     }
 
     /// Wait for an instance deletion to settle, watching two signals concurrently:
@@ -644,7 +436,6 @@ impl VynilClient {
             {
                 return DeleteWaitOutcome::JobFailed {
                     elapsed_secs: start.elapsed().as_secs(),
-                    job_uid: run.uid,
                 };
             }
 
@@ -755,6 +546,12 @@ mod tests {
             .await
             .expect_err("unknown kind must be rejected");
         assert!(err.to_string().contains("bogus"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn diag_client_is_built_without_network() {
+        let debug = format!("{:?}", offline_client().diag());
+        assert!(debug.contains("vynil-system"), "{debug}");
     }
 
     #[test]

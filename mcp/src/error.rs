@@ -9,6 +9,8 @@
 /// | Code  | RPC code | Meaning                                  |
 /// |-------|----------|------------------------------------------|
 /// | VMP-101 | -32603 | Kubernetes API error (cluster unreachable, permission denied, etc.) |
+/// | VMP-102 | -32603 | Diagnostic API unavailable or item disabled |
+/// | VMP-103 | -32603 | Diagnostic API denied the MCP identity   |
 /// | VMP-201 | -32602 | Invalid or missing parameter             |
 /// | VMP-202 | -32602 | Resource not found                       |
 /// | VMP-204 | -32602 | Instance not found (delete)              |

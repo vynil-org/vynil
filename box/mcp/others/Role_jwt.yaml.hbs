@@ -1,13 +1,23 @@
-{{#if (and (ctx_have_crd this "certificates.cert-manager.io") (ctx_have_crd this "issuers.cert-manager.io"))}}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   name: "{{instance.appslug}}-jwt"
 rules:
-- apiGroups:
-  - ''
-  resources:
-  - secrets
-  verbs: ["get", "create", "patch"]
-{{/if}}
+- apiGroups: [""]
+  resources: ["secrets"]
+  verbs: ["get"]
+  resourceNames:
+  - "{{instance.appslug}}-token-signer"
+  - "{{instance.appslug}}-token-admin"
+  - "{{instance.appslug}}-token-read"
+- apiGroups: [""]
+  resources: ["secrets"]
+  verbs: ["patch"]
+  resourceNames:
+  - "{{instance.appslug}}-token-admin"
+  - "{{instance.appslug}}-token-read"
+# create ne peut pas être restreint par resourceNames
+- apiGroups: [""]
+  resources: ["secrets"]
+  verbs: ["create"]

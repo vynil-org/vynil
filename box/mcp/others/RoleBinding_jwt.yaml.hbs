@@ -1,4 +1,3 @@
-{{#if (and (ctx_have_crd this "certificates.cert-manager.io") (ctx_have_crd this "issuers.cert-manager.io"))}}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -12,4 +11,3 @@ subjects:
 - kind: ServiceAccount
   name: {{instance.appslug}}
   namespace: {{ instance.namespace }}
-{{/if}}

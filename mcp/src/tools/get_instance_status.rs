@@ -6,7 +6,10 @@ use crate::{
     AppState,
     auth::AuthInfo,
     mcp::JsonRpcResponse,
-    vynil::types::{ConditionsStatus, InstanceCondition, InstanceConditionType, Published},
+    vynil::{
+        diag::{ChildState, DiagClient, DiagError, conditions_from_state},
+        types::{ConditionsStatus, InstanceCondition, InstanceConditionType, Published},
+    },
 };
 
 pub async fn call(id: Option<Value>, params: Value, state: &AppState, _auth: &AuthInfo) -> JsonRpcResponse {
@@ -32,7 +35,8 @@ pub async fn call(id: Option<Value>, params: Value, state: &AppState, _auth: &Au
         None => return JsonRpcResponse::err(id, -32602, "VMP-201: Missing required parameter: 'kind'."),
     };
 
-    // Fetch the instance
+    // Read the instance through the diagnostic API
+    let diag = state.vynil.diag();
     let InstanceView {
         kind_label,
         conditions,
@@ -42,7 +46,7 @@ pub async fn call(id: Option<Value>, params: Value, state: &AppState, _auth: &Au
         category,
         jukebox,
         options,
-    } = match fetch_instance(state, &kind, &name, &namespace).await {
+    } = match fetch_instance(&diag, &kind, &name, &namespace).await {
         Ok(view) => view,
         Err(msg) => return JsonRpcResponse::tool_err(id, msg),
     };
@@ -98,75 +102,111 @@ pub async fn call(id: Option<Value>, params: Value, state: &AppState, _auth: &Au
     }
 
     if has_false_condition {
-        append_diagnostics(&mut output, state, &kind, &name, &namespace).await;
+        append_diagnostics(
+            &mut output,
+            &diag,
+            &state.vynil.vynil_namespace,
+            &kind,
+            &name,
+            &namespace,
+        )
+        .await;
     }
 
     JsonRpcResponse::tool_ok(id, output)
 }
 
-/// Append install job logs, controller logs and warning events (used when a condition is False).
-async fn append_diagnostics(output: &mut String, state: &AppState, kind: &str, name: &str, namespace: &str) {
-    // Install job logs section (only if there's a False condition)
-    {
-        let job_logs = match state.vynil.get_install_job_logs(kind, name, namespace).await {
-            Ok(logs) => logs,
-            Err(e) => {
-                tracing::error!(err = %e, "failed to fetch install job logs");
-                vec![]
-            }
-        };
-        if !job_logs.is_empty() {
-            let job_name = format!("{kind}--{namespace}--{name}");
-            output.push('\n');
-            let _ = writeln!(
-                output,
-                "Install job logs ({job_name} in {})",
-                state.vynil.vynil_namespace
-            );
-            for line in &job_logs {
-                let _ = writeln!(output, "  {line}");
-            }
+/// Log the failure of a diagnostic read and turn it into an optional text: a section whose read fails
+/// is omitted from the report.
+fn section_text(what: &str, result: Result<String, DiagError>) -> Option<String> {
+    match result {
+        Ok(text) if !text.trim().is_empty() => Some(text),
+        Ok(_) => None,
+        Err(e) => {
+            tracing::error!(err = %e, "failed to fetch {what}");
+            None
         }
+    }
+}
+
+/// Append the install job logs, the operator lines, the workload logs and the children that are not
+/// healthy (used when a condition is False). The diagnostic server already scrubbed every secret.
+async fn append_diagnostics(
+    output: &mut String,
+    diag: &DiagClient,
+    vynil_namespace: &str,
+    kind: &str,
+    name: &str,
+    namespace: &str,
+) {
+    if let Some(logs) = section_text("agent log", diag.agent_log(kind, namespace, name).await) {
+        output.push('\n');
+        let _ = writeln!(
+            output,
+            "Install job logs ({kind}--{namespace}--{name} in {vynil_namespace})"
+        );
+        let _ = writeln!(output, "{}", super::format_job_logs(&super::log_lines(&logs)));
     }
 
-    // Controller logs section (only if there's a False condition)
-    {
-        let ctrl_logs = match state.vynil.get_controller_logs(name, namespace).await {
-            Ok(logs) => logs,
-            Err(e) => {
-                tracing::error!(err = %e, "failed to fetch controller logs");
-                vec![]
-            }
-        };
-        if !ctrl_logs.is_empty() {
-            output.push('\n');
-            let _ = writeln!(output, "Controller logs (lines mentioning {namespace}/{name})");
-            for line in &ctrl_logs {
-                let _ = writeln!(output, "  {line}");
-            }
-        }
+    if let Some(logs) = section_text("operator log", diag.operator_log(kind, namespace, name).await) {
+        output.push('\n');
+        let _ = writeln!(output, "Controller logs (lines mentioning {namespace}/{name})");
+        let _ = writeln!(output, "{}", super::format_job_logs(&super::log_lines(&logs)));
     }
 
-    // Warning events section (only if there's a False condition)
-    {
-        let warning_events = match state.vynil.get_warning_events(name, namespace).await {
-            Ok(events) => events,
-            Err(e) => {
-                tracing::error!(err = %e, "failed to fetch warning events");
-                vec![]
-            }
-        };
-        if !warning_events.is_empty() {
-            output.push('\n');
-            let _ = writeln!(
-                output,
-                "Warning events in namespace \"{namespace}\" (objects matching \"{name}\")"
-            );
-            for line in &warning_events {
-                let _ = writeln!(output, "  {line}");
+    if let Some(logs) = section_text("child logs", diag.child_logs(kind, namespace, name).await) {
+        output.push('\n');
+        let _ = writeln!(output, "Workload logs (children of {namespace}/{name})");
+        let _ = writeln!(output, "{}", super::format_job_logs(&super::log_lines(&logs)));
+    }
+
+    match diag.children(kind, namespace, name).await {
+        Ok(children) => {
+            let problems = children_problems(&children);
+            if !problems.is_empty() {
+                output.push('\n');
+                let _ = writeln!(output, "Children not healthy (live state of {namespace}/{name})");
+                for line in &problems {
+                    let _ = writeln!(output, "  {line}");
+                }
             }
         }
+        Err(e) => tracing::error!(err = %e, "failed to fetch children"),
     }
+}
+
+/// One line per child that is missing or not fully available, from its live object.
+fn children_problems(children: &[ChildState]) -> Vec<String> {
+    children
+        .iter()
+        .filter_map(|c| {
+            let label = format!("{}/{}", c.child.kind, c.child.name);
+            let Some(state) = c.state.as_ref() else {
+                return Some(format!("{label} — not found or unreadable"));
+            };
+            let count = |path: &str| state.pointer(path).and_then(Value::as_u64);
+            let (desired, ready) = match c.child.kind.as_str() {
+                "Deployment" | "StatefulSet" | "ReplicaSet" => (
+                    count("/spec/replicas").or_else(|| count("/status/replicas")),
+                    count("/status/readyReplicas"),
+                ),
+                "DaemonSet" => (
+                    count("/status/desiredNumberScheduled"),
+                    count("/status/numberReady"),
+                ),
+                "Job" => {
+                    return count("/status/failed")
+                        .filter(|f| *f > 0)
+                        .map(|f| format!("{label} — {f} failed pod(s)"));
+                }
+                _ => (None, None),
+            };
+            let ready = ready.unwrap_or(0);
+            desired
+                .filter(|d| ready < *d)
+                .map(|d| format!("{label} — ready {ready}/{d}"))
+        })
+        .collect()
 }
 
 /// The kind-independent fields of an instance needed to render its status.
@@ -189,75 +229,57 @@ fn not_found_message(kind_label: &str, name: &str, namespace: &str) -> String {
     )
 }
 
-/// User-facing message when the cluster query fails.
-fn query_failed_message(kind: &str, e: &impl std::fmt::Display) -> String {
-    tracing::error!(err = %e, "failed to get {kind} instance");
-    format!(
-        "VMP-101: Failed to query the cluster for instance status: {e}\n\
-         Check that the MCP server has access to the Kubernetes API and try again."
-    )
+/// The label of the CRD of an instance `kind`.
+fn kind_label(kind: &str) -> &'static str {
+    match kind {
+        "tenant" => "TenantInstance",
+        "system" => "SystemInstance",
+        _ => "ServiceInstance",
+    }
 }
 
-/// Fetch the instance of the given kind and flatten it into an [`InstanceView`].
+/// Flatten the scrubbed stored object of an instance into an [`InstanceView`]. Published services are
+/// only read for `tenant` and `service`.
+fn instance_view(kind: &str, state: &Value) -> InstanceView {
+    let text = |path: &str, default: &str| {
+        state
+            .pointer(path)
+            .and_then(Value::as_str)
+            .map_or_else(|| default.to_string(), str::to_string)
+    };
+    let services = if kind == "system" {
+        None
+    } else {
+        state
+            .pointer("/status/services")
+            .and_then(|s| serde_json::from_value::<Vec<Published>>(s.clone()).ok())
+    };
+    InstanceView {
+        kind_label: kind_label(kind),
+        conditions: conditions_from_state(state),
+        tag: text("/status/tag", "?"),
+        services,
+        package: text("/spec/package", "?"),
+        category: text("/spec/category", "?"),
+        jukebox: text("/spec/jukebox", "?"),
+        options: state.pointer("/spec/options").and_then(Value::as_object).cloned(),
+    }
+}
+
+/// Read the instance of the given kind from the diagnostic API and flatten it into an [`InstanceView`].
 /// `Err` carries the user-facing error message.
 async fn fetch_instance(
-    state: &AppState,
+    diag: &DiagClient,
     kind: &str,
     name: &str,
     namespace: &str,
 ) -> Result<InstanceView, String> {
-    match kind {
-        "tenant" => match state.vynil.get_tenant_instance(name, namespace).await {
-            Ok(Some(inst)) => {
-                let st = inst.status.as_ref();
-                Ok(InstanceView {
-                    kind_label: "TenantInstance",
-                    conditions: st.map(|s| s.conditions.clone()).unwrap_or_default(),
-                    tag: st.and_then(|s| s.tag.clone()).unwrap_or_else(|| "?".into()),
-                    services: st.and_then(|s| s.services.clone()),
-                    package: inst.spec.package,
-                    category: inst.spec.category,
-                    jukebox: inst.spec.jukebox,
-                    options: inst.spec.options,
-                })
-            }
-            Ok(None) => Err(not_found_message("TenantInstance", name, namespace)),
-            Err(e) => Err(query_failed_message("tenant", &e)),
-        },
-        "system" => match state.vynil.get_system_instance(name, namespace).await {
-            Ok(Some(inst)) => {
-                let st = inst.status.as_ref();
-                Ok(InstanceView {
-                    kind_label: "SystemInstance",
-                    conditions: st.map(|s| s.conditions.clone()).unwrap_or_default(),
-                    tag: st.and_then(|s| s.tag.clone()).unwrap_or_else(|| "?".into()),
-                    services: None,
-                    package: inst.spec.package,
-                    category: inst.spec.category,
-                    jukebox: inst.spec.jukebox,
-                    options: inst.spec.options,
-                })
-            }
-            Ok(None) => Err(not_found_message("SystemInstance", name, namespace)),
-            Err(e) => Err(query_failed_message("system", &e)),
-        },
-        _ => match state.vynil.get_service_instance(name, namespace).await {
-            Ok(Some(inst)) => {
-                let st = inst.status.as_ref();
-                Ok(InstanceView {
-                    kind_label: "ServiceInstance",
-                    conditions: st.map(|s| s.conditions.clone()).unwrap_or_default(),
-                    tag: st.and_then(|s| s.tag.clone()).unwrap_or_else(|| "?".into()),
-                    services: st.and_then(|s| s.services.clone()),
-                    package: inst.spec.package,
-                    category: inst.spec.category,
-                    jukebox: inst.spec.jukebox,
-                    options: inst.spec.options,
-                })
-            }
-            Ok(None) => Err(not_found_message("ServiceInstance", name, namespace)),
-            Err(e) => Err(query_failed_message("service", &e)),
-        },
+    match diag.state(kind, namespace, name).await {
+        Ok(state) => Ok(instance_view(kind, &state)),
+        Err(DiagError::NotFound(_) | DiagError::InvalidName(_)) => {
+            Err(not_found_message(kind_label(kind), name, namespace))
+        }
+        Err(e) => Err(super::diag_failure_message("reading the instance status", &e)),
     }
 }
 
@@ -380,6 +402,99 @@ mod tests {
         format_conditions(&mut out, &present, &get_expected_condition_types("system"));
         assert!(out.contains("  ✓ Ready\n"), "{out}");
         assert!(out.contains("  · SystemApplied (pending)\n"), "{out}");
+    }
+
+    fn state_doc() -> Value {
+        serde_json::json!({
+            "apiVersion": "vynil.solidite.fr/v1",
+            "kind": "ServiceInstance",
+            "spec": {"jukebox": "jb", "category": "apps", "package": "pg", "options": {"size": "10Gi"}},
+            "status": {
+                "tag": "1.4",
+                "conditions": [
+                    {"lastTransitionTime": null, "message": "", "type": "Ready", "status": "True", "generation": 1}
+                ],
+                "services": [{"key": "web", "tenant": null, "service": {"fqdn": "pg.example.com", "port": 443}, "definition": null}]
+            }
+        })
+    }
+
+    #[test]
+    fn instance_view_reads_spec_status_and_options_from_state() {
+        let view = instance_view("service", &state_doc());
+        assert_eq!(view.kind_label, "ServiceInstance");
+        assert_eq!((view.category.as_str(), view.package.as_str()), ("apps", "pg"));
+        assert_eq!((view.jukebox.as_str(), view.tag.as_str()), ("jb", "1.4"));
+        assert_eq!(view.conditions.len(), 1);
+        assert_eq!(view.options.expect("options")["size"], "10Gi");
+        assert_eq!(view.services.expect("services").len(), 1);
+    }
+
+    #[test]
+    fn instance_view_ignores_services_of_a_system_instance() {
+        assert!(instance_view("system", &state_doc()).services.is_none());
+    }
+
+    #[test]
+    fn instance_view_without_status_has_no_condition_and_unknown_tag() {
+        let view = instance_view("tenant", &serde_json::json!({"spec": {"package": "p"}}));
+        assert_eq!(view.kind_label, "TenantInstance");
+        assert_eq!(view.conditions.len(), 0);
+        assert_eq!(view.tag, "?");
+        assert_eq!(view.package, "p");
+        assert_eq!(view.jukebox, "?");
+    }
+
+    fn child(kind: &str, state: Option<Value>) -> ChildState {
+        ChildState {
+            child: crate::vynil::diag::ChildRef {
+                kind: kind.into(),
+                name: "web".into(),
+                namespace: None,
+            },
+            state,
+        }
+    }
+
+    #[test]
+    fn children_problems_report_missing_and_unready_children_only() {
+        let children = [
+            child("Deployment", None),
+            child(
+                "Deployment",
+                Some(serde_json::json!({"spec": {"replicas": 3}, "status": {"readyReplicas": 1}})),
+            ),
+            child(
+                "StatefulSet",
+                Some(serde_json::json!({"spec": {"replicas": 2}, "status": {"readyReplicas": 2}})),
+            ),
+            child(
+                "DaemonSet",
+                Some(serde_json::json!({"status": {"desiredNumberScheduled": 4, "numberReady": 3}})),
+            ),
+            child("Job", Some(serde_json::json!({"status": {"failed": 2}}))),
+            child("Service", Some(serde_json::json!({}))),
+        ];
+        assert_eq!(children_problems(&children), vec![
+            "Deployment/web — not found or unreadable".to_string(),
+            "Deployment/web — ready 1/3".to_string(),
+            "DaemonSet/web — ready 3/4".to_string(),
+            "Job/web — 2 failed pod(s)".to_string(),
+        ]);
+    }
+
+    #[test]
+    fn diagnostic_section_failures_are_omitted() {
+        assert_eq!(section_text("x", Ok("line".into())), Some("line".into()));
+        assert_eq!(section_text("x", Ok("  \n".into())), None);
+        assert_eq!(section_text("x", Err(DiagError::Other("boom".into()))), None);
+    }
+
+    #[test]
+    fn not_found_points_to_list_instances() {
+        let msg = not_found_message("TenantInstance", "n", "ns");
+        assert!(msg.starts_with("VMP-202"), "{msg}");
+        assert!(msg.contains("list_instances"), "{msg}");
     }
 
     #[test]

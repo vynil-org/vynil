@@ -10,6 +10,7 @@ use crate::{
     mcp::JsonRpcResponse,
     vynil::{
         client::VynilClient,
+        diag::conditions_from_state,
         types::{ConditionsStatus, JobWaitOutcome},
     },
 };
@@ -65,77 +66,77 @@ const FORCE_REINSTALL_ANNOTATION: &str = "vynil.solidite.fr/force-reinstall";
 /// Parse and validate the JSON parameters for the upsert operation.
 ///
 /// Returns an error response if any required parameter is missing or invalid.
-fn parse_upsert_params(id: Option<Value>, params: &Value) -> Result<UpsertParams, JsonRpcResponse> {
+fn parse_upsert_params(id: Option<Value>, params: &Value) -> Result<UpsertParams, Box<JsonRpcResponse>> {
     let kind = match params.get("kind").and_then(|v| v.as_str()) {
         Some(k) if ["tenant", "system", "service"].contains(&k) => k.to_string(),
         Some(_) => {
-            return Err(JsonRpcResponse::err(
+            return Err(Box::new(JsonRpcResponse::err(
                 id,
                 -32602,
                 "VMP-201: Invalid kind. Must be one of: 'tenant', 'system', 'service'.",
-            ));
+            )));
         }
         None => {
-            return Err(JsonRpcResponse::err(
+            return Err(Box::new(JsonRpcResponse::err(
                 id,
                 -32602,
                 "VMP-201: Missing required parameter: 'kind'.",
-            ));
+            )));
         }
     };
 
     let name = match params.get("name").and_then(|v| v.as_str()) {
         Some(n) => n.to_string(),
         None => {
-            return Err(JsonRpcResponse::err(
+            return Err(Box::new(JsonRpcResponse::err(
                 id,
                 -32602,
                 "VMP-201: 'name' parameter required",
-            ));
+            )));
         }
     };
 
     let namespace = match params.get("namespace").and_then(|v| v.as_str()) {
         Some(n) => n.to_string(),
         None => {
-            return Err(JsonRpcResponse::err(
+            return Err(Box::new(JsonRpcResponse::err(
                 id,
                 -32602,
                 "VMP-201: 'namespace' parameter required",
-            ));
+            )));
         }
     };
 
     let jukebox = match params.get("jukebox").and_then(|v| v.as_str()) {
         Some(j) => j.to_string(),
         None => {
-            return Err(JsonRpcResponse::err(
+            return Err(Box::new(JsonRpcResponse::err(
                 id,
                 -32602,
                 "VMP-201: 'jukebox' parameter required",
-            ));
+            )));
         }
     };
 
     let category = match params.get("category").and_then(|v| v.as_str()) {
         Some(c) => c.to_string(),
         None => {
-            return Err(JsonRpcResponse::err(
+            return Err(Box::new(JsonRpcResponse::err(
                 id,
                 -32602,
                 "VMP-201: 'category' parameter required",
-            ));
+            )));
         }
     };
 
     let package = match params.get("package").and_then(|v| v.as_str()) {
         Some(p) => p.to_string(),
         None => {
-            return Err(JsonRpcResponse::err(
+            return Err(Box::new(JsonRpcResponse::err(
                 id,
                 -32602,
                 "VMP-201: 'package' parameter required",
-            ));
+            )));
         }
     };
 
@@ -188,28 +189,28 @@ fn tenant_label_gate(
     id: Option<Value>,
     namespace: &str,
     check: anyhow::Result<bool>,
-) -> Result<(), JsonRpcResponse> {
+) -> Result<(), Box<JsonRpcResponse>> {
     match check {
         Ok(true) => Ok(()),
         Ok(false) => {
             tracing::warn!("namespace missing tenant label for TenantInstance");
-            Err(JsonRpcResponse::err(
+            Err(Box::new(JsonRpcResponse::err(
                 id,
                 -32602,
                 format!(
                     "VMP-205: Cannot install TenantInstance in namespace \"{namespace}\": namespace does not have the tenant label.\nThe tenant label key is: vynil.solidite.fr/tenant (or TENANT_LABEL env var on the cluster).\nLabel the namespace first, or use a namespace that already has this label.\nUse list_instances to see existing tenant namespaces."
                 ),
-            ))
+            )))
         }
         Err(e) => {
             tracing::error!(err = %e, "failed to check namespace tenant label");
-            Err(JsonRpcResponse::tool_err(
+            Err(Box::new(JsonRpcResponse::tool_err(
                 id,
                 format!(
                     "VMP-101: Failed to check the tenant label of namespace \"{namespace}\": {e}\n\
                      Check that the MCP server has access to the Kubernetes API and try again."
                 ),
-            ))
+            )))
         }
     }
 }
@@ -271,26 +272,26 @@ async fn apply_force_reinstall_or_spec(
 /// Verify the package exists in the specified jukebox.
 ///
 /// Returns `Ok(())` if found, `Err` with the response to return to the caller if not.
-async fn check_package_response(state: &AppState, parsed: &UpsertParams) -> Result<(), JsonRpcResponse> {
+async fn check_package_response(state: &AppState, parsed: &UpsertParams) -> Result<(), Box<JsonRpcResponse>> {
     match check_package_exists(state, &parsed.jukebox, &parsed.category, &parsed.package).await {
         Ok(true) => Ok(()),
-        Ok(false) => Err(JsonRpcResponse::err(
+        Ok(false) => Err(Box::new(JsonRpcResponse::err(
             parsed.id.clone(),
             -32602,
             format!(
                 "VMP-202: package '{}/{}' not found in jukebox \"{}\". Use list_packages to see available packages.",
                 parsed.category, parsed.package, parsed.jukebox
             ),
-        )),
+        ))),
         Err(e) => {
             tracing::error!(err = %e, "failed to check package existence");
-            Err(JsonRpcResponse::tool_err(
+            Err(Box::new(JsonRpcResponse::tool_err(
                 parsed.id.clone(),
                 format!(
                     "VMP-101: Failed to verify package exists: {e}\n\
                           Check that the MCP server has access to the Kubernetes API and try again."
                 ),
-            ))
+            )))
         }
     }
 }
@@ -339,20 +340,20 @@ pub async fn call(id: Option<Value>, params: Value, state: &AppState, auth: &Aut
 
     let parsed = match parse_upsert_params(id.clone(), &params) {
         Ok(p) => p,
-        Err(resp) => return resp,
+        Err(resp) => return *resp,
     };
 
     // Validate tenant namespace label.
     if parsed.kind == "tenant" {
         let check = ensure_tenant_label(state, &parsed.namespace).await;
         if let Err(resp) = tenant_label_gate(parsed.id.clone(), &parsed.namespace, check) {
-            return resp;
+            return *resp;
         }
     }
 
     // Verify package exists.
     if let Err(resp) = check_package_response(state, &parsed).await {
-        return resp;
+        return *resp;
     }
 
     let spec = UpsertSpec {
@@ -476,10 +477,10 @@ async fn wait_for_reconciliation(state: &AppState, params: &ReconcileParams<'_>)
         Ok(JobWaitOutcome::Completed { elapsed_secs }) => {
             let conditions = state
                 .vynil
-                .get_instance_conditions(params.kind, params.name, params.namespace)
+                .diag()
+                .state(params.kind, params.namespace, params.name)
                 .await
-                .ok()
-                .flatten()
+                .map(|doc| conditions_from_state(&doc))
                 .unwrap_or_default();
             JsonRpcResponse::tool_ok(
                 params.id.clone(),
@@ -499,22 +500,13 @@ async fn wait_for_reconciliation(state: &AppState, params: &ReconcileParams<'_>)
                 ),
             )
         }
-        Ok(JobWaitOutcome::Failed {
-            elapsed_secs,
-            job_uid,
-        }) => {
-            let logs = match job_uid {
-                Some(uid) => state
-                    .vynil
-                    .get_job_run_logs(params.job_name, &uid)
-                    .await
-                    .unwrap_or_default(),
-                None => state
-                    .vynil
-                    .get_install_job_logs(params.kind, params.name, params.namespace)
-                    .await
-                    .unwrap_or_default(),
-            };
+        Ok(JobWaitOutcome::Failed { elapsed_secs, .. }) => {
+            let logs = state
+                .vynil
+                .diag()
+                .agent_log(params.kind, params.namespace, params.name)
+                .await
+                .unwrap_or_default();
             JsonRpcResponse::tool_err(
                 params.id.clone(),
                 format!(
@@ -529,7 +521,7 @@ async fn wait_for_reconciliation(state: &AppState, params: &ReconcileParams<'_>)
                     params.category,
                     params.package,
                     params.jukebox,
-                    super::format_job_logs(&logs)
+                    super::format_job_logs(&super::log_lines(&logs))
                 ),
             )
         }

@@ -10,10 +10,10 @@ metadata:
   - upgrade
   - auto_config
   app_version: 0.7.11
-requirements: []
-recommandations:
+requirements:
 - custom_resource_definition: certificates.cert-manager.io
 - custom_resource_definition: issuers.cert-manager.io
+recommandations:
 - custom_resource_definition: servicemonitors.monitoring.coreos.com
 images:
   mcp:
@@ -27,3 +27,24 @@ resources:
     limits:
       cpu: 1000m
       memory: 320Mi
+options:
+  log_level:
+    type: string
+    default: info
+    description: Log level of the vynil_mcp crate (error, warn, info, debug or trace).
+  admin_groups:
+    type: string
+    default: kubernetes-admin
+    description: Comma separated groups with full access. The first one is the group minted in the admin token.
+  read_groups:
+    type: string
+    default: kubernetes-view,kubernetes-edit
+    description: Comma separated groups with read-only access. The first one is the group minted in the read token.
+  token_ttl_secs:
+    type: integer
+    default: 7776000
+    description: Lifetime in seconds of the minted JWT (default 90 days); tokens are re-minted at each pod start.
+  otlp_endpoint:
+    type: string
+    default: ""
+    description: Optional OTLP gRPC endpoint for traces (e.g. http://alloy:4317). Tracing is disabled when empty.

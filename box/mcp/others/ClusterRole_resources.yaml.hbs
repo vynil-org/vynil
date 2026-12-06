@@ -5,11 +5,17 @@ metadata:
   name: {{instance.namespace}}-{{instance.appslug}}-resources
 rules:
 - apiGroups: ["vynil.solidite.fr"]
-  resources: ["jukeboxes", "jukeboxes/status", "systeminstances", "systeminstances/status", "serviceinstances", "serviceinstances/status", "tenantinstances", "tenantinstances/status"]
-  verbs: ["*"]
-- apiGroups: [""]
-  resources: ["events"]
-  verbs: ["get", "list"]
+  resources: ["tenantinstances", "serviceinstances", "systeminstances"]
+  verbs: ["get", "create", "patch", "delete"]
+- apiGroups: ["vynil.solidite.fr"]
+  resources: ["jukeboxes"]
+  verbs: ["get", "list", "patch"]
+# API agrégée de diagnostic (paquet vynil)
+- apiGroups: ["admin.vynil.solidite.fr"]
+  resources: ["tenantinstances/*", "serviceinstances/*", "systeminstances/*"]
+  verbs: ["get"]
+- nonResourceURLs: ["/apis/admin.vynil.solidite.fr", "/apis/admin.vynil.solidite.fr/v1"]
+  verbs: ["get"]
 - apiGroups: [""]
   resources: ["namespaces"]
   verbs: ["get"]

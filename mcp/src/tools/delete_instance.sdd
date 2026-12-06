@@ -3,19 +3,19 @@ Spec: delete_instance
 Purpose:
   Fournir l'outil MCP `delete_instance`, réservé aux administrateurs : @call supprime une instance
     Tenant/System/Service et, si `wait` est demandé, attend (par sondage) que la suppression soit
-    effective, ou qu'elle échoue ou expire, en remontant les logs du job de teardown et du contrôleur.
+    effective, ou qu'elle échoue ou expire, en remontant les logs du job de teardown et du contrôleur, lus via l'API de diagnostic.
 
 Owns:
   ./delete_instance.rs
 
 References:
   ./mod.rs — déclare le module et fournit `format_job_logs` (30 dernières lignes, indentées, ANSI retiré,
-    ou `(no logs available from the job)` si vide) ; le répartiteur de `../mcp.rs` appelle @call.
+    ou `(no logs available from the job)` si vide) et `log_lines` ; le répartiteur de `../mcp.rs` appelle @call.
   ../mcp.rs — @JsonRpcResponse et la description de l'outil (avertissement d'irréversibilité).
   ../auth.rs — @AuthInfo et @AccessLevel (`Admin` requis).
   ../vynil/client.rs — @VynilClient : `install_job_name`, `get_job_run`, `delete_instance`,
-    `wait_for_instance_deletion`, `get_job_run_logs`, `get_install_job_logs`, `get_controller_logs`,
-    champ `vynil_namespace`.
+    `wait_for_instance_deletion` (écritures et attente, lectures directes), `diag`, champ `vynil_namespace`.
+  ../vynil/diag.sdd — @DiagClient::agent_log et operator_log : les logs de teardown et du contrôleur.
   ../vynil/types.rs — @DeleteWaitOutcome, @JobRun.
 
 Exposes:
@@ -50,10 +50,10 @@ Handles:
     `wait_for_instance_deletion` pour distinguer un échec frais d'un échec ancien ; une erreur de cette
     lecture est ignorée (référence absente). Sans `wait`, aucune lecture.
   Attente (@wait_and_report) : intervalle de sondage fixe de 5 s, échéance `timeout` secondes.
-  `JobFailed` : logs du run identifié par son UID s'il est connu, sinon logs du job d'install ;
-    une erreur de lecture donne zéro ligne.
-  `TimedOut` : logs du job d'install et logs du contrôleur de l'instance (erreurs ignorées), chacun rendu
-    par `format_job_logs`.
+  `JobFailed` : item `agentlog` de l'instance (encore présente, en terminaison) ; une erreur de lecture
+    donne zéro ligne.
+  `TimedOut` : items `agentlog` et `operatorlog` de l'instance (erreurs ignorées), chacun rendu par
+    `format_job_logs`. Les logs sont anonymisés par le serveur de diagnostic.
 
 Must:
   L'accès administrateur est vérifié avant toute validation de paramètre et tout accès au cluster.
@@ -69,12 +69,14 @@ Depends on:
   serde_json — paramètres.
   tokio::time via @VynilClient pour le sondage.
   tracing — journalisation de l'appel et de l'échec de suppression.
+  @DiagClient (`../vynil/diag.rs`) pour les logs.
 
 Tasks:
   [ ] Écrire les tests des scénarios ci-dessous.
   [?] `timeout = 0` avec `wait` : comportement dépend de `wait_for_instance_deletion` (spec du client) ;
       aucune borne maximale n'est appliquée à `timeout`.
   [?] `VMP-204` ici contre `VMP-202` dans les autres outils pour « introuvable » ; harmoniser ou confirmer.
+  [x] Lecture des logs par l'API de diagnostic (plus de lecture directe des pods ni du contrôleur).
   [?] Le bloc « Controller logs » du `VMP-401` est rendu par `format_job_logs`, dont le texte de repli
       parle de « job » ; libellé trompeur pour des logs de contrôleur.
   [?] Le paramètre `wait` ou `timeout` de type invalide est ignoré silencieusement (défauts) au lieu

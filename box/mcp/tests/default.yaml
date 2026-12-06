@@ -3,23 +3,62 @@ apiVersion: vinyl.solidite.fr/v1beta1
 kind: Test
 metadata:
   name: default
-  description: "vynil-mcp nominal test — service without cert-manager or prometheus"
+  description: "vynil-mcp nominal — cert-manager present, no prometheus"
 instance:
   name: vynil-mcp
   namespace: mytest-apps
+mocks:
+  kubernetes:
+  - apiVersion: apiextensions.k8s.io/v1
+    kind: CustomResourceDefinition
+    metadata:
+      name: certificates.cert-manager.io
+  - apiVersion: apiextensions.k8s.io/v1
+    kind: CustomResourceDefinition
+    metadata:
+      name: issuers.cert-manager.io
 asserts:
-- name: Deployment existe
+- name: Deployment durci
   selector:
     kind: Deployment
     name: "{{instance.appslug}}"
   matcher:
     exact: 1
-- name: Service mcp existe
+  value:
+    spec:
+      replicas: 1
+      template:
+        spec:
+          serviceAccountName: "{{instance.appslug}}"
+          securityContext:
+            runAsNonRoot: true
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+          - name: vynil-mcp
+            securityContext:
+              allowPrivilegeEscalation: false
+              readOnlyRootFilesystem: true
+              runAsNonRoot: true
+              capabilities:
+                drop:
+                - ALL
+            env:
+            - name: LOCAL_JWT
+              value: "true"
+            - name: AUTH_GROUPS_ADMIN
+              value: kubernetes-admin
+            - name: AUTH_GROUPS_READ
+              value: kubernetes-view,kubernetes-edit
+- name: Service mcp ClusterIP
   selector:
     kind: Service
     name: "{{instance.appslug}}-mcp"
   matcher:
     exact: 1
+  value:
+    spec:
+      type: ClusterIP
 - name: Service metrics existe
   selector:
     kind: Service
@@ -32,15 +71,116 @@ asserts:
     name: "{{instance.appslug}}"
   matcher:
     exact: 1
-- name: No-Certificate-token
-  description: "Pas de Certificate quand cert-manager absent"
+- name: ClusterRole resserre
+  description: "Droits calques sur le MCP, sans verbe joker ni pods/events"
   selector:
-    kind: Certificate
-    name: "{{instance.appslug}}-token"
-  matcher: none
-- name: No-Issuer-token
-  description: "Pas d'Issuer quand cert-manager absent"
+    kind: ClusterRole
+    name: "{{instance.namespace}}-{{instance.appslug}}-resources"
+  matcher:
+    exact: 1
+  value:
+    rules:
+    - apiGroups: ["vynil.solidite.fr"]
+      resources: ["tenantinstances", "serviceinstances", "systeminstances"]
+      verbs: ["get", "create", "patch", "delete"]
+    - apiGroups: ["vynil.solidite.fr"]
+      resources: ["jukeboxes"]
+      verbs: ["get", "list", "patch"]
+    - apiGroups: ["admin.vynil.solidite.fr"]
+      resources: ["tenantinstances/*", "serviceinstances/*", "systeminstances/*"]
+      verbs: ["get"]
+    - nonResourceURLs: ["/apis/admin.vynil.solidite.fr", "/apis/admin.vynil.solidite.fr/v1"]
+      verbs: ["get"]
+    - apiGroups: [""]
+      resources: ["namespaces"]
+      verbs: ["get"]
+- name: ClusterRoleBinding existe
+  selector:
+    kind: ClusterRoleBinding
+    name: "{{instance.namespace}}-{{instance.appslug}}-resources"
+  matcher:
+    exact: 1
+- name: Role jobs vynil-system
+  selector:
+    kind: Role
+    name: "{{instance.namespace}}-{{instance.appslug}}"
+  matcher:
+    exact: 1
+  value:
+    rules:
+    - apiGroups: ["batch"]
+      resources: ["jobs"]
+      verbs: ["get", "list"]
+    - apiGroups: [""]
+      resources: ["pods"]
+      verbs: ["list"]
+    - apiGroups: [""]
+      resources: ["pods/log"]
+      verbs: ["get"]
+- name: Role secrets du namespace
+  selector:
+    kind: Role
+    name: "{{instance.appslug}}-jwt"
+  matcher:
+    exact: 1
+  value:
+    rules:
+    - apiGroups: [""]
+      resources: ["secrets"]
+      verbs: ["get"]
+      resourceNames:
+      - "{{instance.appslug}}-token-signer"
+      - "{{instance.appslug}}-token-admin"
+      - "{{instance.appslug}}-token-read"
+- name: Issuer selfsigned
+  selector:
+    kind: Issuer
+    name: "{{instance.appslug}}-selfsigned"
+  matcher:
+    exact: 1
+- name: Issuer token
   selector:
     kind: Issuer
     name: "{{instance.appslug}}-token"
+  matcher:
+    exact: 1
+- name: Certificate root
+  selector:
+    kind: Certificate
+    name: "{{instance.appslug}}-root"
+  matcher:
+    exact: 1
+- name: Certificate token
+  selector:
+    kind: Certificate
+    name: "{{instance.appslug}}-token"
+  matcher:
+    exact: 1
+- name: Pas de Secret de token statique
+  selector:
+    kind: Secret
+    name: "{{instance.appslug}}-envs"
   matcher: none
+- name: Pas d'Ingress
+  selector:
+    kind: Ingress
+  matcher: none
+- name: Pas de ServiceMonitor sans CRD
+  selector:
+    kind: ServiceMonitor
+  matcher: none
+- name: TTL des tokens
+  selector:
+    kind: Deployment
+    name: "{{instance.appslug}}"
+  matcher:
+    exact: 1
+  value:
+    spec:
+      template:
+        spec:
+          containers:
+          - name: vynil-mcp
+            env:
+            - name: LOCAL_JWT_TTL_SECS
+              value: "7776000"

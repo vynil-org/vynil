@@ -2,13 +2,9 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  annotations:
-{{#if (and (ctx_have_crd this "certificates.cert-manager.io") (ctx_have_crd this "issuers.cert-manager.io"))}}
-{{else}}
-    secret.reloader.stakater.com/reload: {{instance.appslug}}-envs
-{{/if}}
   name: {{instance.appslug}}
 spec:
+  replicas: 1
   revisionHistoryLimit: 3
   strategy:
     type: RollingUpdate
@@ -21,11 +17,15 @@ spec:
       labels: {{json_to_str (selector_from_ctx this comp="mcp")}}
     spec:
       serviceAccountName: {{instance.appslug}}
+      automountServiceAccountToken: true
       securityContext:
-        runAsGroup: 1000
+        runAsNonRoot: true
         runAsUser: 1000
+        runAsGroup: 1000
         fsGroup: 1000
-      enableServiceLinks: true
+        seccompProfile:
+          type: RuntimeDefault
+      enableServiceLinks: false
       terminationGracePeriodSeconds: 30
       topologySpreadConstraints:
       - labelSelector:
@@ -33,36 +33,37 @@ spec:
         maxSkew: 1
         topologyKey: kubernetes.io/hostname
         whenUnsatisfiable: ScheduleAnyway
-      restartPolicy: Always
       containers:
       - name: vynil-mcp
         image: {{image_from_ctx this "mcp"}}
         imagePullPolicy: IfNotPresent
         resources: {{json_to_str (resources_from_ctx this "mcp")}}
         env:
+        - name: RUST_LOG
+          value: "vynil_mcp={{values.log_level}}"
         - name: VYNIL_NAMESPACE
           value: "{{cluster.vynil_namespace}}"
         - name: POD_NAMESPACE
           valueFrom:
             fieldRef:
               fieldPath: metadata.namespace
-{{#if (and (ctx_have_crd this "certificates.cert-manager.io") (ctx_have_crd this "issuers.cert-manager.io"))}}
+        - name: AUTH_GROUPS_ADMIN
+          value: "{{values.admin_groups}}"
+        - name: AUTH_GROUPS_READ
+          value: "{{values.read_groups}}"
         - name: LOCAL_JWT
           value: "true"
         - name: LOCAL_JWT_SIGNING_SECRET
-          value: "{{ instance.appslug }}-token-signer"
+          value: "{{instance.appslug}}-token-signer"
         - name: LOCAL_JWT_SECRET_ADMIN
-          value: "{{ instance.appslug }}-token-admin"
+          value: "{{instance.appslug}}-token-admin"
         - name: LOCAL_JWT_SECRET_READ
-          value: "{{ instance.appslug }}-token-read"
+          value: "{{instance.appslug}}-token-read"
         - name: LOCAL_JWT_TTL_SECS
-          value: "315360000"   # ~10 ans, aligné sur la durée du cert (re-mint au démarrage uniquement)
-{{else}}
-        - name: LOCAL_JWT
-          value: "false"
-        envFrom:
-        - secretRef:
-            name: {{instance.appslug}}-envs
+          value: "{{values.token_ttl_secs}}"
+{{#if values.otlp_endpoint}}
+        - name: OTEL_EXPORTER_OTLP_ENDPOINT
+          value: "{{values.otlp_endpoint}}"
 {{/if}}
         ports:
         - containerPort: 3000
@@ -71,33 +72,28 @@ spec:
         - containerPort: 9090
           name: metrics
           protocol: TCP
-        readinessProbe:
-          failureThreshold: 3
-          httpGet:
-            path: /health
-            port: http
-          initialDelaySeconds: 5
-          periodSeconds: 10
-          successThreshold: 1
-          timeoutSeconds: 1
         startupProbe:
+          httpGet:
+            path: /health
+            port: http
+          periodSeconds: 10
           failureThreshold: 60
+        readinessProbe:
           httpGet:
             path: /health
             port: http
-          initialDelaySeconds: 5
           periodSeconds: 10
-          successThreshold: 1
-          timeoutSeconds: 1
-        livenessProbe:
           failureThreshold: 3
+        livenessProbe:
           httpGet:
             path: /health
             port: http
-          initialDelaySeconds: 5
           periodSeconds: 10
-          successThreshold: 1
-          timeoutSeconds: 1
+          failureThreshold: 3
         securityContext:
-          runAsNonRoot: true
+          allowPrivilegeEscalation: false
           readOnlyRootFilesystem: true
+          runAsNonRoot: true
+          capabilities:
+            drop:
+            - ALL

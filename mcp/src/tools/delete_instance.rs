@@ -93,7 +93,6 @@ pub async fn call(id: Option<Value>, params: Value, state: &AppState, auth: &Aut
             kind: &kind,
             name: &name,
             namespace: &namespace,
-            job_name: &job_name,
             baseline: &baseline_job,
         };
         return wait_and_report(id, state, &target, timeout_secs).await;
@@ -115,7 +114,6 @@ struct DeleteTarget<'a> {
     kind: &'a str,
     name: &'a str,
     namespace: &'a str,
-    job_name: &'a str,
     baseline: &'a Option<crate::vynil::types::JobRun>,
 }
 
@@ -130,7 +128,6 @@ async fn wait_and_report(
         kind,
         name,
         namespace,
-        job_name,
         baseline,
     } = *target;
     match state
@@ -155,22 +152,13 @@ async fn wait_and_report(
                  All resources created by this instance have been cleaned up."
             ),
         ),
-        DeleteWaitOutcome::JobFailed {
-            elapsed_secs,
-            job_uid,
-        } => {
-            let logs = match job_uid {
-                Some(uid) => state
-                    .vynil
-                    .get_job_run_logs(job_name, &uid)
-                    .await
-                    .unwrap_or_default(),
-                None => state
-                    .vynil
-                    .get_install_job_logs(kind, name, namespace)
-                    .await
-                    .unwrap_or_default(),
-            };
+        DeleteWaitOutcome::JobFailed { elapsed_secs } => {
+            let logs = state
+                .vynil
+                .diag()
+                .agent_log(kind, namespace, name)
+                .await
+                .unwrap_or_default();
             JsonRpcResponse::tool_err(
                 id,
                 format!(
@@ -178,24 +166,18 @@ async fn wait_and_report(
                      The instance is likely stuck terminating. Teardown job logs:\n\n\
                      {}",
                     elapsed_secs,
-                    super::format_job_logs(&logs)
+                    super::format_job_logs(&super::log_lines(&logs))
                 ),
             )
         }
         DeleteWaitOutcome::TimedOut { elapsed_secs } => {
             // Still terminating — likely stuck on a finalizer or a looping teardown
             // job. Surface the diagnostics directly: the LLM has no other way to read
-            // cluster logs, so gather them here instead of telling it to "go check".
-            let job_logs = state
-                .vynil
-                .get_install_job_logs(kind, name, namespace)
-                .await
-                .unwrap_or_default();
-            let controller_logs = state
-                .vynil
-                .get_controller_logs(name, namespace)
-                .await
-                .unwrap_or_default();
+            // cluster logs, so gather them here (scrubbed by the diagnostic server)
+            // instead of telling it to "go check".
+            let diag = state.vynil.diag();
+            let job_logs = diag.agent_log(kind, namespace, name).await.unwrap_or_default();
+            let controller_logs = diag.operator_log(kind, namespace, name).await.unwrap_or_default();
             JsonRpcResponse::tool_err(
                 id,
                 format!(
@@ -205,8 +187,8 @@ async fn wait_and_report(
                      Vynil controller logs for this instance:\n\
                      {}",
                     elapsed_secs,
-                    super::format_job_logs(&job_logs),
-                    super::format_job_logs(&controller_logs)
+                    super::format_job_logs(&super::log_lines(&job_logs)),
+                    super::format_job_logs(&super::log_lines(&controller_logs))
                 ),
             )
         }

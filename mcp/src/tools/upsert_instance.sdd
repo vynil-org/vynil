@@ -11,12 +11,14 @@ Owns:
   ./upsert_instance.rs
 
 References:
-  ./mod.rs — déclare le module et fournit `format_job_logs` ; le répartiteur de `../mcp.rs` appelle @call.
+  ./mod.rs — déclare le module et fournit `format_job_logs` et `log_lines` ; le répartiteur de `../mcp.rs` appelle @call.
   ../mcp.rs — @JsonRpcResponse et la description de l'outil (workflow, contraintes de namespace par kind).
   ../auth.rs — @AuthInfo et @AccessLevel (`Admin` requis).
   ../vynil/client.rs — @VynilClient : `namespace_has_tenant_label`, `list_jukeboxes`, `instance_exists`,
-    `annotate_instance`, `upsert_instance`, `install_job_name`, `get_job_run`, `wait_for_fresh_job`,
-    `get_instance_conditions`, `get_job_run_logs`, `get_install_job_logs`, champ `vynil_namespace`.
+    `annotate_instance`, `upsert_instance`, `install_job_name`, `get_job_run`, `wait_for_fresh_job`
+    (écriture et attente, lectures directes), `diag`, champ `vynil_namespace`.
+  ../vynil/diag.sdd — @DiagClient::state (conditions de l'instance après l'attente), agent_log (logs d'un
+    échec d'install), @conditions_from_state.
   ../vynil/types.rs — @JobWaitOutcome, @ConditionsStatus, @InstanceCondition, @JobRun.
   ./get_instance_status.sdd — rend aussi des conditions et est l'outil de suivi suggéré.
 
@@ -38,9 +40,9 @@ Returns:
     `get_instance_status`.
   Avec `wait` et job `Completed` : tool_ok `install job completed after {n}s.` avec la même ligne
     paquet puis la liste des conditions (`  ✓ {label}` ou `  ✗ {label} — "{message}"` si `False`,
-    `  ✗ {label}` sinon ; vide si la lecture des conditions échoue ou est absente).
-  Job `Failed` : tool_err `VMP-402` avec les 30 dernières lignes de logs (run identifié par son UID, sinon
-    logs du job d'install) ; `TimedOut` : tool_err `VMP-401`, invitant à utiliser `get_instance_status` ;
+    `  ✗ {label}` sinon ; lues dans l'item `state` du diagnostic, vide si cette lecture échoue ou est absente).
+  Job `Failed` : tool_err `VMP-402` avec les 30 dernières lignes de l'item `agentlog` du diagnostic (vide si
+    la lecture échoue) ; `TimedOut` : tool_err `VMP-401`, invitant à utiliser `get_instance_status` ;
     erreur d'attente : tool_err `VMP-101`.
 
 Raises:
@@ -90,6 +92,10 @@ Tasks:
   [x] Double attente corrigée : une seule attente (`wait_after_write`), appelée seulement si `wait`.
   [x] La référence du job d'install est lue AVANT l'écriture (`read_baseline_job`), comme delete_instance /
       force_package_scan.
+  [x] clippy `result_large_err` (toolchain 1.99.0, au niveau workspace) : @parse_upsert_params,
+      @tenant_label_gate et @check_package_response rendent `Result<_, Box<@JsonRpcResponse>>` (la réponse
+      d'erreur est déboîtée par `*resp` dans @call), sans `#[allow]`.
+  [x] Lectures d'après-écriture (conditions, logs d'échec) par l'API de diagnostic.
   [x] @ensure_tenant_label renvoie `Result<bool>` (doc alignée) ; @tenant_label_gate distingue refus
       (`-32602` `VMP-205`) et échec d'API (erreur d'outil `VMP-101`).
   [!] Les structures @UpsertParams, @UpsertSpec et @ReconcileParams dupliquent les mêmes champs ;

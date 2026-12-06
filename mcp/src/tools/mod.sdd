@@ -21,17 +21,24 @@ Exposes:
   Sept `pub mod` : `delete_instance`, `force_package_scan`, `get_instance_status`,
     `get_package_info`, `list_instances`, `list_packages`, `upsert_instance`.
   @format_job_logs(logs: &[@String]) -> @String — visibilité `pub(crate)`.
+  @log_lines(text: &str) -> @Vec<@String> — `pub(crate)`, les lignes d'un texte de log du diagnostic.
+  @diag_failure_message(action: &str, e: &@DiagError) -> @String — `pub(crate)`.
   @strip_ansi(s: &str) -> @String — privé.
 
 Accepts:
   @format_job_logs reçoit les lignes brutes d'un Job (p.ex. issues de
-    @VynilClient::get_job_run_logs), possiblement vides, possiblement chargées de séquences ANSI.
+    @VynilClient::get_job_run_logs ou @log_lines d'un log du diagnostic), possiblement vides, possiblement chargées de séquences ANSI.
 
 Returns:
   @format_job_logs rend `(no logs available from the job)` si la liste est vide ; sinon les 30 dernières
     lignes, dans l'ordre d'origine, chacune préfixée de deux espaces et débarrassée des séquences ANSI,
     jointes par `\n` (sans retour à la ligne final).
   @strip_ansi rend le texte sans séquence CSI.
+  @diag_failure_message rend un message d'outil pour une @DiagError : `Forbidden` → `VMP-103` (l'identité
+    du MCP est refusée ; rappelle qu'il lui faut `get` sur les instances `vynil.solidite.fr` et les
+    ressources `admin.vynil.solidite.fr`) ; `Disabled` et `Unavailable` → `VMP-102` (API de diagnostic
+    indisponible ou item désactivé) ; tout autre cas → `VMP-101`. Le message inclut `action` (« while
+    {action} ») et la cause.
 
 Must:
   Dans @strip_ansi, retirer toute séquence `ESC [` suivie d'octets de paramètre jusqu'à la première
@@ -45,7 +52,7 @@ Must not:
   Élargir la visibilité de @format_job_logs ou de @strip_ansi au-delà du crate.
 
 Depends on:
-  @std seul.
+  @std ; @crate::vynil::diag::DiagError (pour @diag_failure_message).
 
 Tasks:
   [ ] Couvrir @format_job_logs par des tests : seul @strip_ansi est testé aujourd'hui.
@@ -54,6 +61,12 @@ Tasks:
 
 Done when:
   Chaque Scenario a un test passant mappé, et `cargo test -p vynil-mcp` avec clippy et fmt est vert.
+
+Scenario: Diagnostic failures get distinct codes
+  Given une @DiagError `Forbidden`, puis `Disabled` et `Unavailable`, puis `Other`
+  When @diag_failure_message est appelé
+  Then les messages commencent par `VMP-103` (et citent `get`), `VMP-102`, puis `VMP-101` avec l'action et la cause
+  Test : `diag_failures_get_distinct_codes`.
 
 Scenario: strips csi color codes
   Given `"\x1b[2m2026\x1b[0m \x1b[33mWARN\x1b[0m message"`

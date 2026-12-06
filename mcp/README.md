@@ -61,10 +61,34 @@ docker run -p 3000:3000 -p 9090:9090 \
 |------|-------|-------------|
 | `list_packages` | Read | Liste tous les packages Vynil disponibles sur le cluster, groupés par type (Tenant, System, Service) |
 | `get_package_info` | Read | Détails complets d'un package : options, types, valeurs par défaut, prérequis et recommandations |
-| `list_instances` | Read | Liste toutes les instances installées avec leur statut (Ready ou description de l'erreur) |
-| `get_instance_status` | Read | Diagnostic complet d'une instance : conditions, version, URLs, logs en cas d'échec |
+| `list_instances` | Read | Liste les instances System et Service installées avec leur état (Ready / NOT READY), d'après l'inventaire du serveur de diagnostic (les instances Tenant n'y figurent pas) |
+| `get_instance_status` | Read | Diagnostic complet d'une instance : conditions, version, options, URLs, et en cas d'échec logs d'install, du contrôleur et des workloads, enfants en défaut |
 | `upsert_instance` | Admin | Installe ou met à jour une instance Vynil (crée si elle n'existe pas, met à jour les options sinon) |
 | `delete_instance` | Admin | Désinstalle une instance et supprime toutes ses ressources (irréversible) |
+
+## Accès au cluster
+
+Le serveur MCP s'appuie sur le **serveur de diagnostic** de Vynil (`vynil-server`, API agrégée
+`admin.vynil.solidite.fr`) pour tout ce qui lit l'état d'une instance : `get_instance_status` (items
+`state`, `agentlog`, `operatorlog`, `childlogs`, `children`), `list_instances` et la vérification des
+prérequis de `get_package_info` (item `packages`). Le serveur de diagnostic fait l'autorisation
+(SubjectAccessReview sur le ServiceAccount du MCP) et masque les secrets : le MCP ne ré-implémente ni
+l'un ni l'autre. Les écritures (`upsert_instance`, `delete_instance`, `force_package_scan`), le
+catalogue de paquets (`list_packages`, `get_package_info`) et ce qui est nécessaire aux écritures
+(existence d'une instance, Job d'install, label du namespace tenant, annotation du JukeBox) restent des
+appels directs à l'API Kubernetes.
+
+### RBAC du ServiceAccount du MCP
+
+| API group | Ressources | Verbes | Pourquoi |
+|-----------|------------|--------|----------|
+| `admin.vynil.solidite.fr` | `*` (ou `tenantinstances`, `serviceinstances`, `systeminstances` et leurs sous-ressources `state`, `children`, `agentlog`, `childlogs`, `operatorlog`, `packages`) | `get` | appels à l'API de diagnostic, autorisés par l'API server |
+| `vynil.solidite.fr` | `tenantinstances`, `serviceinstances`, `systeminstances` | `get` (SAR du serveur de diagnostic), en plus `create`, `patch`, `delete` | lecture via le diagnostic ; écritures |
+| `vynil.solidite.fr` | `jukeboxes` | `get`, `list`, `patch` | catalogue ; annotation de scan |
+| `batch` | `jobs` (namespace Vynil) | `get` | attente des Jobs d'install, de teardown et de scan |
+| (core) | `pods` (`list`) et `pods/log` (`get`) (namespace Vynil) | | logs d'un Job de scan en échec |
+| (core) | `namespaces` | `get` | label tenant avant l'installation d'une `TenantInstance` |
+| (core) | `secrets` (namespace du MCP) | `get`, `create`, `patch` | mode JWT auto-signé uniquement |
 
 ## Configuration
 

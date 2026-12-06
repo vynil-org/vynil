@@ -38,7 +38,7 @@ Raises:
     jukebox n'existe pas (renvoie vers `list_packages`).
   Erreurs d'outil : `VMP-101` (échec de lecture du JukeBox, d'annotation, ou erreur pendant l'attente
     du job) ; `VMP-403` (annotation non consommée dans `annotation_timeout`, opérateur peut-être arrêté) ;
-    `VMP-405` (job en échec, avec logs du run quand son UID est connu, sinon message `(no logs …)`) ;
+    `VMP-405` (job en échec, avec logs du run quand son UID est connu, sinon message `(no logs …)` ; seul usage restant de @VynilClient::get_job_run_logs : un scan de JukeBox n'a pas d'instance, donc pas d'item de diagnostic) ;
     `VMP-404` (job non terminé dans `job_timeout`).
 
 Handles:

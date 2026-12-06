@@ -38,8 +38,9 @@ Tasks:
   [!] @McpError n'est référencé nulle part ailleurs dans le crate `mcp/` : aucune de ses
       constantes n'est utilisée (le code `VMP-xxx` des erreurs réelles est écrit en littéral
       dans les messages, p.ex. dans ./local_jwt.rs). Code mort ou intégration manquante.
-  [!] Le tableau de la doc du fichier ne liste pas `VMP-110` … `VMP-130` utilisés en littéral
-      dans ./local_jwt.rs et ./auth.rs ; l'espace d'identifiants n'est donc pas centralisé.
+  [!] Le tableau de la doc du fichier liste `VMP-102` et `VMP-103` (API de diagnostic, écrits en littéral
+      dans ../tools/mod.rs) mais pas `VMP-110` … `VMP-130` utilisés en littéral dans ./local_jwt.rs et
+      ./auth.rs ; l'espace d'identifiants n'est donc pas centralisé.
   [?] @McpError n'implémente ni @Display ni @std::error::Error : décider si elle doit devenir
       le type d'erreur des outils ou être supprimée.
   [ ] Couvrir par un test l'unicité des `code` et les couples (code, rpc_code) des six constantes.

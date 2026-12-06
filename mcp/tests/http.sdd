@@ -26,15 +26,16 @@ Must:
     `https://mcp.example.com`) et local JWT (certificat/clé de fixtures
     `tests/fixtures/local_jwt_tls.{crt,key}`, jetons émis en test par @mint_role_token, issuer et
     audience `vynil-mcp`, TTL 3600 s).
-  Ne contacter ni IdP ni cluster pour authentifier ; ne tester aucun tool réel
-    (aucun test n'appelle un tool via `tools/call` hormis le tool inconnu).
+  Ne contacter ni IdP ni cluster pour authentifier ; n'appeler via `tools/call` que le tool inconnu et les
+    tools de lecture avec des paramètres rejetés avant tout accès au cluster (le client de diagnostic des
+    outils de lecture passe par le même client kube hors ligne et n'est jamais atteint).
 
 Must not:
   Dépendre d'un port réseau réel.
 
 Tasks:
   [x] Les tests s'exécutent sans cluster (client hors ligne) : indispensable à la CI GitHub.
-  [ ] Aucun test des tools (`tools/call` valide), du `-32700` de @intercept_ping (corps illisible),
+  [ ] Aucun test des tools avec des paramètres valides (`tools/call`, cluster ou diagnostic simulé requis), du `-32700` de @intercept_ping (corps illisible),
       du rejet de JSON invalide, ni du `503` de `/metrics` sans recorder.
   [ ] Aucun test de lecture seule vs admin sur un tool de mutation en local JWT.
 
@@ -78,6 +79,13 @@ Scenario: Protocole MCP
     tools_list_packages_has_search_and_category_params, tools_list_get_instance_status_mentions_options,
     tools_call_unknown_tool_returns_error, unknown_method_returns_rpc_error,
     notification_without_id_returns_202, response_id_matches_request_id
+
+Scenario: Outils de lecture : validation avant lecture
+  Given un état sans authentification
+  When `tools/call` `get_instance_status` avec `kind` `bogus` puis sans `name`, et `list_instances` avec
+    `kind` `bogus`
+  Then des erreurs JSON-RPC `-32602`, la première et la dernière commençant par `VMP-201`
+  Test: read_tools_validate_parameters_before_reading_the_cluster
 
 Scenario: Ping avant authentification
   Given un état OIDC puis un état local JWT, sans jeton

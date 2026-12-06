@@ -4,18 +4,19 @@ Purpose:
   Définir côté serveur MCP la copie locale des types Vynil : les CRD `vynil.solidite.fr/v1`
     (@JukeBox cluster-scoped ; @TenantInstance, @SystemInstance et @ServiceInstance namespacées) avec
     leurs specs et statuts, les types partagés (conditions, enfants, services publiés,
-    `InitFrom`, métadonnées et prérequis de paquet), deux fonctions pures (@summarize_conditions et
-    @InstanceConditionType::label) et les types d'attente de Jobs (@JobStatus, @JobRun,
+    `InitFrom`, métadonnées et prérequis de paquet), une fonction pure (@InstanceConditionType::label) et les types d'attente de Jobs (@JobStatus, @JobRun,
     @JobWaitOutcome, @DeleteWaitOutcome) que ./client.rs et les outils partagent. Ces formes sont
-    des structures serde / schemars et dérivations @kube::CustomResource ; hormis les deux fonctions
-    et @JobRun::is_fresh_terminal, aucune logique.
+    des structures serde / schemars et dérivations @kube::CustomResource ; hormis cette fonction
+    et @JobRun::is_fresh_terminal, aucune logique. @InstanceCondition et @Published servent aussi à
+    décoder le `state` rendu par ./diag.rs.
 
 Owns:
   ./types.rs
 
 References:
   ./client.sdd — construit et rend ces types (listes d'instances, @JobRun, issues d'attente).
-  ../tools/list_instances.sdd, ../tools/list_packages.sdd, ../tools/get_instance_status.sdd,
+  ./diag.sdd — décode `status.conditions` du `state` d'instance en @InstanceCondition.
+  ../tools/list_packages.sdd, ../tools/get_instance_status.sdd,
     ../tools/get_package_info.sdd, ../tools/upsert_instance.sdd, ../tools/delete_instance.sdd,
     ../tools/force_package_scan.sdd — consommateurs.
   /common/src/instancetenant.sdd, /common/src/instanceservice.sdd, /common/src/instancesystem.sdd,
@@ -30,7 +31,6 @@ Exposes:
     (`Ready`, `Installed`, `Backuped`, `Restored`, `AgentStarted`, `TofuInstalled`, `BeforeApplied`,
     `VitalApplied`, `ScalableApplied`, `InitFrom`, `ScheduleBackup`, `OtherApplied`, `RhaiApplied`,
     `PostApplied`, `CrdApplied`, `SystemApplied`).
-  @summarize_conditions(conditions) — fonction libre pure, rend @String.
   Partagés : @Children (`apiVersion?`, `kind`, `name`, `namespace?`), @GlobalPublished (`fqdn`,
     `port`), @Published (`key`, `tenant?`, `service?`, `definition?`), @InitFrom (`secretName?`,
     `subPath?`, `snapshot`, `version?`).
@@ -48,10 +48,11 @@ Exposes:
     groupe `vynil.solidite.fr`, version `v1`.
   Exécution de Job : @JobStatus (`Pending`, `Running`, `Complete`, `Failed` ; @Copy, @Eq, sans
     serde), @JobRun, @JobRun::is_fresh_terminal(&self, baseline), @JobWaitOutcome (`Completed`,
-    `Failed`, `TimedOut`) et @DeleteWaitOutcome (`Deleted`, `JobFailed`, `TimedOut`).
+    `Failed`, `TimedOut`) et @DeleteWaitOutcome (`Deleted`, `JobFailed`, `TimedOut`). @JobWaitOutcome::Failed porte le `job_uid` du run
+    (lecture des logs d'un Job de scan) ; @DeleteWaitOutcome::JobFailed n'en porte pas, ses logs venant du
+    diagnostic.
 
 Accepts:
-  @summarize_conditions reçoit un @slice de @InstanceCondition (éventuellement vide).
   @JobRun::is_fresh_terminal reçoit `baseline: &Option<@JobRun>`, le run observé avant le
     déclenchement.
   Désérialisation des CRD depuis l'API : les structs de statut et de condition utilisent
@@ -65,10 +66,6 @@ Accepts:
     `pull_secret`, `tfstate`, `rhaistate`).
 
 Returns:
-  @summarize_conditions rend : `Unknown` si la liste est vide ; sinon `Ready` si une condition
-    `Ready` a le statut `True` ; sinon `NOT READY — {label}: {message}` pour la première condition
-    non-`Ready` au statut `False` ; sinon `NOT READY — {message}` pour la première condition `Ready`
-    au statut `False` ; sinon `Unknown`.
   @JobRun::is_fresh_terminal rend `false` si le statut n'est ni `Complete` ni `Failed` ; sinon `true`
     sans baseline, ou quand `uid`, `start_time` ou `completion_time` diffère de celui de la baseline.
 
@@ -77,9 +74,6 @@ Raises:
     dérivations (variante inconnue, champ requis manquant), chez l'appelant.
 
 Handles:
-  @summarize_conditions : l'ordre de priorité ci-dessus est évalué en trois passes indépendantes sur
-    la liste dans son ordre ; `Ready=True` l'emporte donc même si une autre condition est `False`.
-  @summarize_conditions : une condition au statut `Unknown` ne produit jamais `NOT READY`.
   @JobRun::is_fresh_terminal : un run `Running` ou `Pending` n'est jamais frais, même avec un uid
     différent de la baseline.
 
@@ -100,7 +94,7 @@ Must:
 
 Must not:
   Contenir de la logique Kubernetes (appels réseau) ou de formatage d'outil : le seul comportement
-    est celui de @summarize_conditions, @InstanceConditionType::label et @JobRun::is_fresh_terminal.
+    est celui de @InstanceConditionType::label et @JobRun::is_fresh_terminal.
   Faire dépendre @JobStatus ou @JobRun du type de temps de l'API : les horodatages restent des chaînes.
 
 Depends on:
@@ -109,7 +103,7 @@ Depends on:
     verrouillées par les manifestes du workspace.
 
 Tasks:
-  [ ] Couvrir les scénarios de @summarize_conditions et des (dé)sérialisations : seul
+  [ ] Couvrir les scénarios des (dé)sérialisations : seul
       @JobRun::is_fresh_terminal a des tests aujourd'hui.
   [?] Ce fichier duplique les types de /common (le crate `vynil-mcp` ne dépend pas de `common`) :
       risque de dérive silencieuse des schémas de CRD (p.ex. un champ ajouté dans /common). Décider
@@ -125,36 +119,6 @@ Tasks:
 Done when:
   Chaque Scenario a un test passant mappé, les décisions `[?]` sont consignées, et
     `cargo test -p vynil-mcp` avec clippy et fmt est vert.
-
-Scenario: summarize empty is unknown
-  Given une liste de conditions vide
-  When @summarize_conditions est appelé
-  Then le résultat est `Unknown`
-  Aucun test mappé n'existe.
-
-Scenario: summarize ready wins
-  Given une condition `Ready=True` et une autre condition `Installed=False`
-  When @summarize_conditions est appelé
-  Then le résultat est `Ready`
-  Aucun test mappé n'existe.
-
-Scenario: summarize reports first failing detail
-  Given `Ready=False` (message `m0`) puis `Installed=False` (message `m1`)
-  When @summarize_conditions est appelé
-  Then le résultat est `NOT READY — Installed: m1`
-  Aucun test mappé n'existe.
-
-Scenario: summarize falls back to the Ready message
-  Given seule `Ready=False` avec le message `m0`
-  When @summarize_conditions est appelé
-  Then le résultat est `NOT READY — m0`
-  Aucun test mappé n'existe.
-
-Scenario: summarize with only unknown statuses
-  Given `Ready=Unknown` et `Installed=Unknown`
-  When @summarize_conditions est appelé
-  Then le résultat est `Unknown`
-  Aucun test mappé n'existe.
 
 Scenario: Condition type labels match variant names
   Given chaque variante de @InstanceConditionType

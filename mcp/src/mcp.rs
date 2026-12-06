@@ -222,7 +222,7 @@ fn discovery_tool_defs() -> Vec<Value> {
         }),
         serde_json::json!({
             "name": "list_instances",
-            "description": "List all installed Vynil instances on the cluster with their current status.\n\nShows Tenant, System, and Service instances. Status is either 'Ready' or a short description of what is failing (e.g. 'Installing — ScalableApplied pending').\n\nTypical workflow for diagnosis: list_instances → get_instance_status",
+            "description": "List the installed System and Service instances of the cluster with their current status (Ready or NOT READY), from the Vynil diagnostic server's inventory.\n\nTenant instances are not part of that inventory: use get_instance_status on a known tenant instance. Use get_instance_status for the failing condition and its logs.\n\nTypical workflow for diagnosis: list_instances → get_instance_status",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -234,7 +234,7 @@ fn discovery_tool_defs() -> Vec<Value> {
         }),
         serde_json::json!({
             "name": "get_instance_status",
-            "description": "Full diagnostic on a Vynil instance: all conditions with their status and error messages, installed version, configured options, published service URLs, and — when the installation is failing — the relevant logs from the install job and the Vynil controller.\n\nUse this when an instance is not Ready to understand exactly what is failing and why. Also shows the current options so you can reconfigure or reinstall with the same settings.",
+            "description": "Full diagnostic on a Vynil instance: all conditions with their status and error messages, installed version, configured options, published service URLs, and — when the installation is failing — the relevant logs from the install job, the Vynil controller and the workloads, and the children that are not healthy (all scrubbed of secrets by the diagnostic server).\n\nUse this when an instance is not Ready to understand exactly what is failing and why. Also shows the current options so you can reconfigure or reinstall with the same settings.",
             "inputSchema": {
                 "type": "object",
                 "required": ["name", "namespace", "kind"],

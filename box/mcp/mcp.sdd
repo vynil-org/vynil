@@ -2,44 +2,124 @@
 
 Spec: box/mcp
 
-Platform: Vynil package/Handlebars/Rhai
+Platform: Vynil package/Handlebars
 
 Purpose:
-  Le paquet `service` `vynil-mcp` : déploie le serveur MCP de Vynil dans un namespace, avec son
-  RBAC sur les ressources Vynil, son service, son monitoring optionnel et son authentification
-  par JWT auto-signé cert-manager, ou à défaut par token statique généré.
+  Le paquet `service` `vynil-mcp` : déploie le serveur MCP de Vynil dans un namespace, avec un
+  RBAC au plus juste, un Service ClusterIP, un monitoring optionnel et une authentification
+  unique par JWT auto-signé cert-manager. Le paquet est opiniâtre : il vise une distribution hôte
+  réelle et non un squelette à compléter.
 
 Structure:
   ./package.yaml: Manifeste du paquet — nom, type `service`, catégorie `apps`, image, ressources,
-    recommendations
-  ./scalables/Deployment_mcp.yaml.hbs: Le Deployment du serveur
-  ./others/*.yaml.hbs: Service, RBAC, ServiceAccount, certificats cert-manager, ServiceMonitor,
-    Secret de token statique
-  ./scripts/context_extra.rhai: Génération ou relecture du token statique
-  ./tests/: Manifestes test du paquet exécutés par `agent package test`
+    requirements (cert-manager), recommandations (ServiceMonitor), options
+  ./scalables/Deployment_mcp.yaml.hbs: Le Deployment du serveur (durci)
+  ./others/ServiceAccount_mcp.yaml.hbs, Service_mcp.yaml.hbs, Service_metrics.yaml.hbs,
+    ServiceMonitor_mcp.yaml.hbs: identité, exposition ClusterIP et scrape optionnel
+  ./others/ClusterRole_resources.yaml.hbs, ClusterRoleBinding_resources.yaml.hbs,
+    Role_vynil-system.yaml.hbs, RoleBinding_vynil-system.yaml.hbs, Role_jwt.yaml.hbs,
+    RoleBinding_jwt.yaml.hbs: RBAC (voir Must)
+  ./others/Issuer_selfsigned.yaml.hbs, Certificate_root.yaml.hbs, Issuer_token.yaml.hbs,
+    Certificate_token.yaml.hbs: chaîne cert-manager produisant la clé de signature des JWT
+  ./tests/default.yaml: Test `agent package test` du paquet
 
 Owns:
   ./package.yaml
   ./scalables/**
   ./others/**
-  ./scripts/**
   ./tests/**
 
 Must:
-  Garder `app_version` cohérent avec la version du workspace dans /Cargo.toml et l'image
-    publiée `ghcr.io/vynil-org/vynil-mcp`.
-  Référencer l'image depuis le registry `ghcr.io`, dépôt `vynil-org/vynil-mcp`.
-  Rendre chaque manifeste avec les helpers de contexte Handlebars Vynil et `instance.appslug`.
-  Ne rendre les ressources cert-manager que si les CRD `certificates` et `issuers` existent ;
-    sinon utiliser le token statique.
-  Passer `agent package lint` et `agent package test` sans erreur.
+  L'authentification est LE mode JWT local : le MCP signe deux tokens de rôle (admin, lecture) avec
+    la clé ECDSA du Certificate `-token` et les publie dans deux Secrets du namespace du MCP.
+  cert-manager est un `requirement` (CRD `certificates.cert-manager.io` et
+    `issuers.cert-manager.io`), plus une recommandation ; les ressources cert-manager sont donc
+    rendues sans condition.
+  Le mode « token statique généré » est supprimé (script `context_extra`, Secret `-envs`, `envFrom`
+    et branches `{{else}}` associées) : aucun secret en clair n'est généré par défaut.
+  Aucun Ingress : le paquet n'expose qu'un Service ClusterIP ; l'exposition externe, le TLS public
+    et l'éventuel SSO relèvent de la distribution hôte.
+  Une seule réplique, assumée : le minting des tokens au démarrage n'est pas conçu pour la
+    concurrence ; pas de PodDisruptionBudget (aucun paquet du dépôt n'en porte, et un PDB sur une
+    réplique unique bloquerait les drains de nœud).
+  Le MCP lit l'état via l'API agrégée de diagnostic (`admin.vynil.solidite.fr/v1`, déployée par le
+    paquet `vynil`) et non plus via pods, logs ou événements ; seule exception, la lecture des logs des
+    pods d'un Job de scan de JukeBox en échec, bornée au namespace Vynil.
+  Options exposées (toutes consommées par les templates, `hbs/unused-option` vert) :
+    `log_level` (RUST_LOG du crate `vynil_mcp`), `admin_groups` et `read_groups` (AUTH_GROUPS_*,
+    le premier groupe de chaque liste est celui injecté dans les tokens), `token_ttl_secs`
+    (LOCAL_JWT_TTL_SECS), `otlp_endpoint` (OTEL_EXPORTER_OTLP_ENDPOINT, absent si vide).
+  Garder `app_version` égal à la version du workspace dans /Cargo.toml et l'image publiée
+    `ghcr.io/vynil-org/vynil-mcp`.
+  Nommer chaque ressource à partir de `instance.appslug` ; labels et selectors via
+    `selector_from_ctx`, image via `image_from_ctx`, ressources via `resources_from_ctx`.
+  Rendre le Deployment avec : `replicas: 1`, pod `runAsNonRoot`, `seccompProfile: RuntimeDefault`,
+    conteneur `allowPrivilegeEscalation: false`, `readOnlyRootFilesystem: true`,
+    `capabilities.drop: [ALL]`, `automountServiceAccountToken` du ServiceAccount, probes
+    `startup`/`readiness`/`liveness` sur `/health`, `topologySpreadConstraints`.
+  Rendre le ServiceMonitor et le Service `-metrics` annoté Prometheus seulement selon la présence
+    du CRD `servicemonitors.monitoring.coreos.com` (recommandation).
+  Accorder au ServiceAccount exactement ces droits, sans verbe `*` ni ressource `*` :
+    ClusterRole :
+      `vynil.solidite.fr` `tenantinstances`, `serviceinstances`, `systeminstances` : get, create,
+        patch, delete (get sert aussi au SubjectAccessReview `get` du serveur de diag) ;
+      `vynil.solidite.fr` `jukeboxes` : get, list, patch (annotation de scan) ;
+      `admin.vynil.solidite.fr` `tenantinstances/*`, `serviceinstances/*`, `systeminstances/*` :
+        get (sous-ressources servies par le diag) ; nonResourceURLs `/apis/admin.vynil.solidite.fr`
+        et `/apis/admin.vynil.solidite.fr/v1` : get (découverte) ;
+      `""` `namespaces` : get (label de tenant).
+    Role dans `cluster.vynil_namespace` : `batch` `jobs` : get, list (attente du job d'installation),
+      `""` `pods` : list et `pods/log` : get (logs d'un Job de scan en échec).
+    Role dans le namespace du MCP : `secrets` get restreint par `resourceNames` aux trois Secrets
+      `-token-signer`, `-token-admin`, `-token-read`, patch restreint aux deux `-token-*` de rôle,
+      et create (non restreignable par nom).
+  Passer `agent package lint` (0 erreur, 0 warning) et `agent package test`.
 
 Must not:
   Contenir de donnée propre à un cluster ou à un tenant (domaines, registry privé).
-  Référencer une clé de ressource absente de `package.yaml`.
+  Générer ou monter un token statique, un `envFrom`, un Secret `-envs`.
+  Rendre un Ingress.
+  Accorder pods ou pods/log hors du namespace Vynil, events, ni `verbs: ["*"]`.
+  Référencer une clé de ressource absente de `package.yaml`, ni exposer d'option inutilisée.
+
+Scenario: Installation nominale avec cert-manager
+  Given l'instance de test `default` avec les CRD cert-manager moquées
+  When les ressources du paquet sont rendues
+  Then un Deployment `{appslug}`, un ServiceAccount, les Services `-mcp` (ClusterIP) et `-metrics` sont produits
+  And les Issuers `-selfsigned` et `-token` et les Certificates `-root` et `-token` sont produits
+  And le ClusterRole et les deux Roles ont exactement les droits listés dans Must
+  And aucun Secret `{appslug}-envs`, aucun Ingress et aucun ServiceMonitor ne sont produits
+
+Scenario: Deployment durci
+  Given l'instance de test `default`
+  When le Deployment est rendu
+  Then le pod est `runAsNonRoot` avec seccomp `RuntimeDefault`
+  And le conteneur a `allowPrivilegeEscalation: false`, `readOnlyRootFilesystem: true` et `drop: [ALL]`
+  And `LOCAL_JWT` vaut `true` et `LOCAL_JWT_TTL_SECS` vaut `7776000`
+
+Scenario: Monitoring et OTLP
+  Given l'instance de test `monitoring` avec le CRD ServiceMonitor moqué et `otlp_endpoint` renseigné
+  When les ressources sont rendues
+  Then un ServiceMonitor `{appslug}-mcp` est produit
+  And le Deployment porte `OTEL_EXPORTER_OTLP_ENDPOINT` et `RUST_LOG=vynil_mcp=debug`
+
+Tasks:
+  [?] Droit `list` sur tenantinstances/serviceinstances/systeminstances : retiré par choix (get
+    seul) ; `mcp/src/vynil/client.rs` liste encore les instances en direct, à confirmer après le
+    refactoring vers le diag.
+  [?] Droits `admin.vynil.solidite.fr` : le motif exact autorisé par l'apiserver pour l'API agrégée
+    (`<kind>/<item>` avec wildcard de sous-ressource) est déduit de server/src/server.rs, à valider
+    sur un cluster.
+  [?] Secrets `create` sans `resourceNames` (limite de RBAC) : alternative = pré-créer les Secrets
+    de token vides dans le paquet pour ne garder que get/patch nommés.
+  [?] Jobs `get`/`list` : le MCP garde-t-il l'attente directe du job, ou le diag la remplace-t-il ?
+  [?] Les tokens ne sont signés qu'au démarrage : rotation à la durée `token_ttl_secs` = redémarrage.
+    Pas de PDB ni de HA : à arbitrer par la distribution hôte.
 
 References:
   /mcp/mcp.sdd
+  /box/vynil/vynil.sdd
 
 Done when:
-  `agent package lint -p box/mcp` ne renvoie aucune erreur et `agent package test -p box/mcp` passe.
+  `agent package lint -p box/mcp` ne renvoie aucune erreur ni warning et
+  `agent package test -p box/mcp` passe.

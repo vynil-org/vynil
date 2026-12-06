@@ -128,6 +128,40 @@ le packaging du projet, pas dans ce dépôt.
 
 ---
 
+## Accès au cluster : lectures via le diagnostic, écritures directes
+
+```
+tools de lecture (get_instance_status, list_instances, prérequis de get_package_info)
+        │  GET /apis/admin.vynil.solidite.fr/v1/namespaces/{ns}/{kind}/{name}/{item}
+        ▼
+kube-apiserver ──► vynil-server (API agrégée, lecture seule)
+                     • SubjectAccessReview sur le ServiceAccount du MCP (`get` sur vynil.solidite.fr)
+                     • anonymisation des secrets (state, children, logs)
+
+tools d'écriture (upsert_instance, delete_instance, force_package_scan) et catalogue
+        │  appels directs kube (Api<…>)
+        ▼
+kube-apiserver
+```
+
+Le MCP a été écrit avant le serveur de diagnostic ; il ne ré-implémente plus ce que celui-ci fournit.
+`src/vynil/diag.rs` est le client de cette API (chemins, classement des échecs 403 / 404 / 503, décodage
+des items `packages`, `state`, `children` et des logs). `VynilClient::diag()` le construit sur le même
+client kube : l'identité appelante est le ServiceAccount du MCP, donc le serveur de diagnostic autorise
+et anonymise pour cette identité.
+
+| Besoin | Source |
+|--------|--------|
+| Statut, conditions, options d'une instance | item `state` |
+| Logs d'install, du contrôleur, des workloads, enfants en défaut | `agentlog`, `operatorlog`, `childlogs`, `children` |
+| Liste des instances (System, Service) et prérequis installés | item `packages` (activable côté serveur ; les `TenantInstance` n'y figurent pas) |
+| Catalogue de paquets (`list_packages`, `get_package_info`) | lecture directe des `JukeBox` |
+| Écritures et lectures dont elles dépendent | direct : SSA / suppression / annotation des instances, existence d'instance, Job d'install (attente), annotation du `JukeBox`, label du namespace tenant, logs d'un Job de scan |
+
+Les droits RBAC exacts du ServiceAccount sont listés dans le README (section « Accès au cluster »).
+
+---
+
 ## Structure des modules
 
 ```
@@ -138,6 +172,11 @@ src/
 ├── auth.rs       — AuthState (JWKS cache + clé locale), Claims, AccessLevel, require_auth
 ├── local_jwt.rs  — mode JWT auto-signé cert-manager (mint ES256 + publication Secrets)
 ├── mcp.rs        — JSON-RPC 2.0 : types, dispatch, handle_initialize, handle_tools_list
+├── tools/        — un fichier par tool MCP
+├── vynil/
+│   ├── client.rs — accès Kubernetes direct (catalogue, écritures, attente de Jobs)
+│   ├── diag.rs   — client de l'API de diagnostic (lectures d'état d'instance)
+│   └── types.rs  — copie locale des CRD Vynil
 └── telemetry.rs  — Prometheus recorder + subscriber tracing + OTel OTLP (optionnel)
 ```
 

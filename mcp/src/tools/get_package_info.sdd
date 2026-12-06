@@ -4,7 +4,7 @@ Purpose:
   Fournir l'outil MCP `get_package_info` : @call cherche un paquet par nom dans le statut de tous les
     jukeboxes (filtrables), renvoie soit une liste de candidats quand plusieurs paquets correspondent,
     soit le détail du paquet (version, description, fonctionnalités, prérequis évalués contre le
-    cluster, recommandations, options avec type et valeur par défaut).
+    les instances installées, recommandations, options avec type et valeur par défaut).
 
 Owns:
   ./get_package_info.rs
@@ -14,7 +14,9 @@ References:
     schéma d'entrée via `tools/list`.
   ../mcp.rs — @JsonRpcResponse (`err`, `tool_ok`, `tool_err`).
   ../auth.rs — @AuthInfo, reçu mais jamais lu ici.
-  ../vynil/client.rs — @VynilClient : `list_jukeboxes`, `list_system_instances`, `list_service_instances`.
+  ../vynil/client.rs — @VynilClient : `list_jukeboxes` (catalogue, lecture directe) et @VynilClient::diag.
+  ../vynil/diag.sdd — @DiagClient::packages, @PackageEntry, @DiagError : inventaire des instances
+    installées pour évaluer les prérequis.
   ../vynil/types.rs — @VynilPackage, @VynilPackageType, @VynilPackageRequirement,
     @VynilPackageRecommandation, @StorageCapability.
   ./list_packages.sdd — outil frère de découverte (`list_packages → get_package_info → upsert_instance`).
@@ -50,12 +52,14 @@ Handles:
     `metadata.name == name` ou `{category}/{name} == name` (jamais par catégorie seule) ;
     le filtre `category` écarte ensuite les paquets d'une autre catégorie.
   Prérequis (@format_requirement), une ligne par entrée :
-    - SystemPackage : vérification dans les SystemInstances de tous les namespaces
-      (@check_system_instance) → `✓ SystemPackage: {cat}/{name} — installed ({ns}/{inst})`,
+    - SystemPackage : vérification dans les `SystemInstance` de l'inventaire de diagnostic (`packages`,
+      tous namespaces, lu une seule fois par appel dès qu'il y a un prérequis) (@check_system_instance) →
+      `✓ SystemPackage: {cat}/{name} — installed ({ns}/{inst})`,
       `✗ SystemPackage: … — NOT INSTALLED (install this first)`, ou `SystemPackage: … — unable to check ({e})`
-      si la liste échoue ; la correspondance porte sur `spec.category` et `spec.package`.
-    - SystemService et TenantService : vérification dans les ServiceInstances de tous les namespaces
-      (@check_service_instance), correspondance sur `spec.package` seul → `✓ Service: {name} — installed
+      si la lecture de l'inventaire échoue ; la correspondance porte sur `package` seul, l'inventaire ne
+      portant pas la catégorie (@find_installed).
+    - SystemService et TenantService : vérification dans les `ServiceInstance` de l'inventaire
+      (@check_service_instance), correspondance sur `package` seul → `✓ Service: {name} — installed
       ({ns}/{inst})`, `✗ Service: {name} — NOT INSTALLED`, ou `Service: {name} — unable to check ({e})`.
     - TenantPackage : `TenantPackage: {cat}/{name} — check your tenant namespace` (non vérifié).
     - CustomResourceDefinition : `… (skipped)` (non vérifié).
@@ -80,15 +84,17 @@ Must not:
 Depends on:
   serde_json — paramètres et schémas d'options.
   tracing — journalisation de l'appel et des échecs de vérification.
-  @VynilClient (`../vynil/client.rs`) pour les lectures de jukeboxes et d'instances.
+  @VynilClient (`../vynil/client.rs`) pour la lecture directe des jukeboxes ; @DiagClient
+    (`../vynil/diag.rs`) pour l'inventaire des instances installées.
 
 Tasks:
   [ ] Écrire les tests des scénarios ci-dessous.
   [x] Corrigé : @name_matches ne compare plus le nom demandé à la catégorie ; seuls `name` et `category/name`
       correspondent.
-  [?] La vérification des prérequis SystemPackage/Service lit les instances de tous les namespaces
-      (`list_*_instances(None)`) ; un service installé dans un namespace sans rapport est compté comme
-      satisfait. Décider si un périmètre est nécessaire.
+  [x] Les prérequis sont évalués contre l'inventaire de diagnostic (plus de lecture directe des instances).
+  [?] La vérification des prérequis lit l'inventaire de tous les namespaces ; un service installé dans un
+      namespace sans rapport est compté comme satisfait. L'inventaire n'a pas de catégorie : un
+      SystemPackage est apparié par nom de paquet seul. Décider si un périmètre est nécessaire.
   [?] TenantService est vérifié comme un SystemService (instances de service, tous namespaces) ; confirmer.
   [?] La branche « Internal error » avec code `VMP-201` est inatteignable (liste non vide) et réutilise
       un code de paramètre invalide pour une erreur interne.
@@ -135,6 +141,14 @@ Scenario: Option description
   When @describe_option les décrit
   Then la première donne `(integer)` avec `3 — d` et la seconde `(string)` avec `default "x"`
   Aucun test mappé n'existe.
+
+Scenario: Requirements are checked against the diagnostic inventory
+  Given un inventaire avec une `SystemInstance` `longhorn` et une `ServiceInstance` `pg`
+  When @check_system_instance et @check_service_instance évaluent `longhorn`, `pg` et leurs inverses
+  Then `✓ … installed ({ns}/{inst})` pour les présents, `NOT INSTALLED` pour les absents ; une lecture
+    d'inventaire en échec donne `unable to check` sans échouer l'outil
+  Test : `requirements_are_checked_against_the_diagnostic_inventory`,
+    `requirement_check_failure_is_reported_not_fatal`.
 
 Scenario: Name matching never matches a category alone
   Given un nom demandé égal à une catégorie, ou à `category/name`

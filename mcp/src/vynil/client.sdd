@@ -1,24 +1,28 @@
 Spec: client
 
 Purpose:
-  Porter l'unique accès Kubernetes du serveur MCP : @VynilClient enveloppe un @kube::Client et un
-    espace de noms Vynil (`vynil_namespace`, où vivent les Jobs d'install, de teardown et de scan et
-    les pods du contrôleur) et expose les opérations que les outils MCP consomment — lister / lire
-    les `JukeBox` et les trois sortes d'instances (`tenant`, `system`, `service`), créer ou mettre à
-    jour une instance (Server-Side Apply), supprimer, annoter, lire des logs et des événements,
-    observer l'identité d'une exécution de Job et attendre (par sondage) qu'un Job ou qu'une
-    suppression se règle. Le fichier ne formate rien pour l'utilisateur : il rend des types de
-    ./types.rs, des booléens ou des lignes de texte brutes, et laisse les outils décider des messages.
+  Porter l'accès Kubernetes direct du serveur MCP : @VynilClient enveloppe un @kube::Client et un
+    espace de noms Vynil (`vynil_namespace`, où vivent les Jobs d'install, de teardown et de scan) et
+    expose ce que les outils ne peuvent pas obtenir de l'API de diagnostic (./diag.sdd) : lire les
+    `JukeBox` (catalogue), les lectures nécessaires aux outils d'ÉCRITURE (existence d'une instance,
+    label de l'espace de noms tenant, Job d'install, annotation du `JukeBox`, logs du pod d'un Job de
+    scan), créer ou mettre à jour une instance (Server-Side Apply), supprimer, annoter, observer
+    l'identité d'une exécution de Job et attendre (par sondage) qu'un Job ou qu'une suppression se
+    règle. Toute lecture d'état d'instance (statut, conditions, listes, logs d'install, du contrôleur et
+    des workloads, enfants) passe par @VynilClient::diag, qui donne un @DiagClient sur le même client
+    kube : l'autorisation et l'anonymisation y sont faites par le serveur de diagnostic. Le fichier ne
+    formate rien pour l'utilisateur : il rend des types de ./types.rs, des booléens ou des lignes de
+    texte brutes, et laisse les outils décider des messages.
 
 Owns:
   ./client.rs
 
 References:
-  ./types.sdd — les CRD (@JukeBox, @TenantInstance, @SystemInstance, @ServiceInstance), @InstanceCondition,
-    @JobRun, @JobStatus, @JobWaitOutcome et @DeleteWaitOutcome que ce fichier lit, rend ou construit.
+  ./types.sdd — les CRD (@JukeBox, @TenantInstance, @SystemInstance, @ServiceInstance), @JobRun,
+    @JobStatus, @JobWaitOutcome et @DeleteWaitOutcome que ce fichier lit, rend ou construit.
+  ./diag.sdd — @DiagClient, construit par @VynilClient::diag ; les lectures d'état d'instance en viennent.
   ../tools/upsert_instance.sdd, ../tools/delete_instance.sdd, ../tools/force_package_scan.sdd,
-    ../tools/get_instance_status.sdd, ../tools/list_instances.sdd, ../tools/list_packages.sdd,
-    ../tools/get_package_info.sdd — les consommateurs ; la validation de `kind` (et le message
+    ../tools/list_packages.sdd, ../tools/get_package_info.sdd — les consommateurs directs ; la validation de `kind` (et le message
     utilisateur correspondant) se fait chez eux, pas ici.
   ../auth.sdd — consomme @VynilClient::kube_client pour l'amorçage JWT auto-signé (lecture / écriture
     de Secrets).
@@ -31,19 +35,15 @@ Exposes:
   @VynilClient::from_client(client, vynil_namespace) — `const fn` synchrone, enveloppe un @kube::Client déjà
     construit sans découverte ambiante (utile aux tests) ; ne valide rien et ne fait aucun appel réseau.
   @VynilClient::kube_client() — clone du client kube sous-jacent.
+  @VynilClient::diag() — @DiagClient sur un clone du client kube, ancré sur `vynil_namespace` ; aucun
+    appel réseau.
   @VynilClient::list_jukeboxes() — tous les @JukeBox du cluster (@Api::all, @ListParams par défaut).
-  @VynilClient::list_tenant_instances(ns), list_system_instances(ns), list_service_instances(ns) —
-    `ns` @Option<&str> : @None liste sur tout le cluster, @Some(n) liste dans l'espace de noms `n`.
-  @VynilClient::get_tenant_instance(name, ns), get_system_instance(name, ns),
-    get_service_instance(name, ns) — rendent @Option de l'instance (`get_opt`).
   @VynilClient::upsert_instance(kind, name, ns, spec_json) — Server-Side Apply, rend `()`.
   @VynilClient::delete_instance(kind, name, ns) — rend @bool.
-  @VynilClient::get_install_job_logs(kind, instance_name, instance_ns) — rend @Vec<@String>.
-  @VynilClient::get_job_run_logs(job_name, job_uid) — rend @Vec<@String>.
-  @VynilClient::get_controller_logs(instance_name, instance_ns) — rend @Vec<@String>.
+  @VynilClient::get_job_run_logs(job_name, job_uid) — rend @Vec<@String> ; sert à l'échec d'un Job de
+    scan de `JukeBox`, qui n'a pas d'instance et donc pas d'item de diagnostic.
   @VynilClient::tenant_label_key() — fonction associée sans `self`, rend @String.
   @VynilClient::namespace_has_tenant_label(ns) — rend @bool.
-  @VynilClient::get_warning_events(instance_name, ns) — rend @Vec<@String>.
   @VynilClient::get_jukebox(name) — rend @Option<@JukeBox>.
   @VynilClient::annotate_jukebox_scan(name, value) — rend `()`.
   @VynilClient::jukebox_has_annotation(name, key) — rend @bool.
@@ -52,7 +52,6 @@ Exposes:
   @VynilClient::wait_for_fresh_job(namespace, job_name, baseline, interval, timeout) — rend
     @Result<@JobWaitOutcome>.
   @VynilClient::instance_exists(kind, name, ns) — rend @bool.
-  @VynilClient::get_instance_conditions(kind, name, ns) — rend @Option<@Vec<@InstanceCondition>>.
   @VynilClient::wait_for_instance_deletion(kind, name, ns, job_baseline, interval, timeout) — rend
     @DeleteWaitOutcome (jamais d'erreur).
   @VynilClient::annotate_instance(kind, name, ns, key, value) — rend `()`.
@@ -69,21 +68,13 @@ Accepts:
     attendue (@None si le Job n'existait pas).
 
 Returns:
-  Les listes rendent les `items` du @ObjectList sans pagination explicite (@ListParams par défaut).
+  @VynilClient::list_jukeboxes rend les `items` du @ObjectList sans pagination explicite (@ListParams
+    par défaut).
   @VynilClient::delete_instance rend `true` si la suppression a été acceptée, `false` si l'API répond
     404.
-  @VynilClient::get_install_job_logs rend `[]` quand le Job `{kind}--{instance_ns}--{instance_name}`
-    n'existe pas dans `vynil_namespace`, ou n'a aucun pod ; sinon les lignes (50 dernières) du pod le
-    plus récent par `creationTimestamp`.
   @VynilClient::get_job_run_logs rend `[]` quand aucun pod du `job-name` ne porte le `job_uid` en
     label `batch.kubernetes.io/controller-uid` (à défaut `controller-uid`) ; sinon les 50 dernières
     lignes du plus récent de ces pods.
-  @VynilClient::get_controller_logs rend, pour chaque pod labellisé `app.kubernetes.io/name=vynil`
-    de `vynil_namespace` (dans l'ordre de la liste), les lignes parmi les 200 dernières qui
-    contiennent `{instance_ns}/{instance_name}` ou le seul `instance_name`.
-  @VynilClient::get_warning_events rend, par événement de type `Warning` dont le nom de l'objet
-    concerné contient `instance_name`, la ligne `Warning {reason} — {kind}/{objet}: {message}`
-    (`?` pour un `reason` ou `kind` absent, chaîne vide pour un nom ou un message absent).
   @VynilClient::tenant_label_key rend la valeur de la variable d'environnement `TENANT_LABEL`, à défaut
     `vynil.solidite.fr/tenant`.
   @VynilClient::install_job_name rend `{kind}--{instance_ns}--{instance_name}` (le nom du Job d'install,
@@ -91,8 +82,6 @@ Returns:
   @VynilClient::get_job_run rend @None si le Job n'existe pas ; sinon un @JobRun dont le statut dérive
     des compteurs du Job (voir Must) et dont `uid`, `start_time`, `completion_time` sont l'uid et les
     horodatages RFC3339 rendus en chaîne.
-  @VynilClient::get_instance_conditions rend @None si l'instance n'existe pas, n'a pas de `status`, ou si
-    `kind` est inconnu ; sinon ses `conditions`.
   @VynilClient::instance_exists rend `false` pour un `kind` inconnu.
 
 Raises:
@@ -108,11 +97,9 @@ Raises:
 
 Handles:
   `delete_instance` : un 404 de l'API devient `Ok(false)` ; tout autre échec est propagé.
-  Récupération de logs : un échec de lecture des logs d'un pod est journalisé (`tracing::warn!`) puis
-    traité comme un log vide — seul l'échec du listage des pods propage l'erreur.
-  `get_install_job_logs` : un pod sans nom exploitable est lu sous le nom vide (`unwrap_or_default`).
-  `get_controller_logs` : un pod sans nom est ignoré.
-  `get_warning_events` : un événement sans `type` ou de type autre que `Warning` est ignoré.
+  `get_job_run_logs` : un échec de lecture des logs du pod est journalisé (`tracing::warn!`) puis
+    traité comme un log vide — seul l'échec du listage des pods propage l'erreur ; un pod sans nom
+    exploitable est lu sous le nom vide (`unwrap_or_default`).
   `wait_for_fresh_job` : une erreur du sondage `get_job_run` est journalisée puis le sondage reprend après
     `interval` ; il n'y a donc jamais d'échec propagé malgré la signature @Result.
   `wait_for_instance_deletion` : une erreur de `instance_exists` ou de `get_job_run` est journalisée
@@ -126,7 +113,7 @@ Must:
     @JobStatus::Pending. Un `status` absent compte pour 0 succès et 0 échec. Un Job échoué dès le
     premier pod est donc `Failed` sans attendre l'épuisement du `backoffLimit`.
   Faire de `kind` + `ns` + `name` l'unique clé du Job d'install, via @VynilClient::install_job_name, utilisée
-    à l'identique par les logs d'install et par l'attente de suppression ; les Jobs et pods se lisent
+    à l'identique par les outils d'écriture et par l'attente de suppression ; les Jobs et pods se lisent
     toujours dans `vynil_namespace`, jamais dans l'espace de noms de l'instance.
   Appliquer @VynilClient::upsert_instance avec le gestionnaire de champs `vynil-mcp`, en mode `force`, sur
     un manifeste `apiVersion: vynil.solidite.fr/v1` dont `kind` vaut `TenantInstance`,
@@ -139,15 +126,14 @@ Must:
   Poser l'annotation de scan sur le @JukeBox sous la clé `vynil.solidite.fr/force-scan` avec la valeur
     fournie ; @VynilClient::jukebox_has_annotation rend `true` ssi la clé est présente (la valeur n'importe
     pas), `false` si le @JukeBox est absent.
-  Limiter les logs à 50 lignes pour un Job (install ou run précis) et à 200 pour chaque pod du
-    contrôleur, par `tail_lines` côté API.
+  Limiter les logs d'un Job de scan à 50 lignes, par `tail_lines` côté API.
   Dans @VynilClient::wait_for_fresh_job, vérifier le dépassement de `timeout` avant chaque sondage
     (strictement `elapsed > timeout`), rendre @JobWaitOutcome::TimedOut avec les secondes écoulées,
     rendre @JobWaitOutcome::Failed (avec `job_uid`) ou @JobWaitOutcome::Completed dès que
     @JobRun::is_fresh_terminal est vrai par rapport à `baseline`, et sinon dormir `interval`.
   Dans @VynilClient::wait_for_instance_deletion, à chaque tour : (1) rendre
     @DeleteWaitOutcome::Deleted si l'instance n'existe plus ; (2) rendre
-    @DeleteWaitOutcome::JobFailed (avec `job_uid`) si le Job `{kind}--{ns}--{name}` de `vynil_namespace`
+    @DeleteWaitOutcome::JobFailed si le Job `{kind}--{ns}--{name}` de `vynil_namespace`
     est `Failed` ET frais par rapport à `job_baseline` ; (3) rendre @DeleteWaitOutcome::TimedOut si
     `elapsed > timeout` ; (4) dormir `interval`. Un état d'instance transitoire (y compris un `Ready`
     périmé) ne termine jamais l'attente : seul la disparition de l'objet signale le succès. La
@@ -156,6 +142,10 @@ Must:
     mis en cache).
 
 Must not:
+  Lire l'état d'une instance (statut, conditions, listes, logs, événements) en direct : cela passe par
+    @VynilClient::diag, qui porte l'autorisation et l'anonymisation du serveur de diagnostic. Seuls
+    restent ici l'existence d'une instance (@VynilClient::instance_exists) et ce qui est listé dans
+    Purpose.
   Valider ou normaliser `kind`, formater un message pour l'utilisateur MCP, ni décider des codes
     d'erreur JSON-RPC — ces responsabilités sont celles des outils.
   Cacher ou mémoriser une réponse de l'API : chaque appel interroge le cluster.
@@ -166,10 +156,11 @@ Must not:
 
 Depends on:
   @kube (@Api, @Client, @ListParams, @LogParams, @Patch, @PatchParams, @DeleteParams) et @k8s_openapi
-    (@Job, @Pod, @Namespace, @Event) — versions verrouillées par le manifeste du workspace.
+    (@Job, @Pod, @Namespace) — versions verrouillées par le manifeste du workspace.
+  ./diag.sdd — @DiagClient.
   @anyhow::Result, @serde_json::json, @tracing, @tokio::time::sleep.
-  ./types.sdd — @JukeBox, @TenantInstance, @SystemInstance, @ServiceInstance, @InstanceCondition,
-    @JobRun, @JobStatus, @JobWaitOutcome, @DeleteWaitOutcome.
+  ./types.sdd — @JukeBox, @TenantInstance, @SystemInstance, @ServiceInstance, @JobRun, @JobStatus,
+    @JobWaitOutcome, @DeleteWaitOutcome.
 
 Tasks:
   [ ] Couvrir par des tests les scénarios ci-dessous : le fichier n'a aucun test aujourd'hui (le
@@ -178,15 +169,14 @@ Tasks:
   [x] @VynilClient::upsert_instance, @VynilClient::delete_instance et @VynilClient::annotate_instance
       rendent une erreur (@instance_kind_name / @unknown_kind) sur un `kind` inconnu au lieu de paniquer.
   [x] Le commentaire doc de @VynilClient::annotate_instance indique désormais JSON Merge Patch.
-  [x] Le commentaire de @VynilClient::get_install_job_logs indique que seul le pod le plus récent est lu.
+  [x] Les lectures d'état d'instance (listes, `get_*_instance`, conditions, logs d'install et du
+      contrôleur, événements) sont retirées au profit de @VynilClient::diag (./diag.sdd).
+  [x] Droits RBAC directs restants : voir `Tasks` de ../../mcp.sdd.
   [?] @VynilClient::wait_for_fresh_job : la signature rend @Result mais le sondage n'échoue jamais (les
       erreurs sont avalées) ; décider d'un @Result inutile ou d'une erreur après N échecs consécutifs.
   [?] @VynilClient::wait_for_instance_deletion ignore sans journal les échecs de `get_job_run`.
-  [?] @VynilClient::get_controller_logs filtre sur le seul `instance_name` en plus de `ns/name` : une
-      instance dont le nom est un fragment d'une autre produit des lignes parasites ; de même
-      @VynilClient::get_warning_events filtre par `contains` sur le nom de l'objet.
-  [?] Les listes ne paginent pas (`ListParams::default()`) : sur un très grand cluster, la limite
-      par défaut de l'API s'applique.
+  [?] @VynilClient::list_jukeboxes ne pagine pas (`ListParams::default()`) : sur un très grand cluster,
+      la limite par défaut de l'API s'applique.
   [?] Le `JobStatus::Running` n'est rendu que si `succeeded > 0` sans atteindre `completions` ; un Job
       avec pods actifs mais aucun succès est `Pending`.
 
@@ -241,20 +231,6 @@ Scenario: Run logs are filtered by job uid
   Then seules les 50 dernières lignes du premier pod sont rendues ; sans pod correspondant, `[]`
   Aucun test mappé n'existe.
 
-Scenario: Log read failure degrades to empty
-  Given un pod trouvé mais dont la lecture des logs échoue
-  When @VynilClient::get_install_job_logs est appelé
-  Then le résultat est `Ok([])` et un avertissement est journalisé
-  Aucun test mappé n'existe.
-
-Scenario: Warning events are filtered and formatted
-  Given des événements `Warning` et `Normal` dans l'espace de noms, certains sur des objets dont le
-    nom contient l'instance
-  When @VynilClient::get_warning_events est appelé
-  Then seules les lignes `Warning {reason} — {kind}/{objet}: {message}` des événements `Warning`
-    concernés sont rendues
-  Aucun test mappé n'existe.
-
 Scenario: Tenant label key defaults
   Given `TENANT_LABEL` non définie, puis définie à `x/y`
   When @VynilClient::tenant_label_key est appelé
@@ -276,11 +252,17 @@ Scenario: Deletion settles on object disappearance
     @DeleteWaitOutcome::TimedOut
   Aucun test mappé n'existe.
 
-Scenario: Unknown kind is tolerated by read helpers
+Scenario: Unknown kind is tolerated by instance_exists
   Given `kind` `bogus`
-  When @VynilClient::instance_exists et @VynilClient::get_instance_conditions sont appelés
-  Then ils rendent `Ok(false)` et `Ok(None)` ; mais @VynilClient::upsert_instance paniquerait
+  When @VynilClient::instance_exists est appelé
+  Then il rend `Ok(false)` sans appel réseau
   Aucun test mappé n'existe.
+
+Scenario: diag shares the kube client
+  Given un @VynilClient hors ligne d'espace de noms `vynil-system`
+  When @VynilClient::diag est appelé
+  Then un @DiagClient est rendu sans appel réseau
+  Test : `diag_client_is_built_without_network` (module `tests` du fichier).
 
 Scenario: Unknown kind is an error for write helpers
   Given un @VynilClient hors ligne et un `kind` inconnu

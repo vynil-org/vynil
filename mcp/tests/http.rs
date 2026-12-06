@@ -407,6 +407,46 @@ async fn tools_call_unknown_tool_returns_error() {
     assert!(json["result"].is_null());
 }
 
+/// Call a tool with arguments that are rejected before any cluster access.
+async fn call_rejected_tool(tool: &str, arguments: serde_json::Value) -> serde_json::Value {
+    let app = build_app(no_auth_state());
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/mcp")
+        .header("content-type", "application/json")
+        .body(Body::from(
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": tool, "arguments": arguments}
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    let resp = app.oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    body_json(resp.into_body()).await
+}
+
+#[tokio::test]
+async fn read_tools_validate_parameters_before_reading_the_cluster() {
+    let json = call_rejected_tool(
+        "get_instance_status",
+        serde_json::json!({"name": "n", "namespace": "ns", "kind": "bogus"}),
+    )
+    .await;
+    assert_eq!(json["error"]["code"], -32602);
+    assert!(json["error"]["message"].as_str().unwrap().starts_with("VMP-201"));
+
+    let json = call_rejected_tool("get_instance_status", serde_json::json!({"namespace": "ns"})).await;
+    assert_eq!(json["error"]["code"], -32602);
+
+    let json = call_rejected_tool("list_instances", serde_json::json!({"kind": "bogus"})).await;
+    assert_eq!(json["error"]["code"], -32602);
+    assert!(json["error"]["message"].as_str().unwrap().starts_with("VMP-201"));
+}
+
 #[tokio::test]
 async fn unknown_method_returns_rpc_error() {
     let app = build_app(no_auth_state());

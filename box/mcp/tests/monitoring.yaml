@@ -1,0 +1,50 @@
+---
+apiVersion: vinyl.solidite.fr/v1beta1
+kind: Test
+metadata:
+  name: monitoring
+  description: "vynil-mcp avec prometheus-operator et OTLP"
+instance:
+  name: vynil-mcp
+  namespace: mytest-apps
+  options:
+    otlp_endpoint: "http://alloy:4317"
+    log_level: debug
+mocks:
+  kubernetes:
+  - apiVersion: apiextensions.k8s.io/v1
+    kind: CustomResourceDefinition
+    metadata:
+      name: certificates.cert-manager.io
+  - apiVersion: apiextensions.k8s.io/v1
+    kind: CustomResourceDefinition
+    metadata:
+      name: issuers.cert-manager.io
+  - apiVersion: apiextensions.k8s.io/v1
+    kind: CustomResourceDefinition
+    metadata:
+      name: servicemonitors.monitoring.coreos.com
+asserts:
+- name: ServiceMonitor existe
+  selector:
+    kind: ServiceMonitor
+    name: "{{instance.appslug}}-mcp"
+  matcher:
+    exact: 1
+- name: OTLP et log level
+  selector:
+    kind: Deployment
+    name: "{{instance.appslug}}"
+  matcher:
+    exact: 1
+  value:
+    spec:
+      template:
+        spec:
+          containers:
+          - name: vynil-mcp
+            env:
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: "http://alloy:4317"
+            - name: RUST_LOG
+              value: "vynil_mcp=debug"

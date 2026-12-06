@@ -2,7 +2,12 @@ use std::fmt::Write;
 
 use serde_json::Value;
 
-use crate::{AppState, auth::AuthInfo, mcp::JsonRpcResponse, vynil::types::summarize_conditions};
+use crate::{
+    AppState,
+    auth::AuthInfo,
+    mcp::JsonRpcResponse,
+    vynil::diag::{DiagError, PackageEntry},
+};
 
 pub async fn call(id: Option<Value>, params: Value, state: &AppState, _auth: &AuthInfo) -> JsonRpcResponse {
     tracing::info!(tool = "list_instances", "tool called");
@@ -28,38 +33,26 @@ pub async fn call(id: Option<Value>, params: Value, state: &AppState, _auth: &Au
         );
     }
 
-    // Fetch instances based on filter kind
-    let tenant_result = match filter_kind.as_deref() {
-        Some("tenant") | None => Some(state.vynil.list_tenant_instances(filter_ns.as_deref()).await),
-        Some(_) => None,
-    };
-    let system_result = match filter_kind.as_deref() {
-        Some("system") | None => Some(state.vynil.list_system_instances(filter_ns.as_deref()).await),
-        Some(_) => None,
-    };
-    let service_result = match filter_kind.as_deref() {
-        Some("service") | None => Some(state.vynil.list_service_instances(filter_ns.as_deref()).await),
-        Some(_) => None,
-    };
-
-    // Handle errors
-    let tenant_instances = match instances_or_error(tenant_result, "tenant") {
-        Ok(v) => v,
-        Err(msg) => return JsonRpcResponse::tool_err(id, msg),
-    };
-    let system_instances = match instances_or_error(system_result, "system") {
-        Ok(v) => v,
-        Err(msg) => return JsonRpcResponse::tool_err(id, msg),
-    };
-    let service_instances = match instances_or_error(service_result, "service") {
-        Ok(v) => v,
-        Err(msg) => return JsonRpcResponse::tool_err(id, msg),
+    // Read the installed instances through the diagnostic API (`packages`)
+    let packages = match state.vynil.diag().packages().await {
+        Ok(p) => p,
+        Err(e) => {
+            tracing::error!(err = %e, "failed to list instances");
+            let msg = match e {
+                DiagError::Disabled(_) => format!(
+                    "{}\nlist_instances relies on the diagnostic server's `packages` item; it is disabled there \
+                     (--enable-packages). Use get_instance_status on a known instance instead.",
+                    super::diag_failure_message("listing the instances", &e)
+                ),
+                _ => super::diag_failure_message("listing the instances", &e),
+            };
+            return JsonRpcResponse::tool_err(id, msg);
+        }
     };
 
     let output = build_instances_output(
-        tenant_instances.as_deref(),
-        system_instances.as_deref(),
-        service_instances.as_deref(),
+        &packages,
+        filter_ns.as_deref(),
         filter_kind.as_deref(),
         errors_only,
     );
@@ -67,80 +60,48 @@ pub async fn call(id: Option<Value>, params: Value, state: &AppState, _auth: &Au
     JsonRpcResponse::tool_ok(id, output)
 }
 
-/// Turn an optional list result into its instances, or the user-facing error message.
-fn instances_or_error<T, E: std::fmt::Display>(
-    result: Option<Result<Vec<T>, E>>,
-    kind: &str,
-) -> Result<Option<Vec<T>>, String> {
-    match result {
-        Some(Ok(v)) => Ok(Some(v)),
-        Some(Err(e)) => {
-            tracing::error!(err = %e, "failed to list {kind} instances");
-            Err(format!(
-                "VMP-101: Failed to query {kind} instances from the cluster: {e}\n\
-                 Check that the MCP server has access to the Kubernetes API and try again."
-            ))
-        }
-        None => Ok(None),
-    }
-}
-
-/// Keep the lines of the instances to display: all of them, or only the not-Ready ones with `errors_only`.
-fn display_lines<T>(
-    instances: Option<&[T]>,
+/// The lines of the entries of one `PackageEntry::kind`, in server order, after the namespace and
+/// `errors_only` filters.
+fn display_lines(
+    packages: &[PackageEntry],
+    entry_kind: &str,
+    namespace: Option<&str>,
     errors_only: bool,
-    is_ready: impl Fn(&T) -> bool,
-    format_line: impl Fn(&T) -> String,
 ) -> Vec<String> {
-    instances
-        .unwrap_or_default()
+    packages
         .iter()
-        .filter(|i| !errors_only || !is_ready(i))
-        .map(format_line)
+        .filter(|p| p.kind == entry_kind)
+        .filter(|p| namespace.is_none_or(|ns| p.namespace == ns))
+        .filter(|p| !errors_only || !p.ready)
+        .map(format_instance_line)
         .collect()
 }
+
+/// Note appended when tenant instances are in scope: the diagnostic inventory never lists them.
+const TENANT_NOTE: &str = "TenantInstances are not listed: the diagnostic server's inventory covers system and service \
+     instances only. Use get_instance_status with kind 'tenant' on a known instance.";
 
 /// Build the instances-list output string.
 ///
 /// `total` in the header counts the displayed instances (after the `errors_only` filter). When `kind`
 /// is filtered and nothing is displayed, a short message is returned instead of the header.
 fn build_instances_output(
-    tenant_instances: Option<&[crate::vynil::types::TenantInstance]>,
-    system_instances: Option<&[crate::vynil::types::SystemInstance]>,
-    service_instances: Option<&[crate::vynil::types::ServiceInstance]>,
+    packages: &[PackageEntry],
+    namespace: Option<&str>,
     kind: Option<&str>,
     errors_only: bool,
 ) -> String {
+    if kind == Some("tenant") {
+        return TENANT_NOTE.to_string();
+    }
+    let wanted = |k: &str| kind.is_none_or(|f| f == k);
     let sections: Vec<(&str, Vec<String>)> = [
-        (
-            "TENANT INSTANCES",
-            display_lines(
-                tenant_instances,
-                errors_only,
-                tenant_is_ready,
-                format_instance_line,
-            ),
-        ),
-        (
-            "SYSTEM INSTANCES",
-            display_lines(
-                system_instances,
-                errors_only,
-                system_is_ready,
-                format_system_instance_line,
-            ),
-        ),
-        (
-            "SERVICE INSTANCES",
-            display_lines(
-                service_instances,
-                errors_only,
-                service_is_ready,
-                format_service_instance_line,
-            ),
-        ),
+        ("SYSTEM INSTANCES", "system", "SystemInstance"),
+        ("SERVICE INSTANCES", "service", "ServiceInstance"),
     ]
     .into_iter()
+    .filter(|(_, short, _)| wanted(short))
+    .map(|(title, _, entry_kind)| (title, display_lines(packages, entry_kind, namespace, errors_only)))
     .filter(|(_, lines)| !lines.is_empty())
     .collect();
 
@@ -178,199 +139,133 @@ fn build_instances_output(
         }
     }
 
+    if kind.is_none() {
+        output.push_str("\n\n");
+        output.push_str(TENANT_NOTE);
+    }
+
     output
 }
 
-/// Format a tenant instance line.
-fn format_instance_line(inst: &crate::vynil::types::TenantInstance) -> String {
-    let name = inst.metadata.name.as_deref().unwrap_or("?");
-    let ns = inst.metadata.namespace.as_deref().unwrap_or("?");
-    let package = &inst.spec.package;
-    let category = &inst.spec.category;
-    let tag = inst.status.as_ref().and_then(|s| s.tag.as_deref()).unwrap_or("?");
-    let status = summarize_status(inst.status.as_ref());
-    format!("{ns}/{name}  {category}/{package}:{tag}  {status}")
-}
-
-/// Format a system instance line.
-fn format_system_instance_line(inst: &crate::vynil::types::SystemInstance) -> String {
-    let name = inst.metadata.name.as_deref().unwrap_or("?");
-    let ns = inst.metadata.namespace.as_deref().unwrap_or("?");
-    let package = &inst.spec.package;
-    let category = &inst.spec.category;
-    let tag = inst.status.as_ref().and_then(|s| s.tag.as_deref()).unwrap_or("?");
-    let status = summarize_status_generic(inst.status.as_ref());
-    format!("{ns}/{name}  {category}/{package}:{tag}  {status}")
-}
-
-/// Format a service instance line.
-fn format_service_instance_line(inst: &crate::vynil::types::ServiceInstance) -> String {
-    let name = inst.metadata.name.as_deref().unwrap_or("?");
-    let ns = inst.metadata.namespace.as_deref().unwrap_or("?");
-    let package = &inst.spec.package;
-    let category = &inst.spec.category;
-    let tag = inst.status.as_ref().and_then(|s| s.tag.as_deref()).unwrap_or("?");
-    let status = summarize_status_service(inst.status.as_ref());
-    format!("{ns}/{name}  {category}/{package}:{tag}  {status}")
-}
-
-/// Summarize instance status from conditions.
-fn summarize_status(status: Option<&crate::vynil::types::TenantInstanceStatus>) -> String {
-    let Some(s) = status else {
-        return "Unknown".into();
-    };
-    summarize_conditions(&s.conditions)
-}
-
-fn summarize_status_generic(status: Option<&crate::vynil::types::SystemInstanceStatus>) -> String {
-    let Some(s) = status else {
-        return "Unknown".into();
-    };
-    summarize_conditions(&s.conditions)
-}
-
-fn summarize_status_service(status: Option<&crate::vynil::types::ServiceInstanceStatus>) -> String {
-    let Some(s) = status else {
-        return "Unknown".into();
-    };
-    summarize_conditions(&s.conditions)
-}
-
-/// Check if a tenant instance is Ready.
-fn tenant_is_ready(inst: &crate::vynil::types::TenantInstance) -> bool {
-    summarize_status(inst.status.as_ref()) == "Ready"
-}
-
-/// Check if a system instance is Ready.
-fn system_is_ready(inst: &crate::vynil::types::SystemInstance) -> bool {
-    summarize_status_generic(inst.status.as_ref()) == "Ready"
-}
-
-/// Check if a service instance is Ready.
-fn service_is_ready(inst: &crate::vynil::types::ServiceInstance) -> bool {
-    summarize_status_service(inst.status.as_ref()) == "Ready"
+/// Format an instance line: `{ns}/{name}  {package}:{tag}  {Ready|NOT READY}`.
+fn format_instance_line(entry: &PackageEntry) -> String {
+    let tag = entry.tag.as_deref().unwrap_or("?");
+    let status = if entry.ready { "Ready" } else { "NOT READY" };
+    format!(
+        "{}/{}  {}:{tag}  {status}",
+        entry.namespace, entry.name, entry.package
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::vynil::types::{
-        ConditionsStatus, InstanceCondition, InstanceConditionType, ServiceInstance, ServiceInstanceSpec,
-        SystemInstance, SystemInstanceSpec, TenantInstance, TenantInstanceSpec, TenantInstanceStatus,
-    };
 
-    fn ready_cond(status: ConditionsStatus) -> InstanceCondition {
-        InstanceCondition {
-            condition_type: InstanceConditionType::Ready,
-            status,
-            message: "boom".into(),
-            last_transition_time: None,
-            generation: 1,
+    fn entry(kind: &str, ns: &str, name: &str, ready: bool) -> PackageEntry {
+        PackageEntry {
+            kind: kind.into(),
+            namespace: ns.into(),
+            name: name.into(),
+            package: "foo".into(),
+            tag: Some("1.2".into()),
+            ready,
         }
     }
 
-    fn tenant(name: &str, ready: bool) -> TenantInstance {
-        let mut inst = TenantInstance::new(name, TenantInstanceSpec {
-            jukebox: "jb".into(),
-            category: "apps".into(),
-            package: "foo".into(),
-            init_from: None,
-            options: None,
-        });
-        inst.metadata.namespace = Some("ns1".into());
-        let status = if ready {
-            ConditionsStatus::True
-        } else {
-            ConditionsStatus::False
-        };
-        inst.status = Some(TenantInstanceStatus {
-            conditions: vec![ready_cond(status)],
-            tag: Some("1.2".into()),
-            ..Default::default()
-        });
-        inst
+    fn system(name: &str, ready: bool) -> PackageEntry {
+        entry("SystemInstance", "kydah-core", name, ready)
     }
 
-    fn system(name: &str) -> SystemInstance {
-        SystemInstance::new(name, SystemInstanceSpec {
-            jukebox: "jb".into(),
-            category: "core".into(),
-            package: "sys".into(),
-            options: None,
-        })
-    }
-
-    fn service(name: &str) -> ServiceInstance {
-        ServiceInstance::new(name, ServiceInstanceSpec {
-            jukebox: "jb".into(),
-            category: "svc".into(),
-            package: "s".into(),
-            init_from: None,
-            options: None,
-        })
+    fn service(name: &str, ready: bool) -> PackageEntry {
+        entry("ServiceInstance", "ns1", name, ready)
     }
 
     #[test]
     fn errors_only_keeps_only_non_ready_instances() {
-        let tenants = [tenant("a", true), tenant("b", true), tenant("c", false)];
-        let out = build_instances_output(Some(&tenants), None, None, None, true);
+        let pkgs = [system("a", true), system("b", true), system("c", false)];
+        let out = build_instances_output(&pkgs, None, Some("system"), true);
         assert!(out.starts_with("Failing instances (1 total):\n"), "{out}");
-        assert!(out.contains("TENANT INSTANCES (1)"), "{out}");
-        assert!(out.contains("ns1/c  apps/foo:1.2  NOT READY"), "{out}");
-        assert!(!out.contains("ns1/a"), "{out}");
+        assert!(out.contains("SYSTEM INSTANCES (1)"), "{out}");
+        assert!(out.contains("kydah-core/c  foo:1.2  NOT READY"), "{out}");
+        assert!(!out.contains("kydah-core/a"), "{out}");
     }
 
     #[test]
     fn errors_only_with_nothing_failing() {
-        let tenants = [tenant("a", true)];
-        let out = build_instances_output(Some(&tenants), None, None, None, true);
+        let out = build_instances_output(&[system("a", true)], None, None, true);
         assert!(out.starts_with("Failing instances (0 total):\n"), "{out}");
         assert!(
-            out.ends_with("No failing instances found — all instances are Ready."),
+            out.contains("No failing instances found — all instances are Ready."),
             "{out}"
         );
     }
 
     #[test]
     fn filtered_kind_all_ready_with_errors_only_gives_short_message() {
-        let tenants = [tenant("a", true)];
-        let out = build_instances_output(Some(&tenants), None, None, Some("tenant"), true);
-        assert_eq!(out, "No failing tenant instances found.");
+        let out = build_instances_output(&[system("a", true)], None, Some("system"), true);
+        assert_eq!(out, "No failing system instances found.");
     }
 
     #[test]
     fn filtered_kind_without_instance_gives_short_message() {
-        let out = build_instances_output(None, None, Some(&[]), Some("service"), false);
+        let out = build_instances_output(&[system("a", true)], None, Some("service"), false);
         assert_eq!(out, "No service instances found.");
     }
 
     #[test]
     fn no_instances_at_all() {
-        let out = build_instances_output(Some(&[]), Some(&[]), Some(&[]), None, false);
-        assert_eq!(out, "Instances (0 total):\n\nNo instances found.");
+        let out = build_instances_output(&[], None, None, false);
+        assert!(
+            out.starts_with("Instances (0 total):\n\nNo instances found."),
+            "{out}"
+        );
     }
 
     #[test]
-    fn all_kinds_listed_in_fixed_order_with_blank_lines() {
-        let out = build_instances_output(
-            Some(&[tenant("a", true)]),
-            Some(&[system("s")]),
-            Some(&[service("v")]),
-            None,
-            false,
-        );
+    fn kinds_listed_in_fixed_order_with_blank_lines() {
+        let pkgs = [service("v", true), system("s", true)];
+        let out = build_instances_output(&pkgs, None, None, false);
         assert!(
-            out.starts_with("Instances (3 total):\n\nTENANT INSTANCES (1)\n"),
+            out.starts_with("Instances (2 total):\n\nSYSTEM INSTANCES (1)\n"),
             "{out}"
         );
-        let t = out.find("TENANT INSTANCES").expect("tenant");
         let s = out.find("SYSTEM INSTANCES").expect("system");
         let v = out.find("SERVICE INSTANCES").expect("service");
-        assert!(t < s && s < v, "{out}");
+        assert!(s < v, "{out}");
         assert!(
-            out.contains("ns1/a  apps/foo:1.2  Ready\n\n\nSYSTEM INSTANCES (1)\n"),
+            out.contains("kydah-core/s  foo:1.2  Ready\n\n\nSERVICE INSTANCES (1)\n"),
             "{out}"
         );
-        assert!(out.contains("?/s  core/sys:?  Unknown"), "{out}");
+        assert!(out.contains("  ns1/v  foo:1.2  Ready\n"), "{out}");
+    }
+
+    #[test]
+    fn missing_tag_is_a_question_mark() {
+        let mut e = system("s", false);
+        e.tag = None;
+        assert_eq!(format_instance_line(&e), "kydah-core/s  foo:?  NOT READY");
+    }
+
+    #[test]
+    fn namespace_filter_is_applied_to_the_inventory() {
+        let pkgs = [system("a", true), service("b", true)];
+        let out = build_instances_output(&pkgs, Some("ns1"), None, false);
+        assert!(out.starts_with("Instances (1 total):\n"), "{out}");
+        assert!(out.contains("ns1/b"), "{out}");
+        assert!(!out.contains("kydah-core/a"), "{out}");
+    }
+
+    #[test]
+    fn tenant_kind_explains_that_tenants_are_not_listed() {
+        let out = build_instances_output(&[system("a", true)], None, Some("tenant"), false);
+        assert_eq!(out, TENANT_NOTE);
+    }
+
+    #[test]
+    fn unfiltered_listing_ends_with_the_tenant_note() {
+        let out = build_instances_output(&[system("a", true)], None, None, false);
+        assert!(out.ends_with(TENANT_NOTE), "{out}");
+        let out = build_instances_output(&[system("a", true)], None, Some("system"), false);
+        assert!(!out.contains("TenantInstances"), "{out}");
     }
 }

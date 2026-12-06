@@ -2,10 +2,12 @@ Spec: get_instance_status
 
 Purpose:
   Fournir l'outil MCP `get_instance_status` : @call valide `name`, `namespace` et `kind`, lit
-    l'instance Tenant/System/Service correspondante, rend un rapport texte (en-tête, résumé de
-    statut, conditions présentes puis en attente, options, services publiés) et, dès qu'une
-    condition est `False`, y ajoute les diagnostics (logs du job d'install, logs du contrôleur,
-    événements Warning) afin que le LLM client n'ait pas à lire le cluster lui-même.
+    l'instance Tenant/System/Service correspondante via l'API de diagnostic (item `state`), rend un
+    rapport texte (en-tête, résumé de statut, conditions présentes puis en attente, options, services
+    publiés) et, dès qu'une condition est `False`, y ajoute les diagnostics (items `agentlog`,
+    `operatorlog`, `childlogs` et `children`) afin que le LLM client n'ait pas à lire le cluster
+    lui-même. L'autorisation et l'anonymisation des secrets (options, logs, enfants) sont faites par le
+    serveur de diagnostic, pas ici.
 
 Owns:
   ./get_instance_status.rs
@@ -17,7 +19,10 @@ References:
     résultats d'outil) et l'enregistrement du schéma ; seule l'existence du mot « options » dans la
     description est épinglée par un test d'intégration.
   ../auth.rs — @AuthInfo, reçu mais jamais lu ici.
-  ../vynil/client.rs — @VynilClient (`state.vynil`) : lectures d'instances et diagnostics.
+  ../vynil/client.rs — @VynilClient (`state.vynil`) : @VynilClient::diag et `vynil_namespace`.
+  ../vynil/diag.sdd — @DiagClient (`state`, `agent_log`, `operator_log`, `child_logs`, `children`),
+    @DiagError, @conditions_from_state, @ChildState.
+  ./mod.sdd — @diag_failure_message, @format_job_logs, @log_lines.
   ../vynil/types.rs — @InstanceCondition, @InstanceConditionType (et son `label`), @ConditionsStatus,
     @Published.
   ./list_instances.sdd — outil frère qui oriente vers celui-ci pour le diagnostic.
@@ -47,6 +52,8 @@ Returns:
     6. si des services publiés existent et sont non vides : `Published services:` puis
       `  {key} → https://{fqdn}` ou `  {key} (no URL)` quand l'entrée n'a pas de service global ;
     7. si au moins une condition vaut `False` : les sections de diagnostics (voir Handles).
+  Le rapport se lit dans le `state` de l'instance : `spec.jukebox`, `spec.category`, `spec.package`
+    (`?` si absents), `spec.options`, `status.tag`, `status.conditions`, `status.services`.
   Les services publiés ne sont lus que pour `tenant` et `service` ; pour `system` ils valent toujours
     absents.
 
@@ -56,9 +63,12 @@ Raises:
     `VMP-201: Missing required parameter: 'kind'.` et
     `VMP-201: Invalid kind. Must be one of: 'tenant', 'system', 'service'.`.
   Erreurs d'outil (@JsonRpcResponse::tool_err, `isError` vrai) :
-    `VMP-202` quand l'instance n'existe pas (le texte renvoie vers `list_instances`) ;
-    `VMP-101` quand la lecture de l'instance échoue côté cluster (cause incluse).
-  Les échecs des trois lectures de diagnostics ne remontent jamais : ils sont journalisés
+    `VMP-202` quand l'instance n'existe pas, ou que `name` / `namespace` n'est pas un nom DNS-1123 (le
+      texte renvoie vers `list_instances`) ;
+    `VMP-103` quand le serveur de diagnostic refuse l'identité du MCP (403) ; `VMP-102` quand l'API de
+      diagnostic est indisponible ; `VMP-101` pour tout autre échec de lecture (cause incluse) — voir
+      @diag_failure_message.
+  Les échecs des quatre lectures de diagnostics ne remontent jamais : ils sont journalisés
     (`tracing::error`) et la section correspondante est omise.
 
 Handles:
@@ -70,17 +80,26 @@ Handles:
     `CrdApplied`, `TofuInstalled`, `SystemApplied`, `RhaiApplied` ; toute autre valeur : aucune.
   Diagnostics (@append_diagnostics), seulement si une condition est `False`, chaque section étant
     omise si elle est vide :
-    `Install job logs ({kind}--{namespace}--{name} in {vynil_namespace})`,
-    `Controller logs (lines mentioning {namespace}/{name})` et
-    `Warning events in namespace "{namespace}" (objects matching "{name}")`, chaque ligne indentée
-    de deux espaces.
-  Aiguillage de lecture (@fetch_instance) : `tenant` et `system` lisent leur type d'instance ; toute
-    autre valeur (donc `service`) lit une ServiceInstance.
+    `Install job logs ({kind}--{namespace}--{name} in {vynil_namespace})` (item `agentlog`),
+    `Controller logs (lines mentioning {namespace}/{name})` (item `operatorlog`),
+    `Workload logs (children of {namespace}/{name})` (item `childlogs`) — chacune des trois montrant la
+    fin (30 dernières lignes, séquences ANSI retirées, indentées de deux espaces) du texte rendu par le
+    serveur, omise s'il est vide — et `Children not healthy (live state of {namespace}/{name})` (item
+    `children`), une ligne `  {Kind}/{name} — {problème}` par enfant illisible (`not found or
+    unreadable`), `Deployment`/`StatefulSet`/`ReplicaSet` dont `status.readyReplicas` est sous
+    `spec.replicas` (`ready {n}/{d}`), `DaemonSet` dont `numberReady` est sous
+    `desiredNumberScheduled`, ou `Job` ayant des pods en échec (`{n} failed pod(s)`) ; omise sans enfant
+    en défaut.
+  Lecture (@fetch_instance, @instance_view) : une seule lecture `state` ; les services publiés ne sont
+    lus que pour `tenant` et `service`.
   Absence de `status` : conditions vides, `tag` à `?`, pas de services.
+  Instance inexistante ou nom invalide pour le serveur de diagnostic : `VMP-202`.
 
 Must:
   Les trois paramètres et la valeur de `kind` sont validés avant tout accès au cluster.
   Un échec de diagnostic n'altère ni ne masque le rapport de base.
+  Ne jamais ré-anonymiser ni lire directement le cluster : toute lecture passe par @DiagClient, dont
+    l'identité (le ServiceAccount du MCP) est celle autorisée par le serveur de diagnostic.
   Les diagnostics ne sont demandés que si une condition est exactement `False` ; une condition
     `Unknown` seule ne déclenche pas de diagnostic.
   L'outil est en lecture seule : il ne modifie aucun objet.
@@ -93,25 +112,27 @@ Must not:
 Depends on:
   serde_json — lecture des paramètres et valeurs d'options.
   tracing — journalisation de l'appel et des échecs de diagnostics.
-  Le client Vynil de ../vynil/client.rs : @VynilClient::get_tenant_instance, `get_system_instance`,
-    `get_service_instance`, `get_install_job_logs`, `get_controller_logs`, `get_warning_events`.
+  Le client de diagnostic de ../vynil/diag.rs, obtenu par @VynilClient::diag.
 
 Tasks:
-  [ ] Tests des scénarios nécessitant un cluster (paramètres, introuvable, échec cluster, diagnostics) :
-      seuls les helpers purs (@get_expected_condition_types, @format_conditions, @summarize_status) sont
-      testés (module `tests` du fichier).
+  [ ] Tests des scénarios nécessitant un cluster (introuvable, échec cluster, appel de bout en bout) :
+      seuls les helpers purs (@get_expected_condition_types, @format_conditions, @summarize_status,
+      @instance_view, @children_problems, @section_text, @not_found_message) sont testés (module `tests`
+      du fichier), et la validation des paramètres par `../../tests/http.rs`.
+  [x] Lectures directes (pods, logs du contrôleur, événements) remplacées par l'API de diagnostic ; les
+      secrets des options et des logs sont masqués par le serveur de diagnostic.
+  [?] Les événements Warning ne sont plus rendus : le serveur de diagnostic n'expose pas les événements ;
+      la section `Children not healthy` les remplace par l'état live des enfants.
   [x] @get_expected_condition_types gère désormais `system` (conditions réelles d'une SystemInstance) ;
       plus aucun `unreachable!()` : une valeur inconnue (inatteignable après validation) rend une liste vide.
   [x] La seconde boucle redondante de @summarize_status est supprimée (résultat inchangé).
   [?] Une condition `Unknown` est rendue `✗` sans message et ne déclenche pas les diagnostics.
       Décider si c'est voulu.
-  [?] @fetch_instance traite toute valeur inconnue comme `service` (branche `_`), alors que la
-      validation amont l'exclut ; décider si une branche explicite est préférable.
+  [?] @kind_label traite toute valeur inconnue comme `service` (branche `_`), alors que la validation
+      amont l'exclut ; décider si une branche explicite est préférable.
   [?] `VMP-202` (introuvable) est une erreur d'outil ici mais une erreur de protocole `-32602` dans
       `./upsert_instance.sdd` et `./force_package_scan.sdd`, et `VMP-204` dans `./delete_instance.sdd` ;
       harmoniser ou confirmer.
-  [?] Les `options` sont rendues via l'affichage JSON de chaque valeur, sans masquage : des valeurs
-      sensibles (secrets en option) seraient exposées au LLM. Décider d'un éventuel masquage.
 
 Done when:
   Chaque Scenario correspond à un test vert, chaque `[!]`/`[?]` est résolu, et `cargo test -p vynil-mcp`
@@ -122,19 +143,19 @@ Scenario: Missing or invalid parameters are protocol errors
   When @call s'exécute
   Then la réponse porte l'erreur `-32602` avec le message `VMP-201` correspondant
   And aucun accès au cluster n'a lieu
-  Aucun test mappé n'existe.
+  Test : `read_tools_validate_parameters_before_reading_the_cluster` dans `../../tests/http.rs`.
 
 Scenario: Instance not found
-  Given un `kind` valide et une instance absente
+  Given un `kind` valide et une instance absente (404 `DIAG-002`)
   When @call s'exécute
   Then la réponse est une erreur d'outil `VMP-202` renvoyant vers `list_instances`
-  Aucun test mappé n'existe.
+  Test : `not_found_points_to_list_instances` (le message) ; l'appel exige un cluster.
 
-Scenario: Cluster query failure
-  Given une lecture d'instance en erreur
+Scenario: Diagnostic API failure
+  Given une lecture `state` refusée (403), indisponible ou en erreur
   When @call s'exécute
-  Then la réponse est une erreur d'outil `VMP-101` incluant la cause
-  Aucun test mappé n'existe.
+  Then la réponse est une erreur d'outil `VMP-103`, `VMP-102` ou `VMP-101` incluant la cause
+  Test : `diag_failures_get_distinct_codes` dans `./mod.rs` (le classement), le reste exige un cluster.
 
 Scenario: Ready instance has no diagnostics
   Given une instance dont la condition `Ready` vaut `True` et aucune condition `False`
@@ -144,11 +165,23 @@ Scenario: Ready instance has no diagnostics
   Aucun test mappé n'existe.
 
 Scenario: False condition appends diagnostics
-  Given une instance avec une condition `False` et des logs de job, de contrôleur et des événements Warning
+  Given une instance avec une condition `False`, des logs de job, de contrôleur et de workloads et des
+    enfants en défaut
   When @call s'exécute
-  Then le texte contient `Status: NOT READY`, la condition `✗ {label} — "{message}"` et les trois sections
+  Then le texte contient `Status: NOT READY`, la condition `✗ {label} — "{message}"` et les quatre sections
   And un échec de lecture d'une section l'omet sans erreur
-  Aucun test mappé n'existe.
+  Test : `diagnostic_section_failures_are_omitted`, `children_problems_report_missing_and_unready_children_only`
+    (le rendu de bout en bout exige un cluster).
+
+Scenario: State drives the report
+  Given le `state` d'une ServiceInstance (spec, options, tag, conditions, services) puis celui d'une
+    SystemInstance puis un `state` sans `status`
+  When @instance_view le lit
+  Then catégorie, paquet, jukebox, tag, conditions, options et services sont extraits ; les services
+    d'une SystemInstance sont ignorés ; sans `status` : aucune condition et un tag `?`
+  Test : `instance_view_reads_spec_status_and_options_from_state`,
+    `instance_view_ignores_services_of_a_system_instance`,
+    `instance_view_without_status_has_no_condition_and_unknown_tag`
 
 Scenario: Empty conditions give Unknown
   Given une instance sans statut
