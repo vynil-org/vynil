@@ -108,7 +108,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Install cargo-tarpaulin
-        run: cargo install cargo-tarpaulin
+        run: cargo install cargo-tarpaulin --version 0.37.6 --locked
 
       - name: Run coverage
         # Seuil 35% : le code K8s/operator nécessite un vrai cluster et ne peut
