@@ -22,7 +22,7 @@ Exposes:
     seule lane qui touche @k8s_resource et @get_tenant_name.
   @appslug(pkg, inst), @get_default(def), @default_of(def), @get_values(options, defaults),
     @merge_values(options, defaults), @undeclared_options(options, defaults),
-    @prune_options(options, def), @unknown_properties(options, def),
+    @prune_options(options, def), @fill_items(options, def), @unknown_properties(options, def),
     @get_default_context(args) — helpers visibles du module (toutes les fonctions de
     module Rhai sont importables), également atteignables par les gabarits uniquement
     via les clés de sortie gelées.
@@ -149,14 +149,22 @@ Must:
     clés de `defaults` miment `pkg.options` clé pour clé.
   @default_of(d) : `d["default"]` ; quand `d.type` est `object` et que `d.properties` est
     une carte, chaque propriété qui porte un `default` et que le défaut de l'objet
-    ne pose pas reçoit @default_of de sa définition (récursif) — le `default` de l'objet
-    gagne sur celui de la propriété, et un objet sans aucun défaut reste `()`.
+    ne pose pas reçoit @default_of de sa définition (récursif) — y compris une propriété
+    objet sans `default` propre dont les sous-propriétés en portent (le défaut est calculé
+    d'elles, comme le fait `properties_improve` au build) ; le `default` de l'objet gagne
+    sur celui de la propriété, et un objet sans aucun défaut reste `()`.
   @prune_options(options, def) : retourne @options où, dans tout objet dont la définition
     porte `additionalProperties: false`, les clés absentes de `properties` sont écartées
-    (récursif sur `properties`) ; un objet sans `additionalProperties: false` (libre) est
+    (récursif sur `properties` et, pour un tableau, sur chaque élément selon `items`) ; un objet sans `additionalProperties: false` (libre) est
     inchangé ; une option de premier niveau sans définition passe telle quelle (@get_values
     s'en charge). @options non-carte → @options.
-  @unknown_properties(options, def) : fonction pure, les chemins pointés (`db.sslmode`)
+  @fill_items(options, def) : retourne @options où chaque élément objet d'un tableau dont la
+    définition porte `items` est fusionné (@merge_values) avec @default_of(items) — l'élément
+    de l'instance gagne, les défauts de `items.properties` comblent le reste ; récursif sur
+    `properties` et sur les tableaux imbriqués. Un tableau sans `items`, ou dont les éléments
+    ne sont pas des cartes, est inchangé ; @options non-carte → @options.
+  @unknown_properties(options, def) : fonction pure, les chemins pointés (`db.sslmode`,
+    `list[0].typo` pour un élément de tableau)
     des clés que @prune_options écarterait, `[]` sinon ; le premier niveau reste le
     domaine de @undeclared_options.
   @get_values(options, defaults) : options `()` → retourner @defaults en entier ; deux
@@ -177,7 +185,7 @@ Must:
     @options ; toute autre forme → `[]`.
   @run journalise aussi par @log_warn chaque chemin de @unknown_properties(
     instance.spec.options, pkg.options) et assemble `values` depuis
-    @prune_options(instance.spec.options, pkg.options) : une clé inconnue d'un objet
+    @fill_items(@prune_options(instance.spec.options, pkg.options), pkg.options) : une clé inconnue d'un objet
     fermé est écartée, plus en silence. Un `null` posé par l'instance retombe toujours
     sur le défaut.
   @run journalise par @log_warn, pour chaque nom de
@@ -217,9 +225,9 @@ Must:
     jamais laisser cela changer les noms de clés : chargement typé sur @run,
     @yaml_decode brut sur @template.
   Surface à l'import : le corps du module exécute exactement une seule résolution
-    `import "storage_class_enrich" as sce` plus onze déclarations `fn`
+    `import "storage_class_enrich" as sce` plus douze déclarations `fn`
     (@appslug, @get_default, @default_of, @merge_values, @undeclared_options,
-    @prune_options, @unknown_properties, @get_values, @get_default_context, @template, @run) —
+    @prune_options, @fill_items, @unknown_properties, @get_values, @get_default_context, @template, @run) —
     aucun statement de premier niveau ne loggue, n'appelle le moteur ou ne mute
     l'état à l'import.
 
@@ -388,6 +396,22 @@ Scenario: a property default fills an object whose default is empty
   And @get_values répond `#{db: #{host: "pg", port: 6432}}`
   But le `default` de l'objet gagne sur celui de la propriété quand les deux posent la clé
   Test @a-property-default-fills-an-object-whose-default-is-empty
+
+Scenario: a nested object without its own default takes its sub-property defaults
+  Given `pkg.options` à `#{db: #{type: "object", default: #{}, properties: #{tls: #{type:
+    "object", properties: #{mode: #{default: "require"}}}}}}`
+  Then @get_default répond `#{db: #{tls: #{mode: "require"}}}`
+  Test @a-nested-object-without-its-own-default-takes-its-sub-property-defaults
+
+Scenario: array items complete and prune each supplied element
+  Given une option `rules` de `type: array` dont `items` est un objet `additionalProperties:
+    false` avec `properties: #{port: #{default: 80}, host: #{}}` et des options
+    `#{rules: [#{host: "a"}, #{host: "b", port: 1, typo: 2}]}`
+  Then @fill_items(@prune_options(...)) répond `#{rules: [#{host: "a", port: 80},
+    #{host: "b", port: 1}]}`
+  And @unknown_properties répond `["rules[1].typo"]`
+  But un tableau sans `items` reste inchangé
+  Test @array-items-complete-and-prune-each-supplied-element
 
 Scenario: a closed object drops and reports unknown keys
   Given `pkg.options` à `#{db: #{type: "object", additionalProperties: false, properties:

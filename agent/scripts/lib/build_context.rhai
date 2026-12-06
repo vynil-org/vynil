@@ -19,12 +19,13 @@ fn default_of(d) {
     if d["type"] == "object" && type_of(d["properties"]) == "map" {
         let props = d["properties"];
         for p in props.keys() {
-            if type_of(props[p]) == "map" && "default" in props[p].keys() {
+            let pd = default_of(props[p]);
+            if type_of(pd) != "()" && (type_of(r) == "()" || type_of(r) == "map") {
                 if type_of(r) == "()" {
                     r = #{};
                 }
-                if type_of(r) == "map" && ! (p in r.keys()) {
-                    r[p] = default_of(props[p]);
+                if ! (p in r.keys()) {
+                    r[p] = pd;
                 }
             }
         }
@@ -46,6 +47,13 @@ fn is_closed(d) {
 }
 
 fn prune_value(v, d) {
+    if type_of(v) == "array" && type_of(d) == "map" && d["type"] == "array" && type_of(d["items"]) == "map" {
+        let r = [];
+        for e in v {
+            r.push(prune_value(e, d["items"]));
+        }
+        return r;
+    }
     if type_of(v) != "map" || type_of(d) != "map" || d["type"] != "object" {
         return v;
     }
@@ -74,6 +82,12 @@ fn prune_options(options, def) {
 
 fn unknown_in(v, d, path) {
     let r = [];
+    if type_of(v) == "array" && type_of(d) == "map" && d["type"] == "array" && type_of(d["items"]) == "map" {
+        for i in 0..v.len() {
+            r += unknown_in(v[i], d["items"], `${path}[${i}]`);
+        }
+        return r;
+    }
     if type_of(v) != "map" || type_of(d) != "map" || d["type"] != "object" {
         return r;
     }
@@ -84,6 +98,44 @@ fn unknown_in(v, d, path) {
         } else if is_closed(d) {
             r.push(`${path}.${k}`);
         }
+    }
+    r
+}
+
+fn fill_value(v, d) {
+    if type_of(d) != "map" {
+        return v;
+    }
+    if type_of(v) == "array" && d["type"] == "array" && type_of(d["items"]) == "map" {
+        let items = d["items"];
+        let base = default_of(items);
+        let r = [];
+        for e in v {
+            if type_of(e) == "map" {
+                e = merge_values(e, base);
+            }
+            r.push(fill_value(e, items));
+        }
+        return r;
+    }
+    if type_of(v) == "map" && d["type"] == "object" && type_of(d["properties"]) == "map" {
+        let props = d["properties"];
+        let r = #{};
+        for k in v.keys() {
+            r[k] = if k in props.keys() { fill_value(v[k], props[k]) } else { v[k] };
+        }
+        return r;
+    }
+    v
+}
+
+fn fill_items(options, def) {
+    if type_of(options) != "map" || type_of(def) != "map" {
+        return options;
+    }
+    let r = #{};
+    for k in options.keys() {
+        r[k] = if k in def.keys() { fill_value(options[k], def[k]) } else { options[k] };
     }
     r
 }
@@ -541,7 +593,7 @@ fn run(instance, args) {
             requested: args.tag,
             appslug: appslug(instance.spec["package"], instance.metadata.name)
         },
-        values: get_values(prune_options(instance.spec.options, pkg.options), defaults),
+        values: get_values(fill_items(prune_options(instance.spec.options, pkg.options), pkg.options), defaults),
         defaults: defaults,
         package_dir: args.package_dir,
         config_dir: args.config_dir,

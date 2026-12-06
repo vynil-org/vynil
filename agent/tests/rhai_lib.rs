@@ -4545,3 +4545,43 @@ fn a_null_instance_key_falls_back_to_the_default() {
         serde_json::json!({"a": 1})
     );
 }
+
+#[test]
+fn a_nested_object_without_its_own_default_takes_its_sub_property_defaults() {
+    // Scenario "a nested object without its own default takes its sub-property defaults"
+    assert_eq!(
+        eval_json(
+            r#"import "build_context" as bc;
+            bc::get_default(#{ db: #{ type: "object", "default": #{}, properties: #{
+                tls: #{ type: "object", properties: #{ mode: #{ "default": "require" } } } } } })"#
+        ),
+        serde_json::json!({"db": {"tls": {"mode": "require"}}})
+    );
+}
+
+#[test]
+fn array_items_complete_and_prune_each_supplied_element() {
+    // Scenario "array items complete and prune each supplied element"
+    let head = r#"import "build_context" as bc;
+        let def = #{ rules: #{ type: "array", items: #{ type: "object",
+            additionalProperties: false, properties: #{ port: #{ "default": 80 }, host: #{} } } } };
+        let opts = #{ rules: [#{ host: "a" }, #{ host: "b", port: 1, typo: 2 }] };"#;
+    assert_eq!(
+        eval_json(&format!(
+            "{head} bc::fill_items(bc::prune_options(opts, def), def)"
+        )),
+        serde_json::json!({"rules": [{"host": "a", "port": 80}, {"host": "b", "port": 1}]})
+    );
+    assert_eq!(
+        eval_json(&format!("{head} bc::unknown_properties(opts, def)")),
+        serde_json::json!(["rules[1].typo"])
+    );
+    assert_eq!(
+        eval_json(
+            r#"import "build_context" as bc;
+            bc::fill_items(#{ r: [#{ a: 1 }] }, #{ r: #{ type: "array" } })"#
+        ),
+        serde_json::json!({"r": [{"a": 1}]}),
+        "sans items, le tableau est inchangé"
+    );
+}
