@@ -20,8 +20,9 @@ Exposes:
     aucun objet de cluster.
   @run(instance, args) — constructeur de contexte live, le point d'entrée `run` ; la
     seule lane qui touche @k8s_resource et @get_tenant_name.
-  @appslug(pkg, inst), @get_default(def), @get_values(options, defaults),
+  @appslug(pkg, inst), @get_default(def), @default_of(def), @get_values(options, defaults),
     @merge_values(options, defaults), @undeclared_options(options, defaults),
+    @prune_options(options, def), @fill_items(options, def), @unknown_properties(options, def),
     @get_default_context(args) — helpers visibles du module (toutes les fonctions de
     module Rhai sont importables), également atteignables par les gabarits uniquement
     via les clés de sortie gelées.
@@ -109,6 +110,14 @@ Raises:
     bornes et les props absentes d'un CR enregistré sont une autre lane (lèvent).
 
 Handles:
+  Limites connues de la fusion pilotée par la définition (figées par un test) : @fill_items
+    ne complète que les éléments fournis par l'instance, pas ceux du `default` d'un tableau ;
+    un objet ouvert garde ses clés inconnues sans warning (les packages existants n'ont pas
+    `additionalProperties: false`) ; aucune validation de type des valeurs ; non lus :
+    `required`, `enum`, `minimum`/`maximum`, `example`, et `additionalProperties` donné sous
+    forme de schéma (seul `false` ferme un objet) ; un objet sans `default` dont les
+    propriétés en portent reçoit une carte de @default_of (aligné sur `properties_improve`),
+    plus `()`.
   `controller_values` absent, non-JSON ou non-string — `try`/`catch` autour de
     @json_decode ; @type_of(e) `string` est relayé verbatim par @log_warn, toute autre
     erreur est @json_encode'ée ; `controller` reste `#{}` et aucun message n'est levé.
@@ -143,10 +152,29 @@ Must:
     le build verrouillé) ; sinon retourner `${inst}-${pkg}`. Les deux lanes passent
     (nom-du-package, nom-de-l'instance) dans cet ordre, donc le slug est
     `<instance>-<package>`.
-  @get_default(def) : `#{}` sauf si @def est une carte ; sinon copier chaque clé de
-    premier niveau depuis `def[k]["default"]` — superficiel, un niveau, un `default`
-    manquant se copie comme `()` — donc les clés de `defaults` miment `pkg.options`
-    clé pour clé.
+  @get_default(def) : `#{}` sauf si @def est une carte ; sinon pour chaque clé de
+    premier niveau, @default_of(def[k]) — un `default` manquant donne `()` — donc les
+    clés de `defaults` miment `pkg.options` clé pour clé.
+  @default_of(d) : `d["default"]` ; quand `d.type` est `object` et que `d.properties` est
+    une carte, chaque propriété qui porte un `default` et que le défaut de l'objet
+    ne pose pas reçoit @default_of de sa définition (récursif) — y compris une propriété
+    objet sans `default` propre dont les sous-propriétés en portent (le défaut est calculé
+    d'elles, comme le fait `properties_improve` au build) ; le `default` de l'objet gagne
+    sur celui de la propriété, et un objet sans aucun défaut reste `()`.
+  @prune_options(options, def) : retourne @options où, dans tout objet dont la définition
+    porte `additionalProperties: false`, les clés absentes de `properties` sont écartées
+    (récursif sur `properties` et, pour un tableau, sur chaque élément selon `items`) ; un objet sans `additionalProperties: false` (libre) est
+    inchangé ; une option de premier niveau sans définition passe telle quelle (@get_values
+    s'en charge). @options non-carte → @options.
+  @fill_items(options, def) : retourne @options où chaque élément objet d'un tableau dont la
+    définition porte `items` est fusionné (@merge_values) avec @default_of(items) — l'élément
+    de l'instance gagne, les défauts de `items.properties` comblent le reste ; récursif sur
+    `properties` et sur les tableaux imbriqués. Un tableau sans `items`, ou dont les éléments
+    ne sont pas des cartes, est inchangé ; @options non-carte → @options.
+  @unknown_properties(options, def) : fonction pure, les chemins pointés (`db.sslmode`,
+    `list[0].typo` pour un élément de tableau)
+    des clés que @prune_options écarterait, `[]` sinon ; le premier niveau reste le
+    domaine de @undeclared_options.
   @get_values(options, defaults) : options `()` → retourner @defaults en entier ; deux
     cartes → les clés de premier niveau du résultat sont exactement les clés de
     `defaults`, chacune valant @merge_values(options[k], defaults[k]) ; les clés de
@@ -163,6 +191,11 @@ Must:
   @undeclared_options(options, defaults) : fonction pure ; deux cartes → le tableau des
     clés de premier niveau de @options absentes de @defaults, dans l'ordre des clés de
     @options ; toute autre forme → `[]`.
+  @run journalise aussi par @log_warn chaque chemin de @unknown_properties(
+    instance.spec.options, pkg.options) et assemble `values` depuis
+    @fill_items(@prune_options(instance.spec.options, pkg.options), pkg.options) : une clé inconnue d'un objet
+    fermé est écartée, plus en silence. Un `null` posé par l'instance retombe toujours
+    sur le défaut.
   @run journalise par @log_warn, pour chaque nom de
     @undeclared_options(instance.spec.options, defaults), un message nommant l'option et le
     package, avant d'assembler `values` : l'option est écartée comme avant, mais plus en
@@ -200,9 +233,9 @@ Must:
     jamais laisser cela changer les noms de clés : chargement typé sur @run,
     @yaml_decode brut sur @template.
   Surface à l'import : le corps du module exécute exactement une seule résolution
-    `import "storage_class_enrich" as sce` plus huit déclarations `fn`
-    (@appslug, @get_default, @merge_values, @undeclared_options, @get_values,
-    @get_default_context, @template, @run) —
+    `import "storage_class_enrich" as sce` plus douze déclarations `fn`
+    (@appslug, @get_default, @default_of, @merge_values, @undeclared_options,
+    @prune_options, @fill_items, @unknown_properties, @get_values, @get_default_context, @template, @run) —
     aucun statement de premier niveau ne loggue, n'appelle le moteur ou ne mute
     l'état à l'import.
 
@@ -363,6 +396,66 @@ Scenario: an undeclared option is dropped with a warning
   And @undeclared_options répond `["typo"]`, le nom que @run passe à @log_warn
   But deux options toutes déclarées, ou des options `()`, donnent `[]`
   Test @an-undeclared-option-is-dropped-with-a-warning
+
+Scenario: a property default fills an object whose default is empty
+  Given `pkg.options` à `#{db: #{type: "object", default: #{}, properties: #{host:
+    #{default: "pg"}, port: #{default: 5432}}}}` et des options d'instance `#{db: #{port: 6432}}`
+  Then @get_default répond `#{db: #{host: "pg", port: 5432}}`
+  And @get_values répond `#{db: #{host: "pg", port: 6432}}`
+  But le `default` de l'objet gagne sur celui de la propriété quand les deux posent la clé
+  Test @a-property-default-fills-an-object-whose-default-is-empty
+
+Scenario: a nested object without its own default takes its sub-property defaults
+  Given `pkg.options` à `#{db: #{type: "object", default: #{}, properties: #{tls: #{type:
+    "object", properties: #{mode: #{default: "require"}}}}}}`
+  Then @get_default répond `#{db: #{tls: #{mode: "require"}}}`
+  Test @a-nested-object-without-its-own-default-takes-its-sub-property-defaults
+
+Scenario: array items complete and prune each supplied element
+  Given une option `rules` de `type: array` dont `items` est un objet `additionalProperties:
+    false` avec `properties: #{port: #{default: 80}, host: #{}}` et des options
+    `#{rules: [#{host: "a"}, #{host: "b", port: 1, typo: 2}]}`
+  Then @fill_items(@prune_options(...)) répond `#{rules: [#{host: "a", port: 80},
+    #{host: "b", port: 1}]}`
+  And @unknown_properties répond `["rules[1].typo"]`
+  But un tableau sans `items` reste inchangé
+  Test @array-items-complete-and-prune-each-supplied-element
+
+Scenario: the full chain completes nested objects and arrays at mixed depth
+  Given la chaîne `get_values(fill_items(prune_options(options, def), def), get_default(def))`
+  And `db` objet dont `tls` (sans `default` propre) porte `mode: require` et `verify: true`
+  Then des options `#{db: #{tls: #{verify: false}}}` donnent `db.tls = #{mode: "require", verify: false}`
+  And `db: #{host: ()}` retombe sur le défaut de `host`
+  And un tableau de tableaux d'objets fermés élague et signale `m[0][1].z`
+  And un objet fermé dans un élément de tableau signale `svc[0].tls.typo`, tandis que le défaut
+    `tls.mode` est appliqué à chaque élément, y compris ceux qui ne posent pas `tls`
+  And un tableau fourni par l'instance remplace celui du défaut, chaque élément étant complété
+  Test @the-full-chain-completes-nested-objects-and-arrays-at-mixed-depth
+
+Scenario: known limits of the definition-driven merge
+  Given `rules` de `type: array`, `default: #{host: "a"}` en tableau et `items.properties.port.default` à 80
+  Then sans valeur d'instance `values.rules` reste `[#{host: "a"}]` (sans `port`) — @fill_items ne
+    s'applique qu'aux éléments fournis par l'instance
+  And un objet sans `additionalProperties: false` garde une clé inconnue sans warning
+  And un type incohérent (`db: "oops"`, `port: "abc"`) passe tel quel : aucune validation de type
+  Test @known-limits-of-the-definition-driven-merge
+
+Scenario: a closed object drops and reports unknown keys
+  Given `pkg.options` à `#{db: #{type: "object", additionalProperties: false, properties:
+    #{host: #{default: "pg"}}}}` et des options `#{db: #{host: "x", typo: 1}}`
+  Then @prune_options répond `#{db: #{host: "x"}}`
+  And @unknown_properties répond `["db.typo"]`
+  Test @a-closed-object-drops-and-reports-unknown-keys
+
+Scenario: an object without additionalProperties false stays free
+  Given la même définition sans `additionalProperties: false` et les mêmes options
+  Then @prune_options répond les options inchangées et @unknown_properties `[]`
+  Test @an-object-without-additionalproperties-false-stays-free
+
+Scenario: a null instance key falls back to the default
+  Given `defaults` à `#{a: 1}` et des options `#{a: ()}`
+  Then @get_values répond `#{a: 1}`
+  Test @a-null-instance-key-falls-back-to-the-default
 
 Scenario: missing package.yaml aborts the build
   Given un `package_dir` sans `package.yaml`

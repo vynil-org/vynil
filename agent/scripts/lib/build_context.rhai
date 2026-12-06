@@ -11,11 +11,142 @@ fn appslug(pkg, inst) {
         `${inst}-${pkg}`
     }
 }
+fn default_of(d) {
+    if type_of(d) != "map" {
+        return ();
+    }
+    let r = d["default"];
+    if d["type"] == "object" && type_of(d["properties"]) == "map" {
+        let props = d["properties"];
+        for p in props.keys() {
+            let pd = default_of(props[p]);
+            if type_of(pd) != "()" && (type_of(r) == "()" || type_of(r) == "map") {
+                if type_of(r) == "()" {
+                    r = #{};
+                }
+                if ! (p in r.keys()) {
+                    r[p] = pd;
+                }
+            }
+        }
+    }
+    r
+}
 fn get_default(def) {
     let r = #{};
     if def != () && type_of(def) == "map" {
         for k in def.keys() {
-            r[k] = def[k]["default"];
+            r[k] = default_of(def[k]);
+        }
+    }
+    r
+}
+
+fn is_closed(d) {
+    type_of(d) == "map" && d["type"] == "object" && d["additionalProperties"] == false
+}
+
+fn prune_value(v, d) {
+    if type_of(v) == "array" && type_of(d) == "map" && d["type"] == "array" && type_of(d["items"]) == "map" {
+        let r = [];
+        for e in v {
+            r.push(prune_value(e, d["items"]));
+        }
+        return r;
+    }
+    if type_of(v) != "map" || type_of(d) != "map" || d["type"] != "object" {
+        return v;
+    }
+    let props = if type_of(d["properties"]) == "map" { d["properties"] } else { #{} };
+    let r = #{};
+    for k in v.keys() {
+        if k in props.keys() {
+            r[k] = prune_value(v[k], props[k]);
+        } else if ! is_closed(d) {
+            r[k] = v[k];
+        }
+    }
+    r
+}
+
+fn prune_options(options, def) {
+    if type_of(options) != "map" || type_of(def) != "map" {
+        return options;
+    }
+    let r = #{};
+    for k in options.keys() {
+        r[k] = if k in def.keys() { prune_value(options[k], def[k]) } else { options[k] };
+    }
+    r
+}
+
+fn unknown_in(v, d, path) {
+    let r = [];
+    if type_of(v) == "array" && type_of(d) == "map" && d["type"] == "array" && type_of(d["items"]) == "map" {
+        for i in 0..v.len() {
+            r += unknown_in(v[i], d["items"], `${path}[${i}]`);
+        }
+        return r;
+    }
+    if type_of(v) != "map" || type_of(d) != "map" || d["type"] != "object" {
+        return r;
+    }
+    let props = if type_of(d["properties"]) == "map" { d["properties"] } else { #{} };
+    for k in v.keys() {
+        if k in props.keys() {
+            r += unknown_in(v[k], props[k], `${path}.${k}`);
+        } else if is_closed(d) {
+            r.push(`${path}.${k}`);
+        }
+    }
+    r
+}
+
+fn fill_value(v, d) {
+    if type_of(d) != "map" {
+        return v;
+    }
+    if type_of(v) == "array" && d["type"] == "array" && type_of(d["items"]) == "map" {
+        let items = d["items"];
+        let base = default_of(items);
+        let r = [];
+        for e in v {
+            if type_of(e) == "map" {
+                e = merge_values(e, base);
+            }
+            r.push(fill_value(e, items));
+        }
+        return r;
+    }
+    if type_of(v) == "map" && d["type"] == "object" && type_of(d["properties"]) == "map" {
+        let props = d["properties"];
+        let r = #{};
+        for k in v.keys() {
+            r[k] = if k in props.keys() { fill_value(v[k], props[k]) } else { v[k] };
+        }
+        return r;
+    }
+    v
+}
+
+fn fill_items(options, def) {
+    if type_of(options) != "map" || type_of(def) != "map" {
+        return options;
+    }
+    let r = #{};
+    for k in options.keys() {
+        r[k] = if k in def.keys() { fill_value(options[k], def[k]) } else { options[k] };
+    }
+    r
+}
+
+fn unknown_properties(options, def) {
+    let r = [];
+    if type_of(options) == "map" && type_of(def) == "map" {
+        for k in options.keys() {
+            if k in def.keys() {
+                r += unknown_in(options[k], def[k], k);
+            }
         }
     }
     r
@@ -356,6 +487,9 @@ fn run(instance, args) {
     }
     cluster_config["vynil_namespace"] = args.vynil_namespace;
     let defaults = get_default(pkg.options);
+    for path in unknown_properties(instance.spec.options, pkg.options) {
+        host::log_warn(`Property '${path}' is not declared by package ${instance.spec["package"]}: ignored`);
+    }
     for name in undeclared_options(instance.spec.options, defaults) {
         host::log_warn(`Option '${name}' is not declared by package ${instance.spec["package"]}: ignored`);
     }
@@ -459,7 +593,7 @@ fn run(instance, args) {
             requested: args.tag,
             appslug: appslug(instance.spec["package"], instance.metadata.name)
         },
-        values: get_values(instance.spec.options, defaults),
+        values: get_values(fill_items(prune_options(instance.spec.options, pkg.options), pkg.options), defaults),
         defaults: defaults,
         package_dir: args.package_dir,
         config_dir: args.config_dir,

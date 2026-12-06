@@ -4461,3 +4461,208 @@ fn yaml_docs_yaml_invalide() {
         "erreur YamlError attendue, obtenu : {err}"
     );
 }
+
+fn eval_json(script: &str) -> serde_json::Value {
+    let mut rhai = make_lib_script();
+    serde_json::to_value(rhai.eval(script).unwrap()).unwrap()
+}
+
+#[test]
+fn a_property_default_fills_an_object_whose_default_is_empty() {
+    // Scenario "a property default fills an object whose default is empty"
+    let defs = r#"#{ db: #{ type: "object", "default": #{}, properties: #{
+        host: #{ "default": "pg" }, port: #{ "default": 5432 } } } }"#;
+    assert_eq!(
+        eval_json(&format!(
+            r#"import "build_context" as bc; bc::get_default({defs})"#
+        )),
+        serde_json::json!({"db": {"host": "pg", "port": 5432}}),
+        "les défauts de propriétés complètent un default vide"
+    );
+    assert_eq!(
+        eval_json(&format!(
+            r#"import "build_context" as bc;
+            bc::get_values(#{{ db: #{{ port: 6432 }} }}, bc::get_default({defs}))"#
+        )),
+        serde_json::json!({"db": {"host": "pg", "port": 6432}}),
+        "la valeur d'instance gagne, le défaut de propriété comble le reste"
+    );
+    assert_eq!(
+        eval_json(
+            r#"import "build_context" as bc;
+            bc::get_default(#{ db: #{ type: "object", "default": #{ port: 1 }, properties: #{
+                port: #{ "default": 2 } } } })"#
+        ),
+        serde_json::json!({"db": {"port": 1}}),
+        "le default de l'objet gagne sur celui de la propriété"
+    );
+}
+
+#[test]
+fn a_closed_object_drops_and_reports_unknown_keys() {
+    // Scenario "a closed object drops and reports unknown keys"
+    let call = |f: &str| {
+        eval_json(&format!(
+            r#"import "build_context" as bc;
+            bc::{f}(#{{ db: #{{ host: "x", typo: 1 }} }}, #{{ db: #{{ type: "object",
+                additionalProperties: false, properties: #{{ host: #{{ "default": "pg" }} }} }} }})"#
+        ))
+    };
+    assert_eq!(
+        call("prune_options"),
+        serde_json::json!({"db": {"host": "x"}}),
+        "la clé inconnue d'un objet fermé est écartée"
+    );
+    assert_eq!(
+        call("unknown_properties"),
+        serde_json::json!(["db.typo"]),
+        "le chemin pointé est rapporté"
+    );
+}
+
+#[test]
+fn an_object_without_additionalproperties_false_stays_free() {
+    // Scenario "an object without additionalProperties false stays free"
+    let call = |f: &str| {
+        eval_json(&format!(
+            r#"import "build_context" as bc;
+            bc::{f}(#{{ db: #{{ host: "x", typo: 1 }} }}, #{{ db: #{{ type: "object",
+                properties: #{{ host: #{{ "default": "pg" }} }} }} }})"#
+        ))
+    };
+    assert_eq!(
+        call("prune_options"),
+        serde_json::json!({"db": {"host": "x", "typo": 1}})
+    );
+    assert_eq!(call("unknown_properties"), serde_json::json!([]));
+}
+
+#[test]
+fn a_null_instance_key_falls_back_to_the_default() {
+    // Scenario "a null instance key falls back to the default"
+    assert_eq!(
+        eval_json(r#"import "build_context" as bc; bc::get_values(#{ a: () }, #{ a: 1 })"#),
+        serde_json::json!({"a": 1})
+    );
+}
+
+#[test]
+fn a_nested_object_without_its_own_default_takes_its_sub_property_defaults() {
+    // Scenario "a nested object without its own default takes its sub-property defaults"
+    assert_eq!(
+        eval_json(
+            r#"import "build_context" as bc;
+            bc::get_default(#{ db: #{ type: "object", "default": #{}, properties: #{
+                tls: #{ type: "object", properties: #{ mode: #{ "default": "require" } } } } } })"#
+        ),
+        serde_json::json!({"db": {"tls": {"mode": "require"}}})
+    );
+}
+
+#[test]
+fn array_items_complete_and_prune_each_supplied_element() {
+    // Scenario "array items complete and prune each supplied element"
+    let head = r#"import "build_context" as bc;
+        let def = #{ rules: #{ type: "array", items: #{ type: "object",
+            additionalProperties: false, properties: #{ port: #{ "default": 80 }, host: #{} } } } };
+        let opts = #{ rules: [#{ host: "a" }, #{ host: "b", port: 1, typo: 2 }] };"#;
+    assert_eq!(
+        eval_json(&format!(
+            "{head} bc::fill_items(bc::prune_options(opts, def), def)"
+        )),
+        serde_json::json!({"rules": [{"host": "a", "port": 80}, {"host": "b", "port": 1}]})
+    );
+    assert_eq!(
+        eval_json(&format!("{head} bc::unknown_properties(opts, def)")),
+        serde_json::json!(["rules[1].typo"])
+    );
+    assert_eq!(
+        eval_json(
+            r#"import "build_context" as bc;
+            bc::fill_items(#{ r: [#{ a: 1 }] }, #{ r: #{ type: "array" } })"#
+        ),
+        serde_json::json!({"r": [{"a": 1}]}),
+        "sans items, le tableau est inchangé"
+    );
+}
+
+const CHAIN: &str = r#"import "build_context" as bc;
+    fn chain(opts, def) {
+        bc::get_values(bc::fill_items(bc::prune_options(opts, def), def), bc::get_default(def))
+    }"#;
+
+#[test]
+fn the_full_chain_completes_nested_objects_and_arrays_at_mixed_depth() {
+    // Scenario "the full chain completes nested objects and arrays at mixed depth"
+    let run = |body: &str| eval_json(&format!("{CHAIN}\n{body}"));
+    assert_eq!(
+        run(
+            r#"chain(#{ db: #{ tls: #{ verify: false } } }, #{ db: #{ type: "object", properties: #{
+            tls: #{ type: "object", properties: #{ mode: #{ "default": "require" }, verify: #{ "default": true } } } } } })"#
+        ),
+        serde_json::json!({"db": {"tls": {"mode": "require", "verify": false}}})
+    );
+    assert_eq!(
+        run(
+            r#"chain(#{ db: #{ host: () } }, #{ db: #{ type: "object", "default": #{}, properties: #{
+            host: #{ "default": "pg" } } } })"#
+        ),
+        serde_json::json!({"db": {"host": "pg"}})
+    );
+    assert_eq!(
+        run(
+            r#"let def = #{ m: #{ type: "array", items: #{ type: "array", items: #{ type: "object",
+                additionalProperties: false, properties: #{ y: #{} } } } } };
+            bc::unknown_properties(#{ m: [[#{ y: 1 }, #{ y: 2, z: 3 }]] }, def)"#
+        ),
+        serde_json::json!(["m[0][1].z"])
+    );
+    let svc = r#"let def = #{ svc: #{ type: "array", items: #{ type: "object", properties: #{
+            name: #{}, tls: #{ type: "object", additionalProperties: false, properties: #{
+                mode: #{ "default": "require" } } } } } } };
+        let opts = #{ svc: [#{ name: "a", tls: #{ typo: 1 } }, #{ name: "b" }] };"#;
+    assert_eq!(
+        run(&format!("{svc} bc::unknown_properties(opts, def)")),
+        serde_json::json!(["svc[0].tls.typo"])
+    );
+    assert_eq!(
+        run(&format!("{svc} chain(opts, def)")),
+        serde_json::json!({"svc": [{"name": "a", "tls": {"mode": "require"}},
+                                   {"name": "b", "tls": {"mode": "require"}}]})
+    );
+    assert_eq!(
+        run(
+            r#"chain(#{ rules: [#{ host: "c" }] }, #{ rules: #{ type: "array", "default": [#{ host: "a" }],
+            items: #{ type: "object", properties: #{ host: #{}, port: #{ "default": 80 } } } } })"#
+        ),
+        serde_json::json!({"rules": [{"host": "c", "port": 80}]})
+    );
+}
+
+#[test]
+fn known_limits_of_the_definition_driven_merge() {
+    // Scenario "known limits of the definition-driven merge"
+    let run = |body: &str| eval_json(&format!("{CHAIN}\n{body}"));
+    assert_eq!(
+        run(
+            r#"chain(#{}, #{ rules: #{ type: "array", "default": [#{ host: "a" }],
+            items: #{ type: "object", properties: #{ host: #{}, port: #{ "default": 80 } } } } })"#
+        ),
+        serde_json::json!({"rules": [{"host": "a"}]}),
+        "le default d'un tableau n'est pas complété par items"
+    );
+    let open = r#"#{ db: #{ type: "object", properties: #{ host: #{ "default": "pg" } } } }"#;
+    assert_eq!(
+        run(&format!(
+            r#"let def = {open}; [chain(#{{ db: #{{ host: "x", typo: 1 }} }}, def),
+            bc::unknown_properties(#{{ db: #{{ typo: 1 }} }}, def)]"#
+        )),
+        serde_json::json!([{"db": {"host": "x", "typo": 1}}, []]),
+        "objet ouvert : clé inconnue conservée, sans warning"
+    );
+    assert_eq!(
+        run(r#"chain(#{ db: "oops" }, #{ db: #{ type: "object", "default": #{ host: "pg" } } })"#),
+        serde_json::json!({"db": "oops"}),
+        "aucune validation de type"
+    );
+}
