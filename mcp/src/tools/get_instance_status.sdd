@@ -121,8 +121,12 @@ Tasks:
       du fichier), et la validation des paramètres par `../../tests/http.rs`.
   [x] Lectures directes (pods, logs du contrôleur, événements) remplacées par l'API de diagnostic ; les
       secrets des options et des logs sont masqués par le serveur de diagnostic.
-  [?] Les événements Warning ne sont plus rendus : le serveur de diagnostic n'expose pas les événements ;
-      la section `Children not healthy` les remplace par l'état live des enfants.
+  [x] Les événements Warning ne sont plus rendus : le serveur de diagnostic n'expose pas les événements ;
+      la section `Children not healthy` les remplace par l'état live des enfants, et la sortie dit
+      explicitement que les événements ne sont pas lus (@EVENTS_NOT_READ_NOTICE).
+  [?] Demander au serveur de diagnostic un item `events` (même SubjectAccessReview, même anonymisation)
+      pour rendre FailedScheduling, ImagePullBackOff et les erreurs de PVC, que les logs ne contiennent
+      pas quand le pod n'a jamais démarré : à ouvrir côté `server/`, pas de lecture directe côté MCP.
   [x] @get_expected_condition_types gère désormais `system` (conditions réelles d'une SystemInstance) ;
       plus aucun `unreachable!()` : une valeur inconnue (inatteignable après validation) rend une liste vide.
   [x] La seconde boucle redondante de @summarize_status est supprimée (résultat inchangé).
@@ -182,6 +186,14 @@ Scenario: State drives the report
   Test : `instance_view_reads_spec_status_and_options_from_state`,
     `instance_view_ignores_services_of_a_system_instance`,
     `instance_view_without_status_has_no_condition_and_unknown_tag`
+
+Scenario: Diagnostics say that events are not read
+  Given une condition `False` déclenche les diagnostics
+  When @append_diagnostics termine
+  Then la sortie se clôt par la note @EVENTS_NOT_READ_NOTICE : les événements Kubernetes
+    (FailedScheduling, ImagePullBackOff, erreurs de PVC) ne sont pas lus, le serveur de diagnostic
+    ne les exposant pas
+  Test: diagnostics_notice_says_events_are_not_read
 
 Scenario: Empty conditions give Unknown
   Given une instance sans statut

@@ -66,6 +66,14 @@ docker run -p 3000:3000 -p 9090:9090 \
 | `upsert_instance` | Admin | Installe ou met à jour une instance Vynil (crée si elle n'existe pas, met à jour les options sinon) |
 | `delete_instance` | Admin | Désinstalle une instance et supprime toutes ses ressources (irréversible) |
 
+## Modèle d'accès
+
+Le rôle du MCP (token admin ou lecture) est le **seul** contrôle d'accès côté utilisateur. Le serveur
+de diagnostic voit le ServiceAccount du MCP, qui a `get` sur les instances de tous les tenants :
+tout porteur du token lecture voit l'état et les logs (anonymisés) de toutes les instances. Ne
+distribuez ces tokens qu'aux opérateurs de la plateforme. Un cloisonnement par tenant demanderait de
+propager l'identité de l'utilisateur au diagnostic (impersonation).
+
 ## Accès au cluster
 
 Le serveur MCP s'appuie sur le **serveur de diagnostic** de Vynil (`vynil-server`, API agrégée

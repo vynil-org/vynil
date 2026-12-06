@@ -30,6 +30,14 @@ Owns:
   ./tests/**
 
 Must:
+  Modèle d'accès (décision, à confirmer par les mainteneurs) : le seul contrôle d'accès côté
+    utilisateur est le rôle du MCP (token admin ou lecture, issu des groupes `admin_groups` et
+    `read_groups`). Le serveur de diagnostic voit l'identité du ServiceAccount du MCP, pas celle de
+    l'utilisateur final, et ce ServiceAccount a `get` sur `*instances/*` à l'échelle du cluster :
+    tout porteur du token lecture voit l'état et les logs (anonymisés par le diag) des instances de
+    TOUS les tenants. Aucun cloisonnement par tenant n'est fourni. À déployer uniquement lorsque
+    seuls des opérateurs de la plateforme reçoivent un token ; ne jamais distribuer un token du MCP
+    à un utilisateur d'un tenant.
   L'authentification est LE mode JWT local : le MCP signe deux tokens de rôle (admin, lecture) avec
     la clé ECDSA du Certificate `-token` et les publie dans deux Secrets du namespace du MCP.
   cert-manager est un `requirement` (CRD `certificates.cert-manager.io` et
@@ -104,6 +112,10 @@ Scenario: Monitoring et OTLP
   And le Deployment porte `OTEL_EXPORTER_OTLP_ENDPOINT` et `RUST_LOG=vynil_mcp=debug`
 
 Tasks:
+  [?] Cloisonnement par tenant : propager l'identité de l'utilisateur au diag (impersonation
+    `Impersonate-User`/`Impersonate-Group` depuis les claims du JWT, avec le droit `impersonate`
+    correspondant) ou filtrer par namespace dans le MCP. Hors périmètre tant que le modèle
+    ci-dessus est retenu.
   [?] Droit `list` sur tenantinstances/serviceinstances/systeminstances : retiré par choix (get
     seul) ; `mcp/src/vynil/client.rs` liste encore les instances en direct, à confirmer après le
     refactoring vers le diag.

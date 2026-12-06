@@ -129,6 +129,12 @@ fn section_text(what: &str, result: Result<String, DiagError>) -> Option<String>
     }
 }
 
+/// Closing line of the diagnostics: the diagnostic server exposes no Kubernetes events, so what
+/// only shows there (a pod that never started) is invisible to this tool.
+const EVENTS_NOT_READ_NOTICE: &str = "Note: Kubernetes events are not read by this tool. \
+Scheduling failures (FailedScheduling), image pull errors (ImagePullBackOff) and volume claim \
+errors only appear there: check them with `kubectl describe` when a workload never started.";
+
 /// Append the install job logs, the operator lines, the workload logs and the children that are not
 /// healthy (used when a condition is False). The diagnostic server already scrubbed every secret.
 async fn append_diagnostics(
@@ -173,6 +179,9 @@ async fn append_diagnostics(
         }
         Err(e) => tracing::error!(err = %e, "failed to fetch children"),
     }
+
+    output.push('\n');
+    let _ = writeln!(output, "{EVENTS_NOT_READ_NOTICE}");
 }
 
 /// One line per child that is missing or not fully available, from its live object.
@@ -358,6 +367,13 @@ fn summarize_status(conditions: &[InstanceCondition]) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn diagnostics_notice_says_events_are_not_read() {
+        assert!(EVENTS_NOT_READ_NOTICE.contains("events are not read"));
+        assert!(EVENTS_NOT_READ_NOTICE.contains("FailedScheduling"));
+        assert!(EVENTS_NOT_READ_NOTICE.contains("ImagePullBackOff"));
+    }
+
     use super::*;
 
     fn cond(t: InstanceConditionType, status: ConditionsStatus) -> InstanceCondition {
