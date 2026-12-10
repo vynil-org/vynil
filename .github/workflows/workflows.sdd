@@ -38,7 +38,10 @@ Owns:
 
 Must:
   Lancer `cargo test`, `cargo fmt --check` sur nightly, `cargo clippy -- -D warnings`, et une
-    gate de couverture `cargo tarpaulin` sur chaque push vers `main` et chaque pull request.
+    gate de couverture `cargo tarpaulin` sur chaque push vers `main` et chaque pull request,
+    avec `cargo-tarpaulin` installé à une version épinglée (`--version … --locked`) : la 0.38.0
+    ne compile pas (E0308 dans `process_handling/linux.rs`), une release amont ne doit pas
+    casser la CI.
   Lancer `specdd lint` sur chaque push vers `main` et chaque pull request, avec l'outil npm
     `specdd` installé à une version épinglée et sans script d'installation (`--ignore-scripts`).
   Publier les images uniquement sur `ghcr.io` (tags préfixés `ghcr.io/${{ github.repository }}-<crate>`,
