@@ -132,6 +132,10 @@ Must:
     `vynil-backup`, `restartPolicy` `Never`, et `volumes` = @json_to_str des volumes bctx.
 
 Must not:
+  Déclarer le pod évinçable au cluster-autoscaler (annotations
+    `cluster-autoscaler.kubernetes.io/safe-to-evict*`), contrairement à ./backup.yaml.hbs.sdd
+    (#358) : une éviction en plein `restic restore` ou rejeu SQL laisse les données
+    partiellement restaurées.
   Se rendre autonome : ni `apiVersion` ni `kind` n'apparaissent, et aucun slot hors `template:`
     d'un `Job` ne saurait consommer la sortie — poser l'un de ces deux clés ou viser un autre
     hôte créerait un pod hors de la chaîne gelée par l'hôte.
