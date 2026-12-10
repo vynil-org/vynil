@@ -3,6 +3,7 @@
 metadata:
   annotations:
     mayfly.cloud.namecheap.com/expire: 120h
+    cluster-autoscaler.kubernetes.io/safe-to-evict-local-volumes: empty-dir
   labels: {{json_to_str (selector_from_ctx this comp="backup")}}
 spec:
   containers:

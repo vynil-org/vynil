@@ -23,24 +23,24 @@ Exposes:
 Accepts:
   La carte de rendu des deux lanes `schedule_backup` — celle mutée par @bctx::run(@instance,
     @context, `false`) et passée comme data @render_from — surface exacte des clés lues :
-  `agent_image` — image ligne 10 ; mintée en tête de lane par les scripts de contexte
+  `agent_image` — image ligne 11 ; mintée en tête de lane par les scripts de contexte
     `./../scripts/tenant/context.rhai` et `./../scripts/service/context.rhai`.
-  `instance.package.type` — premier élément de `args` (ligne 13) ; mot du type package
+  `instance.package.type` — premier élément de `args` (ligne 14) ; mot du type package
     (`tenant` ou `service` — la lane system n'a pas de backup), issu de @VynilPackageMeta.type
     via `./../scripts/lib/build_context.rhai` ; sous-commande consommée par le binaire via
     `./../src/tenant/backup.rs` / `./../src/service/backup.rs`.
   `envs`, `envs_from`, `mounts`, `volumes` — les quatre collections @json_to_str des lignes
-    15-17 et 38 ; posées clé par clé par @run de ./../scripts/lib/backup_context.sdd (emptyDir
+    16-18 et 40 ; posées clé par clé par @run de ./../scripts/lib/backup_context.sdd (emptyDir
     + Script ConfigMap conditionnel, PVC et Secret des vitals).
-  `service_account` — `serviceAccountName` ligne 39 ; même nom que le `ServiceAccount` créé
+  `service_account` — `serviceAccountName` ligne 41 ; même nom que le `ServiceAccount` créé
     par le doc hôte (`<appslug>-backup`).
-  `backup_affinity` — gate du bloc affinity (ligne 46) ; value @Option<@String> du package,
+  `backup_affinity` — gate du bloc affinity (ligne 49) ; value @Option<@String> du package,
     @VynilPackageMeta.backup_affinity.
   `instance.selector` — carte de base des labels, relue deux fois par @selector_from_ctx(`this`)
-    (lignes 6 et 51) ; vue construite par `./../scripts/lib/build_context.rhai`, pas le CR.
+    (lignes 7 et 54) ; vue construite par `./../scripts/lib/build_context.rhai`, pas le CR.
 
 Returns:
-  Un nœud `metadata` (labels + annotation figée) + `spec` (pod au conteneur `backup`)
+  Un nœud `metadata` (labels + deux annotations figées) + `spec` (pod au conteneur `backup`)
     restitué en texte JSON pretty d'un seul document commençant par `{` : block @to_json
     ligne 1 parse le YAML interne et resérialise en JSON ; le consommateur retrouve le nœud
     après re-incorporation hôte via @yaml_decode_multi, car JSON est un sous-ensemble de YAML.
@@ -53,11 +53,11 @@ Raises:
   @to_json avorte le doc hôte si le rendu interne n'est pas un YAML strictement parseable :
     l'erreur de parse se propage, aucun nœud n'est produit.
   @selector_from_ctx dont le paramètre hash `comp` est typé string : un `backup_affinity` truthy
-    non string ferait échouer le rendu ligne 51 — inatteignable via les lanes (@Option<@String>),
+    non string ferait échouer le rendu ligne 54 — inatteignable via les lanes (@Option<@String>),
     atteignable par mutation de la carte de contexte.
 
 Handles:
-  `backup_affinity` = `()`/null ou chaîne vide ⇒ falsy @if (lignes 46-53) ⇒ AUCUNE clé
+  `backup_affinity` = `()`/null ou chaîne vide ⇒ falsy @if (lignes 49-56) ⇒ AUCUNE clé
     `affinity` dans le pod spec ; les deux lanes mintent toujours la clé (@bctx::run de
     ./../scripts/lib/backup_context.sdd), donc en pratique `#if` ne voit jamais une clé
     absente sous strict mode — la voie absente est propre, pas dégradée.
@@ -84,6 +84,12 @@ Must:
     sans `command` (l'entrypoint du binaire agent fait le reste), sans `initContainers`,
     annotation `mayfly.cloud.namecheap.com/expire: 120h`, `restartPolicy` `OnFailure`,
     `priorityClassName` `vynil-backup`, `topologyKey` `kubernetes.io/hostname`.
+  Poser l'annotation `cluster-autoscaler.kubernetes.io/safe-to-evict-local-volumes` à la
+    valeur `empty-dir` (#358) : le scratch `/backup` de ./../scripts/lib/backup_context.sdd est
+    reconstruit à chaque run, et sans cette annotation le cluster-autoscaler ne peut pas retirer
+    le nœud d'un pod de backup. La valeur est le NOM du volume `emptyDir` : tout renommage se
+    fait en lockstep. Une éviction consomme la tentative de `backoffLimit` de l'hôte ; le verrou
+    restic orphelin est levé par `restic unlock` de ./../scripts/service/backup_check.sdd.
   Figer les resources tels quels : limits `cpu: 2000m` / `memory: 2Gi`, requests `cpu: 50m` /
     `memory: 512Mi` — les envs `GOMAXPROCS` `2` et `GOMEMLIMIT` `1560MiB` injectés amont par
     ./../scripts/lib/backup_context.sdd sont calibrés sur ces limites ; tout changement se
@@ -98,6 +104,8 @@ Must:
     @selector_from_ctx avec la VALUE de `backup_affinity` dans le slot component.
 
 Must not:
+  Poser `cluster-autoscaler.kubernetes.io/safe-to-evict: "true"` : il couvrirait aussi tout
+    volume local ajouté plus tard, sans que sa nature jetable ait été examinée.
   Ajouter un second document `---` dans le block @to_json : le block parse UN document YAML,
     le second avorte tout le rendu du doc hôte.
   Lire `schedule`, `has_files`, `files`, `cluster.*` ou `tenant.*` : ces clés appartiennent
@@ -135,8 +143,8 @@ Tasks:
       (./restore.yaml.hbs, /operator/templates/package.yaml.hbs, /deploy/bootstrap/bootstrap.yaml)
       sans producteur ni consommateur identifiés dans le dépôt. Garder, paramétrer ou retirer,
       décider plus tard.
-  [?] `comp=backup_affinity` (ligne 51) est un PATH DE CONTEXTE, pas la littérale `comp="backup"`
-      de la ligne 6 : la value du package entre dans le slot component des matchLabels, donc
+  [?] `comp=backup_affinity` (ligne 54) est un PATH DE CONTEXTE, pas la littérale `comp="backup"`
+      de la ligne 7 : la value du package entre dans le slot component des matchLabels, donc
       l'affinity ne co-localise jamais ce pod avec d'autres pods backup sauf si le champ vaut
       littéralement "backup". Intention littérale `backup` ou value du package ? décider plus tard.
   [?] Le `format="yaml"` du block @to_json ne pilote que le format d'ENTRÉE parsé du bloc
@@ -144,7 +152,7 @@ Tasks:
       YAML annoncé. Nom trompeur, le re-décodage JSON par @yaml_decode_multi portant le
       contrat. Garder ou nommer explicitement, décider plus tard.
   [?] securityContext dupliqué pod/conteneur : uid/gid `0` écrits aux deux niveaux
-      (lignes 26-27 et 43-44) et `runAsNonRoot: false` redondant avec un uid `0`.
+      (lignes 27-28 et 45-46) et `runAsNonRoot: false` redondant avec un uid `0`.
       Factoriser ou assumer, décider plus tard.
   [?] Le bloc commenté de delete_vitals, s'il est réveillé en l'état, rendrait ce partial sur
       une lane sans @bctx::run : `envs`/`envs_from`/`mounts`/`volumes`/`service_account`/
@@ -175,6 +183,14 @@ Scenario: Rendu standard sans backup_affinity
     le `serviceAccountName` de la clé `service_account`, `restartPolicy` à `OnFailure` et la
     priorité `vynil-backup`
 
+Scenario: le scratch du backup est déclaré évinçable au cluster-autoscaler
+  Given une carte de lane `schedule_backup` complète
+  When l'hôte ./cronbackup.yaml.hbs ou ./manualbackup.yaml.hbs est rendu
+  Then les annotations du pod template portent
+    `cluster-autoscaler.kubernetes.io/safe-to-evict-local-volumes` à `empty-dir`
+  And elles ne portent pas `cluster-autoscaler.kubernetes.io/safe-to-evict`
+  And l'annotation `mayfly.cloud.namecheap.com/expire` reste à `120h`
+
 Scenario: backup_affinity co-localise sur le composant du package
   Given la même carte avec `backup_affinity` à `database`
   When le partial est rendu
@@ -185,7 +201,7 @@ Scenario: backup_affinity co-localise sur le composant du package
     (écart gelé en Tasks)
 
 Scenario: La sortie hôte est du JSON, pas du YAML
-  Given un rendu complet qui atteint la fin du block @to_json ligne 54
+  Given un rendu complet qui atteint la fin du block @to_json ligne 57
   When le texte quitte le partial
   Then le fragment recollé après `template:` est un JSON pretty commençant par `{`, sans
     indentation relative à l'hôte
