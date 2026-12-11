@@ -9,7 +9,7 @@ metadata:
   features:
   - upgrade
   - auto_config
-  app_version: 0.7.11
+  app_version: 0.8.0
 requirements:
 - custom_resource_definition: certificates.cert-manager.io
 - custom_resource_definition: issuers.cert-manager.io
