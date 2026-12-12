@@ -77,6 +77,9 @@ Handles:
     configuré » (voir Tasks).
 
 Must:
+  Après `install_post`, relire l'instance puis appeler `exports::publish(instance, context)`
+    (./../lib/exports.sdd) avant la close de succès : la publication des exports est la seconde
+    écriture de statut de cette lane, et son échec fait échouer l'installation (#361).
   Dérouler exactement ces lanes, une fois chacune, dans cet ordre : `import_run("install_pre")` ;
     gate `is_dir(`${context.package_dir}/crds`)` → `install_crds` ; gate `befores` →
     `install_befores` ; gate `vitals` → `install_vitals` ;
@@ -219,7 +222,7 @@ Scenario: tofu context merge clobber
   Aucun test mappé ; comportement consigné, voir Tasks.
 
 Tasks:
-  [ ] #361-T2 Importer `exports` (../lib/exports.sdd) et appeler
+  [x] #361-T2 Importer `exports` (../lib/exports.sdd) et appeler
       `exports::publish(instance, context)` après le hook `install_post` et avant
       `set_status_ready`, sur une instance relue. Une erreur interrompt l'installation.
   [x] #329 Lane `crds` : rafraîchir l'instance puis `crd_ready::served(instance.status.crds, 15, 2)`

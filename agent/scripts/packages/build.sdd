@@ -129,6 +129,9 @@ Handles:
     tout `args` fabriqué à la main.
 
 Must:
+  Valider et stager `exports/` avant tout contact avec le registre (#361) : type `tenant` ou
+    `service`, `exports.key` et répertoire présents ensemble, contenu accepté par
+    `exports_validate_source`, puis copie non récursive `.hbs`/`.rhai` dans `{temp}/exports`.
   Lancer @run dans cet ordre exact : @build(@args) entièrement (staging + les deux charges
     Rust) AVANT @new_registry et avant tout appel réseau au registre ; puis la résolution
     de version ; puis les annotations ; puis @push_image ; puis la jambe de signature ;
@@ -238,7 +241,7 @@ References:
     copie la posture silent-drop test-pour-test.
 
 Tasks:
-  [ ] #361-T2 Dans @build, après la validation de package.yaml : quand `{source}/exports`
+  [x] #361-T2 Dans @build, après la validation de package.yaml : quand `{source}/exports`
       existe, lever si le type n'est ni `tenant` ni `service` ou si `exports.key` manque ;
       appeler `exports_validate_source(exports.key, "{source}/exports")`
       (/common/src/exports.sdd) ; copier ensuite `exports` (`.hbs`, `.rhai`, non récursif)

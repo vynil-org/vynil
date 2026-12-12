@@ -725,9 +725,10 @@ impl VynilPackageSource {
     }
 
     /// Exports key declared by this package source, or `""` when the package declares
-    /// no `exports` section (#361).
+    /// no `exports` section (#361). Le receveur est `&mut self` : rhai n'enregistre les
+    /// méthodes que sur `&mut self` — un `&self` ici serait invisible côté script.
     #[must_use]
-    pub fn get_exports_key(&self) -> String {
+    pub fn get_exports_key(&mut self) -> String {
         self.exports
             .as_ref()
             .map_or_else(String::new, |exports| exports.key.clone())
@@ -829,15 +830,38 @@ requirements: []
     #[test]
     fn package_source_declares_its_exports_key() {
         let with_exports = write_temp_yaml(&format!("{MINIMAL_YAML}exports:\n  key: auth\n"), "exports-key");
-        let pkg = read_package_yaml(&with_exports).unwrap();
+        let mut pkg = read_package_yaml(&with_exports).unwrap();
         assert_eq!(pkg.get_exports_key(), "auth");
         std::fs::remove_file(&with_exports).ok();
 
         // Sans section `exports`, le getter rend la chaîne vide.
         let without_exports = write_temp_yaml(MINIMAL_YAML, "no-exports-key");
-        let pkg = read_package_yaml(&without_exports).unwrap();
+        let mut pkg = read_package_yaml(&without_exports).unwrap();
         assert_eq!(pkg.get_exports_key(), "");
         std::fs::remove_file(&without_exports).ok();
+
+        // Le getter est exposé au moteur Rhai : c'est la surface que consument
+        // `publish` (agent/scripts/lib/exports.rhai) et le staging de @build.
+        let (_keep_alive, with_exports) = temp_package_yaml_with_exports();
+        let mut script = Script::new_core(vec![]);
+        let key = script
+            .eval(&format!(
+                "read_package_yaml(\"{}\").get_exports_key()",
+                with_exports.display()
+            ))
+            .unwrap();
+        assert_eq!(key.to_string(), "auth");
+    }
+
+    /// Écrit un `package.yaml` déclarant `exports.key: auth` dans un fichier
+    /// `tempfile` (supprimé à la drop) et rend le handle à conserver pendant
+    /// l'évaluation ainsi que son chemin : le moteur Rhai consomme une chaîne.
+    #[must_use]
+    fn temp_package_yaml_with_exports() -> (tempfile::NamedTempFile, PathBuf) {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), format!("{MINIMAL_YAML}exports:\n  key: auth\n")).unwrap();
+        let path = file.path().to_path_buf();
+        (file, path)
     }
 
     // ── Requirement enum variants ─────────────────────────────────────────────

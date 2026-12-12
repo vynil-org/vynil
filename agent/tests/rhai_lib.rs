@@ -4666,3 +4666,293 @@ fn known_limits_of_the_definition_driven_merge() {
         "aucune validation de type"
     );
 }
+
+// ===== exports.rhai — publish (#361-T2) =====
+
+/// Écrit un `package.yaml` minimal (source de paquet) dans `dir` et rend son contenu.
+fn write_provider_package_yaml(dir: &std::path::Path, type_: &str, exports_key: Option<&str>) -> String {
+    let exports = exports_key.map_or_else(String::new, |key| format!("exports:\n  key: {key}\n"));
+    let yaml = format!(
+        "apiVersion: vinyl.solidite.fr/v1beta1\nkind: Package\nmetadata:\n  name: provider\n  category: test\n  description: provider package\n  type: {type_}\n  features: []\nrequirements: []\n{exports}"
+    );
+    std::fs::write(dir.join("package.yaml"), yaml).unwrap();
+    dir.to_string_lossy().into_owned()
+}
+
+/// Relit l'export publié dans le mock et le dépaquette côté Rust.
+fn unpack_published(
+    script: &mut Script,
+    ns: &str,
+    name: &str,
+) -> (
+    common::exports::PublishedExports,
+    std::collections::BTreeMap<String, String>,
+) {
+    let published = script
+        .eval(&format!(
+            "get_service_instance(\"{ns}\", \"{name}\").status.exports"
+        ))
+        .unwrap_or_else(|e| panic!("la publication doit exister dans le status: {e}"));
+    let value: serde_json::Value = rhai::serde::from_dynamic(&published).unwrap();
+    let published: common::exports::PublishedExports = serde_json::from_value(value).unwrap();
+    let files = common::exports::unpack(&published).unwrap();
+    (published, files)
+}
+
+#[test]
+fn templated_exports_are_rendered_with_the_provider_context() {
+    // Scenario "templated exports are rendered with the provider context" :
+    // un exports/a.hbs.hbs rendu sur le contexte d'installation voit instance.namespace
+    // du fournisseur et laisse {{name}} intact ; les autres fichiers sont repris à l'octet.
+    let pkg = tempfile::tempdir().unwrap();
+    let exports_dir = pkg.path().join("exports");
+    std::fs::create_dir(&exports_dir).unwrap();
+    std::fs::write(
+        exports_dir.join("a.hbs.hbs"),
+        r"ns={{instance.namespace}} keep=\{{name}}",
+    )
+    .unwrap();
+    std::fs::write(exports_dir.join("b.hbs"), "raw {{content}}").unwrap();
+    let package_dir = write_provider_package_yaml(pkg.path(), "service", Some("auth"));
+
+    let instance_val = dynamic_from_json(serde_json::json!({
+        "apiVersion": "vynil.solidite.fr/v1",
+        "kind": "ServiceInstance",
+        "metadata": { "name": "provider-inst", "namespace": "prov-ns" },
+        "spec": { "category": "test", "package": "provider", "options": {} },
+        "status": {}
+    }));
+    let (mut rhai, _created) = make_lib_script_with_k8s(vec![instance_val]);
+    let _ = rhai
+        .eval(&format!(
+            r#"
+        import "exports" as exports_lib;
+        let instance = get_service_instance("prov-ns", "provider-inst");
+        let context = #{{
+            package_dir: "{package_dir}",
+            instance: #{{ namespace: "prov-ns" }}
+        }};
+        exports_lib::publish(instance, context);
+        true
+    "#
+        ))
+        .unwrap();
+
+    let (published, files) = unpack_published(&mut rhai, "prov-ns", "provider-inst");
+    assert_eq!(published.key, "auth");
+    assert_eq!(
+        files.get("a.hbs").map(String::as_str),
+        Some("ns=prov-ns keep={{name}}"),
+        "l'entrée templatée est rendue sur le contexte fournisseur, {{name}} intact"
+    );
+    assert_eq!(
+        files.get("b.hbs").map(String::as_str),
+        Some("raw {{content}}"),
+        "l'entrée non templatée est reprise à l'octet"
+    );
+}
+
+#[test]
+fn provider_that_drops_exports_clears_its_status() {
+    // Scenario "provider that drops exports clears its status" : une instance avec
+    // status.exports et un paquet sans répertoire exports → clear_exports est appelé.
+    let pkg = tempfile::tempdir().unwrap();
+    let package_dir = write_provider_package_yaml(pkg.path(), "service", None);
+
+    let instance_val = dynamic_from_json(serde_json::json!({
+        "apiVersion": "vynil.solidite.fr/v1",
+        "kind": "ServiceInstance",
+        "metadata": { "name": "provider-inst", "namespace": "prov-ns" },
+        "spec": { "category": "test", "package": "provider", "options": {} },
+        "status": { "exports": { "key": "auth", "hash": "stale", "content": "stale" } }
+    }));
+    let (mut rhai, _created) = make_lib_script_with_k8s(vec![instance_val]);
+    let _ = rhai
+        .eval(&format!(
+            r#"
+        import "exports" as exports_lib;
+        let instance = get_service_instance("prov-ns", "provider-inst");
+        exports_lib::publish(instance, #{{ package_dir: "{package_dir}" }});
+        true
+    "#
+        ))
+        .unwrap();
+
+    let cleared = rhai
+        .eval(r#"get_service_instance("prov-ns", "provider-inst").status.exports == ()"#)
+        .unwrap();
+    assert!(
+        cleared.as_bool().unwrap(),
+        "un fournisseur qui cesse d'exporter retire sa publication (clear_exports)"
+    );
+}
+
+#[test]
+fn package_without_exports_never_touches_the_status() {
+    // Scenario "package without exports never touches the status" : ni répertoire
+    // exports ni status.exports → ni set_exports ni clear_exports n'est appelé.
+    // Une instance map nue (sans méthode d'instance) prouve qu'aucun des deux
+    // gestes n'est tenté : le moindre appel lèverait.
+    let pkg = tempfile::tempdir().unwrap();
+    let package_dir = write_provider_package_yaml(pkg.path(), "service", None);
+
+    let (mut rhai, _created) = make_lib_script_with_k8s(vec![]);
+    let _ = rhai
+        .eval(&format!(
+            r#"
+        import "exports" as exports_lib;
+        exports_lib::publish(#{{ status: #{{}} }}, #{{ package_dir: "{package_dir}" }});
+        // garde instance.status != () : un status absent ne lève pas non plus
+        exports_lib::publish(#{{ status: () }}, #{{ package_dir: "{package_dir}" }});
+        true
+    "#
+        ))
+        .unwrap();
+}
+
+#[test]
+fn pre_templates_see_the_package_partials_and_helpers() {
+    // Scenario "pre-templates see the package partials and helpers" : un
+    // exports/a.hbs.hbs qui consomme un partial de `handlebars/partials` et un
+    // script helper de `handlebars/helpers` du paquet voit les deux au rendu.
+    let pkg = tempfile::tempdir().unwrap();
+    let exports_dir = pkg.path().join("exports");
+    std::fs::create_dir(&exports_dir).unwrap();
+    std::fs::write(exports_dir.join("a.hbs.hbs"), r#"{{> greeting}}/{{shout "hi"}}"#).unwrap();
+    let partials = pkg.path().join("handlebars/partials");
+    std::fs::create_dir_all(&partials).unwrap();
+    std::fs::write(partials.join("greeting.hbs"), "Hello-{{instance.namespace}}").unwrap();
+    let helpers = pkg.path().join("handlebars/helpers");
+    std::fs::create_dir_all(&helpers).unwrap();
+    std::fs::write(helpers.join("shout.rhai"), r"params[0].to_upper()").unwrap();
+    let package_dir = write_provider_package_yaml(pkg.path(), "service", Some("auth"));
+
+    let instance_val = dynamic_from_json(serde_json::json!({
+        "apiVersion": "vynil.solidite.fr/v1",
+        "kind": "ServiceInstance",
+        "metadata": { "name": "provider-inst", "namespace": "prov-ns" },
+        "spec": { "category": "test", "package": "provider", "options": {} },
+        "status": {}
+    }));
+    let (mut rhai, _created) = make_lib_script_with_k8s(vec![instance_val]);
+    let _ = rhai
+        .eval(&format!(
+            r#"
+        import "exports" as exports_lib;
+        let instance = get_service_instance("prov-ns", "provider-inst");
+        let context = #{{
+            package_dir: "{package_dir}",
+            instance: #{{ namespace: "prov-ns" }}
+        }};
+        exports_lib::publish(instance, context);
+        true
+    "#
+        ))
+        .unwrap();
+
+    let (_published, files) = unpack_published(&mut rhai, "prov-ns", "provider-inst");
+    assert_eq!(
+        files.get("a.hbs").map(String::as_str),
+        Some("Hello-prov-ns/HI"),
+        "le pré-template voit le partial et le helper du paquet"
+    );
+}
+
+#[test]
+fn a_failing_pre_template_keeps_the_previous_publication() {
+    // Scenario "a failing pre-template keeps the previous publication" : quand
+    // `publish` lève, l'instance garde sa publication précédente intacte.
+    //
+    // (a) Le rendu lève : un partial absent du `handlebars/partials` du paquet échoue
+    //     au rendu (la compilation passe, la résolution non).
+    // (b) Le rendu passe mais rend un Handlebars invalide pour une export `.hbs` :
+    //     `exports_pack` lève (compile_file → E_EXPORTS_HBS). Ce cas verrouille la
+    //     propagation au niveau de `set_exports`/`exports_pack` : les avaler là
+    //     publierait silencieusement une publication absente.
+    let previous_key = |rhai: &mut Script| {
+        rhai.eval(r#"get_service_instance("prov-ns", "provider-inst").status.exports.key"#)
+            .unwrap()
+            .to_string()
+    };
+
+    // (a) rendu en échec → publish lève, publication précédente inchangée
+    {
+        let pkg = tempfile::tempdir().unwrap();
+        let exports_dir = pkg.path().join("exports");
+        std::fs::create_dir(&exports_dir).unwrap();
+        std::fs::write(exports_dir.join("a.hbs.hbs"), r"{{> absent_partial}}").unwrap();
+        let package_dir = write_provider_package_yaml(pkg.path(), "service", Some("auth"));
+
+        let instance_val = dynamic_from_json(serde_json::json!({
+            "apiVersion": "vynil.solidite.fr/v1",
+            "kind": "ServiceInstance",
+            "metadata": { "name": "provider-inst", "namespace": "prov-ns" },
+            "spec": { "category": "test", "package": "provider", "options": {} },
+            "status": { "exports": { "key": "old", "hash": "old-hash", "content": "old-content" } }
+        }));
+        let (mut rhai, _created) = make_lib_script_with_k8s(vec![instance_val]);
+        let result = rhai.eval(&format!(
+            r#"
+        import "exports" as exports_lib;
+        let instance = get_service_instance("prov-ns", "provider-inst");
+        let context = #{{
+            package_dir: "{package_dir}",
+            instance: #{{ namespace: "prov-ns" }}
+        }};
+        exports_lib::publish(instance, context);
+        true
+    "#
+        ));
+        assert!(
+            result.is_err(),
+            "un pré-template dont le rendu lève doit faire lever publish, got: {result:?}"
+        );
+        assert_eq!(
+            previous_key(&mut rhai),
+            "old",
+            "status.exports doit rester la publication précédente"
+        );
+    }
+
+    // (b) rendu valide produisant un `.hbs` invalide → exports_pack lève aussi
+    {
+        let pkg = tempfile::tempdir().unwrap();
+        let exports_dir = pkg.path().join("exports");
+        std::fs::create_dir(&exports_dir).unwrap();
+        // `\{{` rend le literal `{{` : le rendu du pré-template est un Handlebars
+        // non fermé, que compile_file refuse à l'empaquetage.
+        std::fs::write(exports_dir.join("a.hbs.hbs"), r"\{{ cassé").unwrap();
+        let package_dir = write_provider_package_yaml(pkg.path(), "service", Some("auth"));
+
+        let instance_val = dynamic_from_json(serde_json::json!({
+            "apiVersion": "vynil.solidite.fr/v1",
+            "kind": "ServiceInstance",
+            "metadata": { "name": "provider-inst", "namespace": "prov-ns" },
+            "spec": { "category": "test", "package": "provider", "options": {} },
+            "status": { "exports": { "key": "old", "hash": "old-hash", "content": "old-content" } }
+        }));
+        let (mut rhai, _created) = make_lib_script_with_k8s(vec![instance_val]);
+        let result = rhai.eval(&format!(
+            r#"
+        import "exports" as exports_lib;
+        let instance = get_service_instance("prov-ns", "provider-inst");
+        let context = #{{
+            package_dir: "{package_dir}",
+            instance: #{{ namespace: "prov-ns" }}
+        }};
+        exports_lib::publish(instance, context);
+        true
+    "#
+        ));
+        let err = result.expect_err("un export .hbs rendu invalide doit faire lever publish");
+        assert!(
+            err.to_string().contains("E_EXPORTS_HBS"),
+            "la levée doit venir de l'empaquetage (compile_file), got: {err}"
+        );
+        assert_eq!(
+            previous_key(&mut rhai),
+            "old",
+            "status.exports doit rester la publication précédente"
+        );
+    }
+}

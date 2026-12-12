@@ -16,7 +16,7 @@ Purpose:
     hunks : la copie tenant SUPPRIME le bloc `crds` entier pendant qu'il était pris (le gate `is_dir`,
     sa ligne `@log_info`, `@import_run("install_crds")`, l'appel @update_k8s_crd_cache et son refresh)
     et renomme chaque refresh d'instance de @get_service_instance en @get_tenant_instance (six
-    sites au lieu de sept). Posture des hooks, les cinq gates `is_dir` restants, la posture de
+    sites au lieu de sept, hors la relecture qui précède la publication des exports). Posture des hooks, les cinq gates `is_dir` restants, la posture de
     fusion de la lane tofu, les textes des gates `init_from` et backup, la sonde du Secret
     `backup-settings` avec son @try/@catch, et la close de statut sont byte-identiques. La surface
     tenant-only (les champs de maintenance window `context.tenant`, les namespaces et services
@@ -98,6 +98,9 @@ Handles:
     backup configuré" (voir Tasks).
 
 Must:
+  Après `install_post`, relire l'instance puis appeler `exports::publish(instance, context)`
+    (./../lib/exports.sdd) avant la close de succès : la publication des exports est la seconde
+    écriture de statut de cette lane, et son échec fait échouer l'installation (#361).
   Exécuter exactement ces lanes, une fois chacune, dans cet ordre : `import_run("install_pre")` ;
     gate `is_dir(`${context.package_dir}/befores`)` → `install_befores` ; gate `vitals` →
     `install_vitals` ; gate `tfg::has_tofu_files(`${context.package_dir}/tofu`)` →
@@ -125,7 +128,7 @@ Must:
     `schedule_backup` et `delete_backup` sont jetés entiers.
   Rafraîchir l'instance après chaque bucket pris avec
     `@get_tenant_instance(instance.metadata.namespace, instance.metadata.name)` — le bridge tenant
-    enregistré sur @TenantInstance::rhai_get (six sites d'appel ; le septième refresh crds de
+    enregistré sur @TenantInstance::rhai_get (six sites d'appel après les buckets ; le septième refresh crds de
     service n'a pas d'équivalent). La copie rafraîchie est ce que lisent les gardes
     `init_from`/backup et la close ; les lanes `init_from` et backup ne se rafraîchissent jamais
     elles-mêmes.
@@ -248,7 +251,7 @@ Scenario: tofu context merge clobber
   Pas de test mappé ; comportement consigné, voir Tasks (partagé verbatim avec le jumeau service).
 
 Tasks:
-  [ ] #361-T2 Importer `exports` (../lib/exports.sdd) et appeler
+  [x] #361-T2 Importer `exports` (../lib/exports.sdd) et appeler
       `exports::publish(instance, context)` après le hook `install_post` et avant
       `set_status_ready`, sur une instance relue. Une erreur interrompt l'installation.
   [ ] Mapper les Scenarios avec une suite install tenant : /agent/tests/rhai_lifecycle.rs est

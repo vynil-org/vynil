@@ -53,6 +53,16 @@ Scenario: templated exports are rendered with the provider context
   When `publish` s'exécute
   Then l'export `a.hbs` publié contient le namespace du fournisseur et `{{name}}` intact
 
+Scenario: a failing pre-template keeps the previous publication
+  Given une instance avec `status.exports` et un `a.hbs.hbs` référençant un partial absent
+  When `publish` s'exécute
+  Then il lève et `status.exports` est inchangé
+
+Scenario: pre-templates see the package partials and helpers
+  Given un `a.hbs.hbs` utilisant un partial de `handlebars/partials` et un helper de
+    `handlebars/helpers`
+  Then l'export publié contient leur rendu
+
 Scenario: provider that drops exports clears its status
   Given une instance avec `status.exports` et un paquet sans répertoire `exports`
   Then `clear_exports` est appelé
@@ -72,5 +82,5 @@ Scenario: missing provider writes nothing and does not raise
   Then `load` réussit et `dir` reste vide
 
 Tasks:
-  [ ] #361-T2 Écrire `publish`.
+  [x] #361-T2 Écrire `publish`.
   [ ] #361-T3 Écrire `load`.
