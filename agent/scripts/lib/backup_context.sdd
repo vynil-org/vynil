@@ -118,7 +118,9 @@ Handles:
     NdbCluster — exige `spec.mysqlNode.rootPasswordSecretName` ; refs clés
     `username`/`password`, host `${v.name}-mysqld.${namespace}.svc`, dbname `"*"`.
     MongoDBCommunity — exige `spec.users[0].connectionStringSecretName` ; refs clés
-    `username`/`password`, host `${v.name}-svc.${namespace}.svc`, dbname `"*"`.
+    `username`/`password`, host `${v.name}-svc.${namespace}.svc`, dbname `"*"`, plus
+    `${name}_replicaset` = nom brut du vital (nom du replica set posé par l'opérateur), que
+    ./../tenant/restore_mongodb.rhai lit pour viser le primaire.
     Dragonfly — exige `spec.authentication.passwordFromSecret.name` ; ref password, host
     littéral `${v.name}.${namespace}.svc`, plus `${name}_kind` = `"Dragonfly"` et
     `${name}_sts` = nom brut du vital. RedisCluster — `spec.kubernetesConfig.redisSecret`,
