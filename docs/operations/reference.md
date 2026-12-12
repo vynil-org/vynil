@@ -22,6 +22,43 @@ See the equivalent flags in the [CLI Reference](../cli.md): `NAMESPACE`, `INSTAN
 `CONFIG_DIR`, `CONTROLLER_VALUES`, `AGENT_IMAGE`, `TAG`, `LOG_LEVEL`, `SIGNING_KEY`,
 `JUNIT_OUTPUT_FILENAME`, `TEMPLATE_OUTPUT_FILENAME`, `TESTSETS_DIRECTORY`, `TEST_NAME`.
 
+## Cluster configuration (agent.yaml)
+
+`agent.yaml` is a key of the `vynil` ConfigMap in the Vynil system namespace (`vynil-system` by default). It applies to every
+instance of the cluster.
+
+`backup.podAnnotations` and `backup.podLabels` add metadata to the backup pods (CronJob and
+manual Job) and to the `initFrom` restore pod:
+
+```yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: vynil
+  namespace: vynil-system
+data:
+  agent.yaml: |
+    backup:
+      podAnnotations:
+        vault.security.banzaicloud.io/vault-addr: "{{extra.vault_addr}}"
+        vault.security.banzaicloud.io/vault-role: "{{instance.appslug}}"
+        vault.security.banzaicloud.io/vault-tls-secret: "{{#if tenant}}{{tenant.name}}{{else}}{{instance.namespace}}{{/if}}-vault-ca"
+      podLabels:
+        app.example.com/instance: "{{instance.appslug}}"
+```
+
+- Values are Handlebars templates rendered with the instance context; keys are literal.
+- `extra` is the result of a `context_extra.rhai` script: the package's one, otherwise the one
+  stored as a key of the `vynil` ConfigMap. A package script shadows the global one (they are
+  not merged).
+- `tenant` does not exist for service packages: provide a fallback with `{{#if tenant}}`.
+- A value rendering to an empty string is omitted. A missing variable is an error: guard optional
+  values with `{{#if ...}}`.
+- Keys set by vynil cannot be overridden (`mayfly.cloud.namecheap.com/expire`,
+  `cluster-autoscaler.kubernetes.io/safe-to-evict-local-volumes`,
+  `app.kubernetes.io/component` and the instance selector labels).
+- Changes apply at the next render of the instance.
+
 ## Prometheus Metrics
 
 Exposed at `GET /metrics` (port 9000, OpenMetrics format). Four registries (JukeBox,

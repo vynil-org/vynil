@@ -41,6 +41,35 @@ fn from_args(context) {
     context
 }
 
+// Extra pod metadata of section `key` of agent.yaml `backup` (#366): every value is a Handlebars
+// template rendered with the instance context; reserved keys are dropped before rendering.
+fn pod_metadata(backup, key, reserved, context) {
+    let result = #{};
+    if type_of(backup) != "map" || backup[key] == () {
+        return result;
+    }
+    if type_of(backup[key]) != "map" {
+        host::log_warn(`agent.yaml: backup.${key} is not a map, ignored`);
+        return result;
+    }
+    let hbs = new_hbs();
+    for name in backup[key].keys() {
+        if reserved.index_of(name) >= 0 {
+            continue;
+        }
+        let value = "";
+        try {
+            value = hbs.render_from(`${backup[key][name]}`, context);
+        } catch (e) {
+            throw `agent.yaml: backup.${key} "${name}": ${e}`;
+        }
+        if value != "" {
+            result[name] = value;
+        }
+    }
+    result
+}
+
 fn run(instance, context, use_init_from) {
     let secret_name = "backup-settings";
     let sub_path = `${context.instance.namespace}/${context.instance.appslug}`;
@@ -538,5 +567,22 @@ fn run(instance, context, use_init_from) {
             value: secrets.reduce(|sum, v| if sum.type_of() == "()" { v } else { `${sum} ${v}` })
         };
     }
+    let backup = context.cluster.backup;
+    if backup != () && type_of(backup) != "map" {
+        host::log_warn("agent.yaml: backup is not a map, ignored");
+    }
+    let reserved_annotations = [
+        "mayfly.cloud.namecheap.com/expire",
+        "cluster-autoscaler.kubernetes.io/safe-to-evict-local-volumes"
+    ];
+    let reserved_labels = ["app.kubernetes.io/component"];
+    if type_of(context.instance.selector) == "map" {
+        reserved_labels += context.instance.selector.keys();
+    }
+    // Both maps are rendered before either is set, so no value can read the other.
+    let annotations = pod_metadata(backup, "podAnnotations", reserved_annotations, context);
+    let labels = pod_metadata(backup, "podLabels", reserved_labels, context);
+    context["pod_annotations"] = annotations;
+    context["pod_labels"] = labels;
     context
 }

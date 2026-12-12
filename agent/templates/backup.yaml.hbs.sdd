@@ -38,6 +38,9 @@ Accepts:
     @VynilPackageMeta.backup_affinity.
   `instance.selector` — carte de base des labels, relue deux fois par @selector_from_ctx(`this`)
     (lignes 7 et 54) ; vue construite par `./../scripts/lib/build_context.rhai`, pas le CR.
+  `pod_annotations`, `pod_labels` — métadonnées supplémentaires du pod venues d'`agent.yaml`,
+    déjà filtrées par ./../scripts/lib/backup_context.sdd ; absentes ou vides, rien n'est
+    ajouté.
 
 Returns:
   Un nœud `metadata` (labels + deux annotations figées) + `spec` (pod au conteneur `backup`)
@@ -76,8 +79,8 @@ Must:
     par le block @to_json `format="yaml"` : ce `---` marque la limite du document unique, ce
     n'est PAS un marqueur multi-documents ; le résultat est injecté comme nœud par l'hôte
     après `template:`.
-  Garder `metadata.labels` = @selector_from_ctx(`this`, `comp="backup"`) sérialisé @json_to_str
-    — soit `instance.selector` fusionné avec `app.kubernetes.io/component` à la LITTÉRALE
+  Garder `metadata.labels` = @selector_from_ctx(`this`, `comp="backup"`) en mapping bloc, clés et
+    valeurs par @json_to_str — soit `instance.selector` fusionné avec `app.kubernetes.io/component` à la LITTÉRALE
     `backup`, distincte du slot component de l'affinity qui prend la VALUE du package (Tasks).
   Figer les constantes du rendu : `name` `backup`, `imagePullPolicy` `IfNotPresent`,
     `args` à deux éléments (valeur de `instance.package.type` puis littéral `backup`),
@@ -102,6 +105,8 @@ Must:
   Rendre le bloc podAffinity SEULEMENT quand `backup_affinity` est truthy : une unique règle
     `requiredDuringSchedulingIgnoredDuringExecution` dont `matchLabels` est
     @selector_from_ctx avec la VALUE de `backup_affinity` dans le slot component.
+  Ajouter chaque entrée de `pod_annotations` aux annotations et de `pod_labels` aux labels du
+    pod, clé et valeur sérialisées en chaînes (#366), en plus des entrées figées ci-dessus.
 
 Must not:
   Poser `cluster-autoscaler.kubernetes.io/safe-to-evict: "true"` : il couvrirait aussi tout
@@ -199,6 +204,12 @@ Scenario: backup_affinity co-localise sur le composant du package
   And les matchLabels portent `instance.selector` plus `app.kubernetes.io/component` à
     `database` — la value entre dans le slot, pas la littérale `backup` des labels conteneur
     (écart gelé en Tasks)
+
+Scenario: métadonnées de pod supplémentaires
+  Given `pod_annotations` avec `vault.security.banzaicloud.io/vault-role` et `pod_labels` avec
+    `team`
+  When l'hôte ./cronbackup.yaml.hbs ou ./manualbackup.yaml.hbs est rendu
+  Then le pod template porte ces entrées en plus des annotations et labels figés
 
 Scenario: La sortie hôte est du JSON, pas du YAML
   Given un rendu complet qui atteint la fin du block @to_json ligne 57
