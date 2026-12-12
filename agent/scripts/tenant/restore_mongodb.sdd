@@ -6,8 +6,9 @@ Purpose:
   Ré-injecter dans MongoDB, pour chaque nom du `context.mongo_list`, l'archive `mongodump`
     `/backup/mongodb_<mongo>.archive` redéposée sous `/backup` par l'étage
     @import_run("restore_run"), via `mongorestore --archive` avec `--drop` CONSTANT et
-    `--authenticationDatabase=admin`, plus un gate wildcard rhai `dbname != "*"` qui insère
-    `--nsInclude="<dbname>.*"` : jambe mongodb (4e) du ladder d'engines gelé secret →
+    `--authenticationDatabase=admin`, visant le replica set (donc son primaire) quand
+    `${mongo}_replicaset` est posée, et un gate wildcard rhai sur `dbname` : base nommée →
+    `--nsInclude="<dbname>.*"`, `"*"` → `--nsExclude="admin.*"` : jambe mongodb (4e) du ladder d'engines gelé secret →
     postgresql → mysql → mongodb → redis par ./restore.sdd. Ce ladder tourne sous une fenêtre
     maintenance fictive et la jambe NE SCALE ELLE-MÊME RIEN : verdict côté mongo de
     l'inventaire « self-scaling des legs redis » de ./restore.sdd — à la différence de sa
@@ -29,7 +30,8 @@ Exposes:
 Accepts:
   @context — la carte de @ctx::from_args (producteur ./../lib/backup_context.sdd, cité sans
     re-spécification) : seule `context.mongo_list` (env `MONGO_LIST`) est lue en Rhai, avec
-    l'env `${mongo}_dbname` relue par @get_env pour le gate wildcard.
+    les envs `${mongo}_replicaset` et `${mongo}_dbname` relues par @get_env pour les deux
+    gates (forme de `--host`, sélection des namespaces).
   Les env process `${<mongo>_host}`, `${<mongo>_username}`, `${<mongo>_password}` (posées
     par @run de ./../lib/backup_context.rhai — clés `username`/`password` en secretKeyRef,
     hôte littéral de service selon ./../lib/backup_context.sdd) ne passent PAS par Rhai : la
@@ -70,9 +72,9 @@ Handles:
   Slots @import_run("restore_mongodb_pre", context) / @import_run("restore_mongodb_post",
     context) — non livrés dans ./, ./../service, ./../lib → skip-markers debug ; un hook qui
     lève remonte.
-  Wildcard : `dbname == "*"` = restore de TOUTES les namespaces de l'archive, `--nsInclude`
-    absent, la sélection venant de l'archive elle-même — chaque collection visée est DROPée
-    avant rechargement (`--drop` constant).
+  Wildcard : `dbname == "*"` = restore de toutes les namespaces de l'archive SAUF `admin.*`,
+    `--nsInclude` absent — chaque collection visée est DROPée avant rechargement (`--drop`
+    constant).
   `dbname` absent (env non posée) : comme chez le jumeau mysql, la valeur expansionnée entre
     guillemets ne disparaît pas, elle se vide — `--nsInclude=".*"` est un regex matchant
     toute namespace avec `--drop` actif : la jambe ne distingue pas « cible multi-bases » de
@@ -89,10 +91,16 @@ Must:
     premier échec fatal (la boucle s'arrête, les targets suivantes ne sont pas tentées).
   Invoquer verbatim, avec les `${...}` déployés par sh depuis l'env du Pod, archive ouverte
     par l'outil via `--archive=` (pas de redirection shell) :
-      base constante : `mongorestore --host="${<mongo>_host}" --username="${<mongo>_username}" --password="${<mongo>_password}" --authenticationDatabase=admin --drop --archive=/backup/mongodb_<mongo>.archive`
-      et l'insert ` --nsInclude="${<mongo>_dbname}.*"` entre `--drop` et `--archive=` quand
-      le gate rhai `dbname != "*"` passe ; toutes les interpolations entre guillemets dans
+      base : `mongorestore --host="<cible>" --username="${<mongo>_username}" --password="${<mongo>_password}" --authenticationDatabase=admin --drop <sélection> --archive=/backup/mongodb_<mongo>.archive`
+      où `<cible>` vaut `${<mongo>_replicaset}/${<mongo>_host}` quand @get_env de
+      `<mongo>_replicaset` est non vide, sinon `${<mongo>_host}` ; et `<sélection>` vaut
+      `--nsExclude="admin.*"` quand `dbname == "*"`, sinon
+      `--nsInclude="${<mongo>_dbname}.*"` ; toutes les interpolations entre guillemets dans
       le texte passé au `sh`.
+  Viser le replica set quand son nom est connu : le Service `<cr>-svc` répartit sur tous les
+    membres, et une écriture sur un secondaire échoue en `not primary`.
+  Ne jamais rejouer `admin.*` : les utilisateurs et rôles appartiennent à l'opérateur, et
+    l'utilisateur de restauration n'a pas le rôle `restore` sur `admin`.
   Traiter tout rc non nul comme fatal pour la target courante : aucun retry, aucune liste de
     codes tolérés, aucune vérification d'archive (@is_file/@file_read) avant l'appel.
   Ne rien toucher d'autre : aucun kube call, aucun scale-down — la restauration `--drop`
@@ -117,14 +125,11 @@ References:
   ./../service/restore_mysql.sdd — jumeau structurel (calibrage de cette spec : mêmes gates
     wildcard, même transport env, throw au message nommé) ; ./../service/restore_postgresql.sdd
     — frère de ladder service.
-  /agent/tests/rhai_backup_redis.rs — harnais mock tenant le plus proche (résolveur
-    scripts/lib + scripts/tenant, overrides @get_env/@shell_run par @add_code) : ses 14 tests
-    ne nomment AUCUNE jambe mongodb — coverage nulle pour cette spec (cf. Tasks).
+  /agent/tests/rhai_restore_mongodb.rs — tests des Scenario de cette spec.
 
 Tasks:
-  [ ] Tester les Scenario en important `restore_mongodb` et en appelant @run sur la fixture,
-      comme les 9 tests `restore_redis_*` de /agent/tests/rhai_backup_redis.rs (mêmes
-      helpers) — aucun test n'existe pour cette jambe.
+  [x] Tester les Scenario en important `restore_mongodb` et en appelant @run sur la fixture :
+    /agent/tests/rhai_restore_mongodb.rs, un test par Scenario.
   [?] Restauration à chaud : `--drop` + restore complet sous une fenêtre qui ne scale rien
       et sans scale-down interne (verdict self-scaling : mongo ne scale JAMAIS, contrairement
       à redis) — l'application écrit pendant que ses collections sont dropées, puis la
@@ -154,11 +159,21 @@ Scenario: base nommée, nsInclude inséré
     valeur expansionnée étant prise entre guillemets par le `sh`, un seul log
     `Starting MongoDB restore for shop`, le hook post s'exécute et l'unité est rendue
 
-Scenario: wildcard *, archive entière sans sélection
+Scenario: wildcard *, archive rejouée sans admin
   Given `shop_dbname` = `"*"`, @shell_run rendant `0`
   When @run(context) s'exécute
-  Then aucun `--nsInclude` n'apparaît, l'archive entière est rejouée avec `--drop`, la
-    sélection des namespaces venant de l'archive produite par ./backup_prepare_mongodb.rhai
+  Then aucun `--nsInclude` n'apparaît, la commande porte ` --nsExclude="admin.*"`, le reste de
+    l'archive produite par ./backup_prepare_mongodb.rhai est rejoué avec `--drop`
+
+Scenario: replica set connu, restauration sur le primaire
+  Given `shop_replicaset` = `"shop-db"`, @shell_run rendant `0`
+  When @run(context) s'exécute
+  Then la commande porte `--host="${shop_replicaset}/${shop_host}"`
+
+Scenario: replica set inconnu, hôte seul
+  Given @get_env de `shop_replicaset` renvoie `""`
+  When @run(context) s'exécute
+  Then la commande porte `--host="${shop_host}"`, sans `/`
 
 Scenario: rc non nul, texte sans rc, boucle coupée
   Given @shell_run rendant `1` sur la première des deux targets de `mongo_list`

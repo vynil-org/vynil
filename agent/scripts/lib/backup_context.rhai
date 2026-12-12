@@ -355,6 +355,10 @@ fn run(instance, context, use_init_from) {
                         value: `${v.name}-svc.${context.instance.namespace}.svc`
                     };
                     context["envs"] += #{
+                        name: `${name}_replicaset`,
+                        value: v.name
+                    };
+                    context["envs"] += #{
                         name: `${name}_dbname`,
                         value: "*"
                     };
