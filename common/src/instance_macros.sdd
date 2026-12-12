@@ -312,6 +312,10 @@ Handles:
     conservé entier.
 
 Tasks:
+  [x] #361-T1 Ajouter pour `ServiceInstance` et `TenantInstance` (pas `SystemInstance`)
+      `set_exports(PublishedExports)` — patch de statut `{"exports": …}` — et
+      `clear_exports()` — patch `{"exports": null}` —, avec leurs wrappers Rhai
+      `set_exports(map)` et `clear_exports()`, sur le modèle de `set_services`.
   [x] #327 @conditions_without_stale_lookup et @clear_missing_lookup (Exposes) ; tests des
       scénarios #327 sur un @ServiceInstance construit en mémoire (motif du test
       `test_have_condition_detects_init_version_ko` de /common/src/instancetenant.rs).
@@ -501,3 +505,10 @@ Scenario: other conditions are left alone
   When @conditions_without_stale_lookup() est appelée sur chacun
   Then elle rend @None les trois fois
   Test @other-conditions-are-left-alone
+
+Scenario: clearing exports sends an explicit null
+  Given une instance avec `status.exports`
+  When `clear_exports` patche le statut
+  Then le corps du patch porte `"exports": null`
+  Le test exerce le corps réel de `clear_exports` (et de `set_exports`) : celui-ci est extrait
+    dans une fonction privée recevant le client, appelée par la méthode publique.

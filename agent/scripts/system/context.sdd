@@ -207,6 +207,9 @@ Scenario: a package shadows the identity kind slot
   Aucun test mappé
 
 Tasks:
+  [ ] #361-T3 Appeler `exports::load("system", context, exports_imports_dir())`
+      (../lib/exports.sdd) après le hook `context_pre` et avant le hook `context_system` : les hooks suivants
+      et les templates du paquet disposent des imports.
   [ ] Mapper les scenarios : /agent/tests/rhai_lifecycle.rs ne construit que des moteurs
       service (`make_service_script` sur `scripts/service` + `scripts/lib`) ; ajouter un
       builder de resolver de lane system plus un répertoire de packages fixture pour que le
@@ -234,3 +237,7 @@ Done when:
     jumeaux ci-dessus matche encore les trois sources, les affirmations sur les clés se
     recroisent avec ./../lib/build_context.sdd, ./context_system.sdd et
     /agent/src/template/system.sdd, et `specdd lint` est vert.
+
+Scenario: imports are loaded before the system context hooks
+  Given un paquet déclarant une clé dont le fournisseur publie des exports
+  Then le module et les partials sont disponibles dès le hook `context_system`

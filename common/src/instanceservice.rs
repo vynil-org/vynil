@@ -131,6 +131,8 @@ pub struct ServiceInstanceStatus {
     pub crds: Option<Vec<String>>,
     /// List of the services
     pub services: Option<Vec<Published>>,
+    /// Exports published for inter-package consumption (#361); ignored by `have_child`
+    pub exports: Option<crate::exports::PublishedExports>,
 }
 
 impl ServiceInstance {
@@ -234,6 +236,8 @@ pub fn service_rhai_register(engine: &mut Engine) {
         .register_fn("get_tfstate", ServiceInstance::rhai_get_tfstate)
         .register_fn("get_rhaistate", ServiceInstance::rhai_get_rhaistate)
         .register_fn("set_services", ServiceInstance::rhai_set_services)
+        .register_fn("set_exports", ServiceInstance::rhai_set_exports)
+        .register_fn("clear_exports", ServiceInstance::rhai_clear_exports)
         .register_fn("get_services", ServiceInstance::rhai_get_services)
         .register_fn("set_agent_started", ServiceInstance::rhai_set_agent_started)
         .register_fn("set_missing_box", ServiceInstance::rhai_set_missing_box)
@@ -337,6 +341,7 @@ mod tests {
             posts: None,
             crds: None,
             services: None,
+            exports: None,
         }
     }
 
@@ -380,5 +385,93 @@ mod tests {
 
         let no_status = make_service_instance(None);
         assert_eq!(no_status.conditions_without_stale_lookup(), None);
+    }
+
+    // ── Scenario (instanceservice.sdd): published exports do not count as children ──
+
+    #[test]
+    fn published_exports_do_not_count_as_children() {
+        let mut status = make_status(vec![]);
+        status.exports = Some(crate::exports::PublishedExports {
+            key: "auth".to_string(),
+            hash: "h".to_string(),
+            content: "c".to_string(),
+        });
+        let instance = make_service_instance(Some(status));
+        assert!(
+            !instance.have_child(),
+            "des exports publiés ne bloquent pas la désinstallation"
+        );
+    }
+
+    // ── Scenario (instance_macros.sdd): clearing exports sends an explicit null ──
+    //
+    // `clear_exports` et `set_exports` prennent leur client via
+    // `context::get_client_async`, qui exige un cluster. Leurs corps sont extraits
+    // dans les fonctions privées `clear_exports_with_client` et
+    // `set_exports_with_client` recevant le client ; ce test les pilote contre un
+    // serveur wiremock et épingle le corps exact du patch, en JSON comme en YAML :
+    // il échoue si le corps envoyé change.
+
+    #[tokio::test]
+    async fn clearing_exports_sends_an_explicit_null() {
+        use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
+
+        let server = MockServer::start().await;
+        Mock::given(method("PATCH"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "apiVersion": "vynil.solidite.fr/v1",
+                "kind": "ServiceInstance",
+                "metadata": { "name": "web", "namespace": "default" },
+                "spec": { "jukebox": "jb", "category": "cat", "package": "pkg" },
+            })))
+            .mount(&server)
+            .await;
+
+        // kube construit sa connectivité TLS dès la création du client ; sans
+        // CryptoProvider installé, rustls panique (motif de operator/src/instance_common.rs).
+        rustls::crypto::ring::default_provider().install_default().ok();
+        let client =
+            kube::Client::try_from(kube::Config::new(server.uri().as_str().parse().unwrap())).unwrap();
+
+        let mut status = make_status(vec![]);
+        status.exports = Some(crate::exports::PublishedExports {
+            key: "auth".to_string(),
+            hash: "h".to_string(),
+            content: "c".to_string(),
+        });
+        let mut instance = make_service_instance(Some(status));
+
+        instance.clear_exports_with_client(client.clone()).await.unwrap();
+        instance
+            .set_exports_with_client(client, crate::exports::PublishedExports {
+                key: "auth".to_string(),
+                hash: "h".to_string(),
+                content: "c".to_string(),
+            })
+            .await
+            .unwrap();
+
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 2, "un patch par appel");
+
+        // Le null explicite de clear_exports survit à la sérialisation du patch.
+        let clear_body: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
+        // Indexer rendrait aussi Null pour une clé absente : on exige la clé ET son null.
+        assert_eq!(
+            clear_body["status"].as_object().and_then(|s| s.get("exports")),
+            Some(&serde_json::Value::Null),
+            "le corps du patch de clear_exports doit porter un null explicite : {}",
+            String::from_utf8_lossy(&requests[0].body)
+        );
+
+        // set_exports porte la carte publiée, sans autre champ de status.
+        let set_body: serde_json::Value = serde_json::from_slice(&requests[1].body).unwrap();
+        assert_eq!(
+            set_body["status"]["exports"],
+            serde_json::json!({ "key": "auth", "hash": "h", "content": "c" }),
+            "le corps du patch de set_exports doit porter la carte publiée : {}",
+            String::from_utf8_lossy(&requests[1].body)
+        );
     }
 }

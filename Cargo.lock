@@ -860,6 +860,7 @@ dependencies = [
  "reqwest 0.12.28",
  "rhai",
  "rust-yaml",
+ "rustls",
  "schemars",
  "semver",
  "serde",

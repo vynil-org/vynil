@@ -37,3 +37,15 @@ Must not:
 
 Depends on:
   ../mkdocs.yml
+
+Tasks:
+  [ ] #361-T5 Écrire ./packages/exports.md et ./fr/packages/exports.md, liées depuis
+      mkdocs.yml : répertoire `exports/` et ses quatre formes de fichiers ; échappement
+      (`\{{…}}`, `{{{{raw}}}}`) dans les fichiers pré-templatés ; `exports.key` ;
+      consommation (`{{> clé/nom}}`, `import "clé"`) déclarée par les requirements ou
+      recommandations, avec un `vynil_version` minimal car un agent antérieur ignore les
+      exports ; fournisseur absent ; `VYNIL_IMPORTS_DIR` pour `package test` et
+      `package lint` hors cluster ; avertissements : `status` est lisible par qui lit
+      l'instance (aucun secret dans un export), et un rendu non déterministe
+      (`gen_password`, date) change le hash à chaque réinstallation du fournisseur et rejoue
+      tous ses consommateurs.

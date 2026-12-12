@@ -321,6 +321,11 @@ Handles:
     helper précédent de même nom de la couche qu'il shadowe, silencieusement.
 
 Tasks:
+  [ ] #361-T3 Ajouter `HandleBars::register_imports(dir)` : pour chaque sous-répertoire
+      `<clé>` de `dir`, enregistrer chaque `<nom>.hbs` sous le nom `<clé>/<nom>` ; `dir`
+      absent ne fait rien ; un fichier qui ne compile pas est journalisé en warning et
+      sauté. @HandleBars::new l'appelle avec `exports::imports_dir()`, si bien que tout
+      `new_hbs()` — celui des paquets compris — connaît les partials importés.
   [ ] Couvrir la surface d'argument des contextual helpers avec des tests in-file : selector/labels
       `comp` insert/override/no-op/non-object, `ctx_have_crd` string-equality plus le
       rejet number-vs-string, et les deux sondes de service sur des tableaux mixtes
@@ -395,6 +400,11 @@ Done when:
   Chaque Scenario ci-dessus a un test in-file passant (ou l'écart est explicitement porté),
     les checks de couverture Tasks sont fermés, et `cargo test -p common` avec
     `cargo clippy --all-targets -- -D warnings` sont verts.
+
+Scenario: imported partials are prefixed by their key
+  Given `dir/auth/sso.hbs`
+  When `register_imports(dir)` puis un rendu de `{{> auth/sso path="/cb"}}`
+  Then le partial rend avec son paramètre et le contexte de l'appelant
 
 Example:
   sonde wire selector : `{{json_to_str (selector_from_ctx this comp="c1")}}` sur

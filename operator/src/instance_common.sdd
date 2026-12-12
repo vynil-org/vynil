@@ -305,6 +305,18 @@ Handles:
   Les recos d'une liste @Some vide vont quand même chercher l'index complet des services ; @None ne paie rien.
 
 Tasks:
+  [ ] #361-T4 Dans @do_reconcile, après les recommandations : calculer
+      `declared_services(requirements, recommandations)` (/common/src/exports.sdd). Liste
+      vide : aucun appel API. Sinon lister les `ServiceInstance` du cluster et, pour un
+      `TenantInstance`, les `TenantInstance` des namespaces de son tenant (même ordre que
+      l'agent), appeler `resolve` puis `combined_hash`, et poser `exports_hash` dans le
+      contexte de rendu quand le résultat est non vide. Une erreur de listage propage.
+      Ajouter à @InstanceKind ce que chaque kind doit fournir (@ConsumerKind et nom du
+      tenant).
+  [ ] #361-T4 Dans /operator/templates/package.yaml.hbs, ajouter au conteneur principal
+      `{{#if exports_hash}}` la variable `EXPORTS_HASH`. Sans exports consommés le Job rendu
+      est identique à l'actuel. Un hash qui change modifie un champ immuable du Job, que
+      @upsert_job recrée : le consommateur est rejoué au plus tard au requeue suivant.
   [x] #327 Dans @do_reconcile, dès que le paquet est trouvé (après le `let Some(pck) = pck_opt`
       et avant la résolution initFrom), appeler `inst.clone().clear_missing_lookup().await?` :
       une condition `JukeBox … is missing` / `Package … is missing` laissée par un cache pas
@@ -495,6 +507,14 @@ Scenario: Context injection no-ops off JSON objects
   When @insert_base_context, @apply_pull_secret ou @apply_value_script s'exécute
   Then chaque insertion se passe en silence et le @Value reste intact — aucune erreur n'est levée
   Aucun test mappé n'existe.
+
+Scenario: consumer job changes when the provider exports change
+  Given un consommateur d'une clé dont le fournisseur publie un hash `h1` puis `h2`
+  Then les deux rendus portent des `EXPORTS_HASH` différents
+
+Scenario: non consumer job is unchanged
+  Given un paquet sans `system_service` ni `tenant_service`, ou sans fournisseur exportant
+  Then le Job rendu ne porte pas `EXPORTS_HASH`
 
 Example:
   Jointure de nom de Job : `service--apps--frontend` ; les literals de type viennent des modules

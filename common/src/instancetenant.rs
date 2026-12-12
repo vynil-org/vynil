@@ -128,6 +128,8 @@ pub struct TenantInstanceStatus {
     pub posts: Option<Vec<crate::Children>>,
     /// List of the services
     pub services: Option<Vec<Published>>,
+    /// Exports published for inter-package consumption (#361); ignored by `have_child`
+    pub exports: Option<crate::exports::PublishedExports>,
 }
 
 impl TenantInstance {
@@ -364,6 +366,8 @@ pub fn tenant_rhai_register(engine: &mut Engine) {
         )
         .register_fn("set_rhaistate", TenantInstance::rhai_set_rhaistate)
         .register_fn("set_services", TenantInstance::rhai_set_services)
+        .register_fn("set_exports", TenantInstance::rhai_set_exports)
+        .register_fn("clear_exports", TenantInstance::rhai_clear_exports)
         .register_fn("get_services", TenantInstance::rhai_get_services)
         .register_fn(
             "set_status_rhai_failed",
@@ -466,11 +470,55 @@ version: "1.0.0"
                 others: None,
                 posts: None,
                 services: None,
+                exports: None,
             }),
         };
         assert!(
             instance.have_condition(&cond),
             "should detect init_version_ko condition already present"
+        );
+    }
+
+    // ── Scenario (instancetenant.sdd): published exports do not count as children ──
+
+    #[test]
+    fn published_exports_do_not_count_as_children() {
+        let instance = TenantInstance {
+            metadata: kube::api::ObjectMeta {
+                name: Some("test".to_string()),
+                namespace: Some("default".to_string()),
+                generation: Some(1),
+                ..Default::default()
+            },
+            spec: TenantInstanceSpec {
+                jukebox: "jb".to_string(),
+                category: "cat".to_string(),
+                package: "pkg".to_string(),
+                init_from: None,
+                options: None,
+            },
+            status: Some(TenantInstanceStatus {
+                conditions: vec![],
+                tag: None,
+                digest: None,
+                tfstate: None,
+                rhaistate: None,
+                befores: None,
+                vitals: None,
+                scalables: None,
+                others: None,
+                posts: None,
+                services: None,
+                exports: Some(crate::exports::PublishedExports {
+                    key: "auth".to_string(),
+                    hash: "h".to_string(),
+                    content: "c".to_string(),
+                }),
+            }),
+        };
+        assert!(
+            !instance.have_child(),
+            "des exports publiés ne bloquent pas la désinstallation"
         );
     }
 }

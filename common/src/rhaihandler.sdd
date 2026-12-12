@@ -254,6 +254,10 @@ Handles:
     couche mock (./k8smock.sdd), pas une absence de fonction.
 
 Tasks:
+  [x] #361-T1 `new_core` appelle `exports_rhai_register` (./exports.sdd).
+  [ ] #361-T3 `new_core` ajoute `exports::imports_dir()` en dernière position de
+      `resolver_path`, pour les quatre constructeurs : `import "<clé>" as x;` trouve le module
+      importé, et les scripts du paquet, de config, d'action et de lib gardent la priorité.
   [ ] Couvrir la divergence de surface des constructeurs en sondant la présence des noms de script
       par moteur : @Script::new répond aux noms http/s3/instance/JukeBox/k8s ;
       @Script::new_file_scan répond http, s3 et le file JukeBox mais rate les noms cluster en
@@ -366,6 +370,10 @@ Scenario: Wrapper and Deref twin raise different error types for one snippet
     préfixe `Rhai script error: `
   And le même fragment via `script.0.eval` renvoie @vynil_core::Error directement
   Aucun test mappé n'existe.
+
+Scenario: imported module resolves after the script directories
+  Given `VYNIL_IMPORTS_DIR/auth.rhai` et aucun `auth.rhai` dans les répertoires passés
+  Then `import "auth" as a;` réussit
 
 Example:
   surface constructeur : new_core = base + module oci + owner + yaml-ordered + package + handlebars;

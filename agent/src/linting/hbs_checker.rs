@@ -1046,6 +1046,7 @@ mod tests {
             images: None,
             resources: None,
             value_script: None,
+            exports: None,
         }
     }
 
@@ -1475,6 +1476,7 @@ mod tests {
             images: None,
             resources: None,
             value_script: None,
+            exports: None,
         }
     }
 
@@ -1504,6 +1506,7 @@ mod tests {
             images: Some(images),
             resources: None,
             value_script: None,
+            exports: None,
         }
     }
 
@@ -1541,6 +1544,7 @@ mod tests {
             images: None,
             resources: Some(resources),
             value_script: None,
+            exports: None,
         }
     }
 
@@ -1563,6 +1567,7 @@ mod tests {
             images: None,
             resources: None,
             value_script: None,
+            exports: None,
         }
     }
 
@@ -1596,6 +1601,7 @@ mod tests {
             images: None,
             resources: None,
             value_script: None,
+            exports: None,
         }
     }
 
@@ -1833,6 +1839,7 @@ mod tests {
             images: None,
             resources: None,
             value_script: None,
+            exports: None,
         }
     }
 

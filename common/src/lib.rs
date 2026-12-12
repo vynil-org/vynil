@@ -139,6 +139,7 @@ pub fn rhai_err_str(e: String) -> Box<rhai::EvalAltResult> {
     e.into()
 }
 pub mod context;
+pub mod exports;
 pub mod handlebarshandler;
 pub mod k8smock;
 pub mod ttl_cache;

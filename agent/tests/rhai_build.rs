@@ -184,3 +184,189 @@ fn build_sign_image_called_when_key_provided() {
         "Expected the signing branch to complete"
     );
 }
+
+// ── Exports inter-packages (#361-T2) : staging du répertoire exports/ dans @build ──
+
+/// Écrit un `package.yaml` de source (type `type_`, section `exports` optionnelle).
+fn write_source_package_yaml(dir: &std::path::Path, type_: &str, exports_key: Option<&str>) {
+    let exports = exports_key.map_or_else(String::new, |key| format!("exports:\n  key: {key}\n"));
+    std::fs::write(
+        dir.join("package.yaml"),
+        format!(
+            "apiVersion: vinyl.solidite.fr/v1beta1\nkind: Package\nmetadata:\n  name: src-pkg\n  category: test\n  description: source package\n  type: {type_}\n  features: []\nrequirements: []\n{exports}"
+        ),
+    )
+    .unwrap();
+}
+
+fn build_args_json(source: &std::path::Path, temp: &std::path::Path) -> String {
+    format!(
+        r#"#{{ source: "{}", temp: "{}", registry: "r.invalid", username: "", password: "", tag: "1.0.0", build: "", repository: "repo/img", signing_key: "" }}"#,
+        source.display(),
+        temp.display()
+    )
+}
+
+// Scenario "valid exports are staged"
+#[test]
+fn build_valid_exports_are_staged() {
+    let source = tempfile::tempdir().unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    write_source_package_yaml(source.path(), "service", Some("auth"));
+    let exports_dir = source.path().join("exports");
+    std::fs::create_dir(&exports_dir).unwrap();
+    std::fs::write(exports_dir.join("module.rhai.hbs"), "<p>{{ n }}</p>").unwrap();
+    std::fs::write(exports_dir.join("a.hbs"), "raw-a").unwrap();
+
+    let mut script = make_build_script();
+    let _ = script
+        .eval(&format!(
+            "import \"build\" as b; b::build({}).metadata.name",
+            build_args_json(source.path(), temp.path())
+        ))
+        .unwrap();
+
+    assert_eq!(
+        std::fs::read_to_string(temp.path().join("exports/module.rhai.hbs")).unwrap(),
+        "<p>{{ n }}</p>",
+        "le pré-template part sous son nom source"
+    );
+    assert_eq!(
+        std::fs::read_to_string(temp.path().join("exports/a.hbs")).unwrap(),
+        "raw-a"
+    );
+}
+
+// Scenario "valid exports are staged" — cas module.rhai simple (non templaté) :
+// il ne part dans `{temp}/exports` que si l'extension ".rhai" reste dans la liste
+// de dir_exts du staging. (Le nom est imposé : une source ne peut contenir qu'un
+// seul `module.rhai`, jamais `module.rhai` et `module.rhai.hbs` à la fois.)
+#[test]
+fn build_stages_a_plain_module_rhai() {
+    let source = tempfile::tempdir().unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    write_source_package_yaml(source.path(), "service", Some("auth"));
+    let exports_dir = source.path().join("exports");
+    std::fs::create_dir(&exports_dir).unwrap();
+    let module_rhai = "fn run() { return \"mod\"; }";
+    std::fs::write(exports_dir.join("module.rhai"), module_rhai).unwrap();
+    std::fs::write(exports_dir.join("a.hbs"), "raw-a").unwrap();
+
+    let mut script = make_build_script();
+    let _ = script
+        .eval(&format!(
+            "import \"build\" as b; b::build({}).metadata.name",
+            build_args_json(source.path(), temp.path())
+        ))
+        .unwrap();
+
+    assert_eq!(
+        std::fs::read_to_string(temp.path().join("exports/module.rhai")).unwrap(),
+        module_rhai,
+        "le module Rhai non templaté part sous son nom source"
+    );
+    assert_eq!(
+        std::fs::read_to_string(temp.path().join("exports/a.hbs")).unwrap(),
+        "raw-a"
+    );
+}
+
+// Scenario "valid exports are staged" — branche `tenant` du contrôle de type : un
+// paquet `tenant` avec exports est stagé comme un paquet `service`. Verrouille le
+// refus de `tenant` dans le contrôle de type de @build.
+#[test]
+fn build_valid_exports_are_staged_for_tenant_packages() {
+    let source = tempfile::tempdir().unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    write_source_package_yaml(source.path(), "tenant", Some("auth"));
+    let exports_dir = source.path().join("exports");
+    std::fs::create_dir(&exports_dir).unwrap();
+    std::fs::write(exports_dir.join("a.hbs"), "raw-a").unwrap();
+
+    let mut script = make_build_script();
+    let _ = script
+        .eval(&format!(
+            "import \"build\" as b; b::build({}).metadata.name",
+            build_args_json(source.path(), temp.path())
+        ))
+        .unwrap();
+
+    assert_eq!(
+        std::fs::read_to_string(temp.path().join("exports/a.hbs")).unwrap(),
+        "raw-a",
+        "un paquet tenant exporte et stage comme un service"
+    );
+}
+
+// Scenario "invalid exports abort the build before the registry"
+#[test]
+fn build_invalid_exports_abort_the_build_before_the_registry() {
+    // (a) une source `system` avec exports
+    {
+        let source = tempfile::tempdir().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        write_source_package_yaml(source.path(), "system", Some("auth"));
+        std::fs::create_dir(source.path().join("exports")).unwrap();
+        std::fs::write(source.path().join("exports/a.hbs"), "raw-a").unwrap();
+
+        let mut script = make_build_script();
+        let result = script.eval(&format!(
+            "import \"build\" as b; b::run({})",
+            build_args_json(source.path(), temp.path())
+        ));
+        assert!(result.is_err(), "une source system avec exports doit lever");
+        assert!(
+            !temp.path().join("exports").exists(),
+            "rien n'est stagé quand le type est refusé"
+        );
+    }
+    // (b) exports sans exports.key
+    {
+        let source = tempfile::tempdir().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        write_source_package_yaml(source.path(), "service", None);
+        std::fs::create_dir(source.path().join("exports")).unwrap();
+        std::fs::write(source.path().join("exports/a.hbs"), "raw-a").unwrap();
+
+        let mut script = make_build_script();
+        let result = script.eval(&format!(
+            "import \"build\" as b; b::run({})",
+            build_args_json(source.path(), temp.path())
+        ));
+        assert!(result.is_err(), "exports sans exports.key doit lever");
+        assert!(!temp.path().join("exports").exists());
+    }
+    // (c) exports.key déclaré sans répertoire exports
+    {
+        let source = tempfile::tempdir().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        write_source_package_yaml(source.path(), "service", Some("auth"));
+
+        let mut script = make_build_script();
+        let result = script.eval(&format!(
+            "import \"build\" as b; b::run({})",
+            build_args_json(source.path(), temp.path())
+        ));
+        assert!(result.is_err(), "exports.key sans répertoire exports doit lever");
+    }
+    // (d) une entrée étrangère dans exports/ (README.md)
+    {
+        let source = tempfile::tempdir().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        write_source_package_yaml(source.path(), "service", Some("auth"));
+        let exports_dir = source.path().join("exports");
+        std::fs::create_dir(&exports_dir).unwrap();
+        std::fs::write(exports_dir.join("README.md"), "docs").unwrap();
+
+        let mut script = make_build_script();
+        let result = script.eval(&format!(
+            "import \"build\" as b; b::run({})",
+            build_args_json(source.path(), temp.path())
+        ));
+        assert!(
+            result.is_err(),
+            "une entrée étrangère nommée par read_source_dir doit lever"
+        );
+        assert!(!temp.path().join("exports").exists());
+    }
+}

@@ -215,6 +215,9 @@ Scenario: offline lane mirrors the live sequence on a synthesized instance
     de test direct de lane Rhai
 
 Tasks:
+  [ ] #361-T3 Appeler `exports::load("service", context, exports_imports_dir())`
+      (../lib/exports.sdd) après le hook `context_pre` et avant le hook `context_service` : les hooks suivants
+      et les templates du paquet disposent des imports.
   [ ] Mapper les scenarios vers /agent/tests/rhai_lifecycle.rs : parmi ses cinq tests, les
       pertinents pour le contexte sont @service_context_builds_context_from_instance,
       @service_install_context_has_expected_fields et les indirects
@@ -254,3 +257,7 @@ Done when:
     revendication twin-diff correspond toujours à la source, les orthographes de clés ici,
     dans ./../lib/build_context.sdd et ./context_service.sdd (en attente) se recoupent, et
     `specdd lint` est vert.
+
+Scenario: imports are loaded before the service context hooks
+  Given un paquet déclarant une clé dont le fournisseur publie des exports
+  Then le module et les partials sont disponibles dès le hook `context_service`

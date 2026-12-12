@@ -246,6 +246,8 @@ Handles:
   Mutex de base empoisonné — @std::sync::PoisonError::into_inner réutilise l'état interne.
 
 Tasks:
+  [x] #361-T1 Ajouter à @K8sInstanceMock `set_exports(map)` et `clear_exports()`, qui
+      écrivent et retirent `status.exports` de l'objet mocké.
   [ ] #304 Établir la cause de la régression de `agent package test` 0.7.11 sur `dev/plane`
       (dépôt `kydah/box`, test `full`) AVANT tout code : 14 assertions passaient en 0.7.10, aucune en
       0.7.11 (`SSO is enabled but no gitea service is available in this tenant`). Faits établis :
@@ -458,6 +460,14 @@ Scenario: Any instance member answers under any instance type name
   Then les appels réussissent — les méthodes se lient au type partagé @K8sInstanceMock, pas au
     bloc de registration — et `options_digest()` retourne `""`
   No mapped test exists.
+
+Scenario: mocked instance keeps its published exports
+  Given un mock d'instance
+  When `set_exports` puis `clear_exports` sont appelés
+  Then `status.exports` porte la carte puis disparaît
+  Et `set_exports` refuse, comme le wrapper réel, toute valeur qui n'est pas une carte
+    `#{key, hash, content}` de chaînes
+  Et le test passe par le moteur Rhai, pour verrouiller l'enregistrement des fonctions
 
 Example:
   entrée de base : `{"kind": "ServiceInstance", "metadata": {"name": "web", "namespace": "app"}}`

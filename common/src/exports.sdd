@@ -1,0 +1,183 @@
+Spec: exports
+
+Platform: Rust
+
+Purpose:
+  Porter en un seul module pur la totalité de la logique des exports inter-packages (#361) :
+    le format publié dans `status.exports` d'une instance fournisseur, les règles de nommage
+    du répertoire source `exports/`, la résolution du fournisseur d'un consommateur et le hash
+    qui déclenche son rejeu. L'agent (par les bindings Rhai) et l'opérateur (en Rust) appellent
+    les mêmes fonctions : la résolution ne peut pas diverger entre les deux.
+  Vocabulaire : un fournisseur est une instance `service` ou `tenant` dont le paquet a un
+    répertoire `exports/` ; sa clé est `exports.key` de son package.yaml ; un consommateur est
+    une instance dont le paquet déclare cette clé en `system_service` ou `tenant_service`,
+    dans ses requirements ou ses recommandations.
+
+Owns:
+  ./exports.rs
+
+Exposes:
+  `PublishedExports { key: String, hash: String, content: String }` — Serialize, Deserialize,
+    Clone, Debug, PartialEq, JsonSchema, `camelCase`.
+  `EXPORTS_MAX_SIZE: usize = 262_144` — longueur maximale de `content`.
+  `EXPORTS_MAX_DECOMPRESSED: usize = 4_194_304` — taille maximale du JSON décompressé.
+  `RESERVED_KEYS: &[&str]`
+  `SourceFile { name: String, templated: bool, content: String }`
+  `Scope { Tenant, System }`, `ConsumerKind { Tenant, Service, System }`
+  `Declared { key: String, scope: Scope }`
+  `Resolved { key: String, kind: String, namespace: String, name: String, exports: PublishedExports }`
+  `imports_dir() -> PathBuf`
+  `validate_key(key) -> Result<()>`
+  `read_source_dir(dir: &Path) -> Result<Vec<SourceFile>>`
+  `validate_source(key, dir: &Path) -> Result<()>`
+  `pack(key, files: &BTreeMap<String, String>) -> Result<PublishedExports>`
+  `unpack(exports: &PublishedExports) -> Result<BTreeMap<String, String>>`
+  `write_imports(exports: &PublishedExports, dir: &Path) -> Result<()>`
+  `declared_services(requirements: &[VynilPackageRequirement],
+    recommandations: &[VynilPackageRecommandation]) -> Vec<Declared>`
+  `resolve(consumer: ConsumerKind, tenant: Option<&str>, declared: &[Declared],
+    tenant_instances: &[serde_json::Value], service_instances: &[serde_json::Value])
+    -> Vec<Resolved>`
+  `combined_hash(resolved: &[Resolved]) -> String`
+  `exports_rhai_register(engine: &mut rhai::Engine)`
+
+Must:
+  `imports_dir` rend la valeur de la variable d'environnement `VYNIL_IMPORTS_DIR` quand elle
+    est définie et non vide, `/tmp/vynil-imports` sinon.
+  `validate_key` accepte exactement `^[a-z][a-z0-9_-]{0,62}$` hors `RESERVED_KEYS`.
+  `RESERVED_KEYS` couvre les noms des modules Rhai statiques (`core`, `host`, `crypto`,
+    `semver`, `password`, `http`, `k8s`, `oci`, `s3`) et le basename sans extension de chaque
+    `agent/scripts/**/*.rhai`. Un test parcourt ce répertoire et échoue sur tout basename
+    conforme au motif de clé mais absent de la liste.
+  Un nom de fichier publié est soit `module.rhai`, soit `<nom>.hbs` avec `<nom>` conforme à
+    `^[A-Za-z0-9_-]{1,100}$` : un nom accepté doit pouvoir être écrit sur disque.
+  `read_source_dir` lit un répertoire plat et mappe : `module.rhai` → (`module.rhai`,
+    non templaté), `module.rhai.hbs` → (`module.rhai`, templaté), `<nom>.hbs` → (`<nom>.hbs`,
+    non templaté), `<nom>.hbs.hbs` → (`<nom>.hbs`, templaté). Le résultat est trié par `name`.
+    Un sous-répertoire, tout autre nom, ou deux fichiers donnant le même `name` sont des
+    erreurs qui nomment l'entrée fautive.
+  `validate_source` valide la clé, lit par `read_source_dir`, refuse un répertoire vide, compile
+    les entrées templatées (pré-templates comme `module.rhai.hbs`) en Handlebars et les autres
+    selon leur nom, comme `pack`.
+  `pack` valide la clé et les noms, refuse une carte vide, compile chaque `*.hbs` comme
+    template Handlebars et `module.rhai` comme script Rhai (syntaxe seule, sans évaluation).
+    `content` est le JSON de la carte, compressé et encodé par le codec de ./tools.sdd ;
+    `hash` est le sha256 hexadécimal de ce JSON avant compression (indépendant de gzip).
+    Un `content` plus long que `EXPORTS_MAX_SIZE` est une erreur qui donne la taille et le
+    plafond.
+  `pack` refuse aussi un JSON plus long que `EXPORTS_MAX_DECOMPRESSED` : rien de publiable
+    n'est illisible.
+  `unpack` refuse avant tout décodage un `content` plus long que `EXPORTS_MAX_SIZE`, et ne
+    décompresse jamais plus de `EXPORTS_MAX_DECOMPRESSED` octets (lecture bornée, pas de
+    contrôle après coup) : le `status` est non fiable et l'agent ne doit pas tomber en OOM.
+  `unpack` revalide la clé et chaque nom après décodage : un `status` est une entrée non
+    fiable, aucun nom ne peut sortir du répertoire cible.
+  `write_imports` écrit `module.rhai` sous `<dir>/<clé>.rhai` et chaque `<nom>.hbs` sous
+    `<dir>/<clé>/<nom>.hbs`, en créant les répertoires. Après un `unpack` réussi et avant
+    d'écrire, elle retire `<dir>/<clé>.rhai` et `<dir>/<clé>` : un export supprimé par le
+    fournisseur ne survit pas. Un lien symbolique à l'un de ces emplacements est retiré
+    lui-même, jamais suivi.
+  `declared_services` retient `TenantService` (scope Tenant) et `SystemService` (scope
+    System) des deux listes, dédoublonnés sur (clé, scope), et ignore toute autre variante.
+  `resolve` reproduit la mécanique des services du contexte de rendu (/agent/scripts/lib/build_context.rhai
+    et /agent/scripts/tenant/context.rhai) :
+    - les instances sont des objets JSON `{metadata, status}` dans l'ordre reçu ; les services
+      sont `status.services`, les exports `status.exports` ;
+    - scope Tenant : seulement pour `ConsumerKind::Tenant`, sur `tenant_instances` ;
+    - scope System : sur `service_instances` ; un consommateur Tenant écarte les services dont
+      `tenant` est renseigné et différent de `tenant`, les autres consommateurs écartent tout
+      service dont `tenant` est renseigné ;
+    - le premier service portant la clé désigne le fournisseur. Ses exports ne sont retenus
+      que si `status.exports.key` égale la clé ; sinon la clé ne résout rien, sans repli sur
+      une autre instance (le code doit venir de l'instance qui fournit la donnée) ;
+    - une clé déclarée dans les deux scopes est cherchée d'abord côté Tenant ; le côté System
+      n'est consulté que si aucun service tenant ne porte la clé.
+  `resolve` rend au plus une entrée par clé, triées par clé ; `kind` vaut `TenantInstance`
+    ou `ServiceInstance`.
+  `combined_hash` rend `""` pour une liste vide, sinon le sha256 hexadécimal des lignes
+    `<clé>=<hash>\n` triées par clé.
+  `exports_rhai_register` expose : `exports_imports_dir()`, `exports_read_dir(dir)` →
+    tableau de `#{name, templated, content}`, `exports_validate_source(key, dir)`,
+    `exports_pack(key, map)` →
+    `#{key, hash, content}`, `exports_write(exports_map, dir)`, et
+    `exports_resolve(consumer, tenant, package, tenant_instances, service_instances)` où
+    `consumer` vaut `"tenant"`, `"service"` ou `"system"`, `package` est le
+    `VynilPackageSource` du consommateur, et chaque résultat est
+    `#{key, kind, namespace, name, exports}`.
+
+Must not:
+  Accéder au cluster : les instances sont fournies par l'appelant.
+  Utiliser un état global mutable.
+
+Forbids:
+  Un export d'instance `tenant` chargé par un consommateur `service` ou `system`.
+
+Depends on:
+  ./tools.sdd, ./vynilpackage.sdd, `serde_json`, `sha256`, `handlebars`, `rhai`
+
+Scenario: source directory maps the four file forms
+  Given `module.rhai.hbs`, `a.hbs` et `b.hbs.hbs`
+  When `read_source_dir` lit le répertoire
+  Then il rend `a.hbs` (brut), `b.hbs` (templaté) et `module.rhai` (templaté), dans cet ordre
+
+Scenario: conflicting or foreign source entries are rejected
+  Given `a.hbs` et `a.hbs.hbs`, ou un `README.md`, ou un sous-répertoire
+  Then `read_source_dir` lève une erreur qui nomme l'entrée
+
+Scenario: pack and unpack round-trip with a stable hash
+  Given la même carte empaquetée deux fois
+  Then les deux `hash` sont égaux et `unpack` rend la carte d'origine
+
+Scenario: oversize or uncompilable exports are refused
+  Given un contenu incompressible dépassant le plafond, un `.hbs` non fermé, ou un
+    `module.rhai` syntaxiquement faux
+  Then `pack` lève une erreur qui nomme la cause
+
+Scenario: hostile status entry cannot escape the imports directory
+  Given un `content` dont un nom vaut `../x.hbs`
+  Then `unpack` lève et `write_imports` n'écrit aucun fichier
+
+Scenario: tenant provider wins over system provider
+  Given la clé `auth` déclarée dans les deux scopes, fournie par un TenantInstance et un
+    ServiceInstance
+  Then `resolve` pour un consommateur Tenant rend le TenantInstance
+
+Scenario: service consumer never sees tenant exports
+  Given les mêmes instances
+  Then `resolve` pour `ConsumerKind::Service` rend le ServiceInstance
+
+Scenario: dedicated service of another tenant is skipped
+  Given un premier ServiceInstance publiant `auth` avec `tenant: "other"` puis un second sans
+    `tenant`
+  Then un consommateur du tenant `home` résout le second
+
+Scenario: first provider without exports resolves nothing
+  Given un premier fournisseur du service `auth` sans `status.exports`, un second avec
+  Then `resolve` ne rend rien pour `auth`
+
+Scenario: oversize or bomb status entry is refused
+  Given un `content` plus long que le plafond, ou un `content` court qui se décompresse au
+    delà d'`EXPORTS_MAX_DECOMPRESSED`
+  Then `unpack` lève
+
+Scenario: rewriting a key drops the previous exports
+  Given `write_imports` avec `module.rhai` et `old.hbs`, puis avec `new.hbs` seul
+  Then ni `<clé>.rhai` ni `<clé>/old.hbs` ne subsistent
+
+Scenario: symlink in the imports directory is not followed
+  Given `<dir>/<clé>.rhai` lien symbolique vers un fichier extérieur
+  When `write_imports` s'exécute
+  Then le fichier extérieur est inchangé et `<dir>/<clé>.rhai` est un fichier régulier
+
+Scenario: a module pre-template is checked as Handlebars
+  Given un `module.rhai.hbs` contenant `<p>{{ n }}</p>` (Rhai invalide), puis un autre au
+    Handlebars non fermé
+  Then `validate_source` accepte le premier et refuse le second
+
+Tasks:
+  [x] #361-T1 Créer ./exports.rs : types, `imports_dir`, `validate_key`, `read_source_dir`,
+      `validate_source`,
+      `pack`, `unpack`, `write_imports` et leurs bindings ; `pub mod exports;` dans ./lib.rs ;
+      appel d'`exports_rhai_register` dans `Script::new_core` (./rhaihandler.rs).
+  [ ] #361-T3 Ajouter `declared_services`, `resolve` et le binding `exports_resolve`.
+  [ ] #361-T4 Ajouter `combined_hash`.

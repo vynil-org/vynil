@@ -1,4 +1,5 @@
 import "tofu_gen" as tfg;
+import "exports" as exports_lib;
 fn run(instance, context) {
     let ctx = import_run("install_pre", instance, context);
     if type_of(ctx) == "map" {
@@ -75,5 +76,7 @@ fn run(instance, context) {
     if type_of(ctx) == "map" {
         context = ctx;
     }
+    instance = get_tenant_instance(instance.metadata.namespace, instance.metadata.name);
+    exports_lib::publish(instance, context);
     instance.set_status_ready(context.instance.requested);
 }

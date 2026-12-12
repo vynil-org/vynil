@@ -394,6 +394,11 @@ Must not:
     driver ; ce fichier ne fait que fixer les niveaux (et pour sept règles même la config ne
     peut pas bouger ces niveaux).
 
+Scenario: import of a declared service key is accepted
+  Given un paquet déclarant `tenant_service: auth` et un script avec `import "auth" as a;`
+  Then aucun diagnostic d'import introuvable, et un import d'une clé non déclarée reste
+    signalé
+
 Example:
   Gabarits de message (rendu verbatim ; les accolades montrent les points d'interpolation.
     Quand la note dit backticked, le message réel entoure ce fragment de backticks littéraux) :
@@ -609,6 +614,9 @@ Scenario: config reconfiguration reaches exactly the eight resolve_level rules
     câblage).
 
 Tasks:
+  [ ] #361-T5 Un `import "<clé>"` dont la clé est déclarée en `system_service` ou
+      `tenant_service` par le paquet n'est pas signalé comme import introuvable, avec ou
+      sans `exports::imports_dir()/<clé>.rhai`.
   [ ] Ajouter une couverture mappée aux scenarios pour les trous gelés ci-dessus : la branche
       vivante de premier niveau de `rhai/dead-code` (et l'ambition de corps de fonction
       derrière le test ignoré), les échelons 2–4 de l'échelle @resolve_import (l'entrée

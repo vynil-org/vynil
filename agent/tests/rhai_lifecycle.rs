@@ -207,3 +207,174 @@ fn service_delete_runs_without_error() {
 
     assert!(result.is_ok(), "delete::run() failed: {:?}", result.err());
 }
+
+// ===== exports publish dans la lane install (#361-T2) =====
+
+/// Écrit un `package.yaml` de fournisseur (type `type_`, clé `exports_key` optionnelle)
+/// dans `pkg_dir`, plus un `exports/a.hbs` brut, et rend les chemins.
+fn write_provider_package(pkg_dir: &std::path::Path, type_: &str, exports_key: Option<&str>) {
+    let exports = exports_key.map_or_else(String::new, |key| format!("exports:\n  key: {key}\n"));
+    std::fs::write(
+        pkg_dir.join("package.yaml"),
+        format!(
+            "apiVersion: vinyl.solidite.fr/v1beta1\nkind: Package\nmetadata:\n  name: provider\n  category: test\n  description: provider package\n  type: {type_}\n  features: []\nrequirements: []\n{exports}"
+        ),
+    )
+    .unwrap();
+    let exports_dir = pkg_dir.join("exports");
+    std::fs::create_dir(&exports_dir).unwrap();
+    std::fs::write(exports_dir.join("a.hbs"), "static-a").unwrap();
+}
+
+/// Relit l'export publié dans le mock d'instance et le dépaquette côté Rust.
+fn unpack_instance_exports(
+    script: &mut Script,
+    kind_fn: &str,
+    ns: &str,
+    name: &str,
+) -> common::exports::PublishedExports {
+    let published = script
+        .eval(&format!("{kind_fn}(\"{ns}\", \"{name}\").status.exports"))
+        .unwrap_or_else(|e| panic!("la publication doit exister dans le status: {e}"));
+    let value: serde_json::Value = rhai::serde::from_dynamic(&published).unwrap();
+    serde_json::from_value(value).unwrap()
+}
+
+/// Scenario "exports are published once the install has completed" (lane service) :
+/// un paquet avec un répertoire `exports` publie via `set_exports` après le hook
+/// `install_post` et avant `set_status_ready`.
+///
+/// Deux témoins, une levée : le module `install_post` livré en résolution lève si la
+/// publication a déjà eu lieu à son passage (publier après le hook). Le `instance` reçu
+/// par le hook est le handle relu **avant** la publication — son `status.exports` est
+/// toujours vide : la sentinelle relit donc l'instance dans le mock avant de vérifier
+/// `status.exports`. La close échoue sur son tag non-string et la publication doit déjà
+/// être dans le status (publier avant la close). Une close réussie n'est pas jouable
+/// sous le mock : `persist` remplace l'entrée en bloc (k8smock.sdd — « dernier document
+/// persisté gagne »), si bien que la close sur son handle périmé effacerait la
+/// publication intercalée ; en production `set_status_ready` est un patch de champ, sans
+/// cet effet.
+#[test]
+fn service_exports_are_published_once_the_install_has_completed() {
+    let pkg = tempfile::tempdir().unwrap();
+    write_provider_package(pkg.path(), "service", Some("auth"));
+    let scripts = tempfile::tempdir().unwrap();
+    std::fs::write(
+        scripts.path().join("install_post.rhai"),
+        "fn run(instance, context) {\n    let fresh = get_service_instance(instance.metadata.namespace, instance.metadata.name);\n    assert(fresh.status.exports == (), \"exports publiés trop tôt\");\n    context\n}\n",
+    )
+    .unwrap();
+
+    let instance_val = build_service_instance_mock("default", "test-app", "test", "provider");
+    let base = env!("CARGO_MANIFEST_DIR");
+    let (mut rhai, _created) = {
+        let created = Arc::new(Mutex::new(vec![]));
+        let script = Script::new_mock(
+            vec![
+                format!("{base}/scripts/service"),
+                format!("{base}/scripts/lib"),
+                scripts.path().to_string_lossy().into_owned(),
+            ],
+            vec![],
+            vec![instance_val],
+            created.clone(),
+        );
+        (script, created)
+    };
+
+    let result = rhai.eval(&format!(
+        r#"
+        let instance = get_service_instance("default", "test-app");
+        let context = #{{
+            package_dir: "{}",
+            namespace: #{{ use_backup: false }},
+            instance: #{{ requested: #{{}}, namespace: "default" }}
+        }};
+        import "install" as install;
+        install::run(instance, context);
+        true
+    "#,
+        pkg.path().display()
+    ));
+    let err = result.expect_err("la close sur un tag non-string doit interrompre l'install");
+    assert!(
+        !err.to_string().contains("trop tôt"),
+        "la publication doit suivre le hook install_post, qui l'a trouvée déjà faite: {err}"
+    );
+
+    let published = unpack_instance_exports(&mut rhai, "get_service_instance", "default", "test-app");
+    assert_eq!(published.key, "auth");
+    let files = common::exports::unpack(&published).unwrap();
+    assert_eq!(
+        files.get("a.hbs").map(String::as_str),
+        Some("static-a"),
+        "la publication précède la close : elle survit à l'échec de set_status_ready"
+    );
+}
+
+/// Scenario "exports are published once the install has completed" (lane tenant) :
+/// même contrat que la lane service, sur le jumeau tenant (même armement de témoins ; la
+/// sentinelle `install_post` relit l'instance via `get_tenant_instance`, le handle reçu
+/// étant lu avant la publication).
+#[test]
+fn tenant_exports_are_published_once_the_install_has_completed() {
+    let pkg = tempfile::tempdir().unwrap();
+    write_provider_package(pkg.path(), "tenant", Some("auth"));
+    let scripts = tempfile::tempdir().unwrap();
+    std::fs::write(
+        scripts.path().join("install_post.rhai"),
+        "fn run(instance, context) {\n    let fresh = get_tenant_instance(instance.metadata.namespace, instance.metadata.name);\n    assert(fresh.status.exports == (), \"exports publiés trop tôt\");\n    context\n}\n",
+    )
+    .unwrap();
+
+    let instance_val = {
+        let json = serde_json::json!({
+            "apiVersion": "vynil.solidite.fr/v1",
+            "kind": "TenantInstance",
+            "metadata": { "name": "provider-inst", "namespace": "prov-ns" },
+            "spec": { "package": "provider", "options": {} },
+            "status": {}
+        });
+        serde_json::from_str(&serde_json::to_string(&json).unwrap()).unwrap()
+    };
+    let base = env!("CARGO_MANIFEST_DIR");
+    let (mut rhai, _created) = {
+        let created = Arc::new(Mutex::new(vec![]));
+        let script = Script::new_mock(
+            vec![
+                format!("{base}/scripts/tenant"),
+                format!("{base}/scripts/lib"),
+                scripts.path().to_string_lossy().into_owned(),
+            ],
+            vec![],
+            vec![instance_val],
+            created.clone(),
+        );
+        (script, created)
+    };
+
+    let result = rhai.eval(&format!(
+        r#"
+        let instance = get_tenant_instance("prov-ns", "provider-inst");
+        let context = #{{
+            package_dir: "{}",
+            namespace: #{{ use_backup: false }},
+            instance: #{{ requested: #{{}}, namespace: "prov-ns" }}
+        }};
+        import "install" as install;
+        install::run(instance, context);
+        true
+    "#,
+        pkg.path().display()
+    ));
+    let err = result.expect_err("la close sur un tag non-string doit interrompre l'install");
+    assert!(
+        !err.to_string().contains("trop tôt"),
+        "la publication doit suivre le hook install_post, qui l'a trouvée déjà faite: {err}"
+    );
+
+    let published = unpack_instance_exports(&mut rhai, "get_tenant_instance", "prov-ns", "provider-inst");
+    assert_eq!(published.key, "auth");
+    let files = common::exports::unpack(&published).unwrap();
+    assert_eq!(files.get("a.hbs").map(String::as_str), Some("static-a"));
+}
