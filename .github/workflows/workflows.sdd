@@ -12,13 +12,15 @@ Purpose:
 
 Structure:
   ./test.yml: Ensemble de jobs de gate — test, fmt, clippy, parent manifests, specdd lint, coverage
-  ./agent.yml: Construit et publie l'image de l'agent sur tag
-  ./operator.yml: Construit et publie l'image de l'opérateur sur tag
-  ./server.yml: Construit et publie l'image du server sur tag
-  ./mcp.yml: Construit et publie l'image du serveur MCP sur tag
+  ./release.yml: Construit et publie sur tag les images agent, operator, server et MCP, puis les
+    paquets Vynil qui les consomment
   ./cli.yml: Construit et publie la release du plugin kubectl-vynil sur tag
   ./docker-agent-test.yml: Test fumée limité au build des Dockerfiles de l'agent, de l'opérateur et du MCP
   ./docs.yml: Contrôle de parité de la documentation anglais/français
+  ../scripts/publish-box.sh: Construit et pousse un paquet Vynil avec l'image agent de la même
+    version, appelé par release.yml
+  ../scripts/publish-box.test.sh: Tests du publieur avec un faux moteur de conteneur, appelés par
+    test.yml
   ../scripts/check-docs-parity.sh: Vérificateur de parité EN/FR appelé par docs.yml
   ../scripts/check-parent-manifests.sh: Vérificateur de synchronisation des `parent.toml` appelé
     par test.yml
@@ -31,6 +33,8 @@ Structure:
 Owns:
   ./*.yml
   ../scripts/check-docs-parity.sh
+  ../scripts/publish-box.sh
+  ../scripts/publish-box.test.sh
   ../scripts/check-parent-manifests.sh
   ../scripts/check-parent-manifests.test.sh
   ../scripts/check-crds.sh
@@ -46,6 +50,15 @@ Must:
     `specdd` installé à une version épinglée et sans script d'installation (`--ignore-scripts`).
   Publier les images uniquement sur `ghcr.io` (tags préfixés `ghcr.io/${{ github.repository }}-<crate>`,
     authentification `GITHUB_TOKEN`) pour `linux/amd64` et `linux/arm64` au push de tag.
+  Étiqueter images et paquets avec le nom du tag git sans son `v` initial : le bootstrap et les
+    manifestes désignent les images par la version nue (`0.8.0`, jamais `v0.8.0`).
+  Publier le paquet `/box/vynil` sur `ghcr.io/${{ github.repository }}` après le succès des images
+    agent, operator et server, et le paquet `/box/mcp` sur `ghcr.io/${{ github.repository }}/mcp`
+    après celui des images agent et MCP : une JukeBox prend un nouveau paquet d'elle-même, il ne
+    doit pas précéder ses images. Un dépôt par paquet, le même dépôt et la même version
+    s'écraseraient.
+  Construire chaque paquet avec l'image agent de la version publiée, `app_version` remplacée
+    par cette version dans une copie de la source.
   Épingler la toolchain Rust de chaque job de gate à celle de la CI de `vynil-core` (1.99.0).
   Construire le plugin pour `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, et
     `x86_64-pc-windows-msvc`, en limitant cargo à `kubectl-vynil/Cargo.toml`.
@@ -73,7 +86,9 @@ Must not:
   Se connecter à Docker Hub ni référencer le secret `DOCKERHUB_TOKEN` : Docker Hub est abandonné.
   Laisser un tag d'image sans préfixe de registry : sans `ghcr.io/` l'image part sur Docker Hub.
   Soumettre un changement ne touchant que la documentation aux jobs de build Rust.
-  Publier un tag mutable autre que `latest` et le tag `github.ref_name`.
+  Publier un tag mutable autre que `latest` et le tag de la version.
+  Passer le mot de passe du registre en argument de ligne de commande à la construction d'un
+    paquet : il est transmis par l'environnement.
 
 Depends on:
   /agent/Dockerfile.sdd
@@ -103,6 +118,18 @@ Tasks:
   [x] #3 Détecter un `parent.toml` désynchronisé (dépendance de workspace ajoutée au seul
     `/Cargo.toml`, qui cassait le build de l'image agent) et reconstruire les images quand
     leurs manifestes changent.
+
+Scenario: a package is published with the release version
+  Given une source de paquet et une version de release
+  When ../scripts/publish-box.sh s'exécute
+  Then l'image agent de cette version construit une copie de la source dont `app_version` est la
+    version, lisible par l'utilisateur de l'agent, vers le dépôt demandé
+  And la source du dépôt n'est pas modifiée
+
+Scenario: a failed push fails the job
+  Given un registre qui refuse la publication
+  When ../scripts/publish-box.sh s'exécute
+  Then il sort avec un code non nul
 
 Scenario: synchronized parent manifests pass
   Given des `parent.toml` identiques à la sortie des commandes `generate` de `/Cargo.toml`
