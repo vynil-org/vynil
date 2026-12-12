@@ -65,7 +65,9 @@ Accepts:
     `volumes` (ligne 38).
   helper contextuel — @selector_from_ctx(`this`, `comp="restore"`) (ligne 6), qui ne lit que
     `instance.selector`.
-  Zéro @if, zéro @each, zéro sous-partial, zéro accès env/fichier/cluster à l'intérieur du
+  métadonnées supplémentaires — `pod_annotations`, `pod_labels`, filtrées par
+    ./../scripts/lib/backup_context.sdd ; absentes ou vides, rien n'est ajouté.
+  Zéro sous-partial, zéro accès env/fichier/cluster à l'intérieur du
     fichier.
 
 Returns:
@@ -110,8 +112,10 @@ Must:
   Rendre exactement deux clés top-level — `metadata` et `spec` — et aucune `apiVersion` ni
     `kind` : le rendu n'est pas une ressource, c'est la valeur de `template:` d'un `Job`.
   Écrire `metadata` avec la seule annotation `mayfly.cloud.namecheap.com/expire: 120h` en dur
-    et des labels = @json_to_str de @selector_from_ctx(`this`, `comp="restore"`) — soit le
+    et des labels = @selector_from_ctx(`this`, `comp="restore"`) en mapping bloc — soit le
     contenu de `instance.selector` plus `app.kubernetes.io/component: restore`.
+  Ajouter chaque entrée de `pod_annotations` aux annotations et de `pod_labels` aux labels du
+    pod, clé et valeur sérialisées en chaînes (#366).
   Rendre un conteneur unique nommé `restore` : `image` = `agent_image`, `imagePullPolicy`
     `IfNotPresent`, args = le couple figé (`instance.package.type` puis `restore`) — couplé à
     l'`ENTRYPOINT` `agent`, le pod exécute donc `agent service restore` ou
@@ -191,6 +195,13 @@ Scenario: Rendu standard dans un Job d init service
     `vynil-backup`
   And `env`, `envFrom`, `volumeMounts` et `volumes` sont les listes bctx reconstruites à
     l'identique
+
+Scenario: métadonnées de pod supplémentaires
+  Given `pod_annotations` avec `vault.security.banzaicloud.io/vault-role` et `pod_labels` avec
+    `team`
+  When ./init_job.yaml.hbs est rendu
+  Then le pod template porte ces entrées en plus de l'annotation expire et des labels de
+    sélection
 
 Scenario: Pod rendu pour un tenant
   Given la même carte mais `instance.package.type` `tenant`

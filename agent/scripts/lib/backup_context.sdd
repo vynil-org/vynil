@@ -140,6 +140,21 @@ Handles:
     `/backup` ; les PVC se montent dans `/backup/${name}`, les secrets dans `/secrets/${name}`.
 
 Must:
+  Dans @run, poser TOUJOURS `pod_annotations` et `pod_labels` (cartes, `#{}` par défaut), lues
+    de `context.cluster.backup.podAnnotations` / `.podLabels` — la clé `backup` de `agent.yaml`
+    (#366), valable pour tout le cluster. Chaque valeur (convertie en chaîne) est un template
+    Handlebars, rendu par @new_hbs / @render_from avec le `context` complet de l'instance, une
+    fois celui-ci construit ; les clés restent littérales et le résultat n'est pas ré-interprété.
+    Une valeur rendue vide est omise (conditions `{{#if}}`). Un rendu en échec (variable
+    absente en mode strict, template invalide) lève une erreur qui nomme la section
+    (`podAnnotations` / `podLabels`) et la clé. Les clés réservées sont retirées AVANT le
+    rendu. Un `backup`, `podAnnotations` ou `podLabels` qui n'est pas
+    une carte est ignoré avec un @log_warn.
+  Ne jamais laisser cette configuration écraser les métadonnées posées par vynil : retirer de
+    `pod_annotations` les clés `mayfly.cloud.namecheap.com/expire` et
+    `cluster-autoscaler.kubernetes.io/safe-to-evict-local-volumes`, et de `pod_labels` les
+    clés de `instance.selector` et `app.kubernetes.io/component` (sélection et affinity en
+    dépendent).
   Les envs de listes `DEPLOYMENT_LIST`, `STATEFULSET_LIST`, `PG_LIST`, `MYSQL_LIST`, `MONGO_LIST`,
     `REDIS_LIST`, `SECRET_LIST` ne sont émis QUE quand non vides, joints séparés par espaces
     via l'idiome @reduce seedé par `()` — les listes vides n'émettent aucun nom d'env.
@@ -221,6 +236,36 @@ Scenario: run secret and PVC mounting split by lane
   And `envs` contient `secret_${name}_target` avec le nom brut du vital et `SECRET_LIST`
     avec ce nom, tandis que `RESTIC_SNAPSHOT` est absent et que `has_files` reflète le
     scan des scripts
+
+Scenario: métadonnées de pod venues d'agent.yaml
+  Given `context.cluster.backup` porte des `podAnnotations` et `podLabels`, dont une valeur
+    booléenne, une clé d'annotation réservée et la clé `app.kubernetes.io/component`
+  When @run s'exécute
+  Then `pod_annotations` et `pod_labels` reprennent les entrées en chaînes, sans les clés
+    réservées
+
+Scenario: valeurs interprétées avec le contexte de l'instance
+  Given des valeurs `{{instance.appslug}}`, `{{extra.vault_role}}` et
+    `{{#if tenant}}{{tenant.name}}{{else}}{{instance.namespace}}{{/if}}-vault-ca`
+  When @run s'exécute
+  Then `pod_annotations` et `pod_labels` portent les valeurs rendues, avec le repli pris quand
+    `tenant` est absent
+
+Scenario: valeur rendue vide omise
+  Given une valeur `{{#if extra.vault_role}}{{extra.vault_role}}{{/if}}` et `context.extra` sans
+    cette clé
+  When @run s'exécute
+  Then l'entrée n'apparaît pas
+
+Scenario: variable absente sans repli
+  Given une annotation `vault-addr` valant `{{extra.vault_addr}}` et `context.extra` à `()`
+  When @run s'exécute
+  Then @run lève une erreur qui nomme `podAnnotations` et `vault-addr`
+
+Scenario: aucune configuration de métadonnées de pod
+  Given `context.cluster` sans clé `backup`
+  When @run s'exécute
+  Then `pod_annotations` et `pod_labels` valent `#{}`
 
 Scenario: run init-from overrides
   Given le même avec `use_init_from` true et `instance.spec.initFrom` portant

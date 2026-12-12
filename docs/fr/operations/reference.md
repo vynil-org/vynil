@@ -22,6 +22,44 @@ Voir les flags équivalents dans la [Référence CLI](../cli.md) : `NAMESPACE`, 
 `CONFIG_DIR`, `CONTROLLER_VALUES`, `AGENT_IMAGE`, `TAG`, `LOG_LEVEL`, `SIGNING_KEY`,
 `JUNIT_OUTPUT_FILENAME`, `TEMPLATE_OUTPUT_FILENAME`, `TESTSETS_DIRECTORY`, `TEST_NAME`.
 
+## Configuration du cluster (agent.yaml)
+
+`agent.yaml` est une clé de la ConfigMap `vynil` du namespace système de Vynil (`vynil-system` par défaut). Elle vaut pour toutes les
+instances du cluster.
+
+`backup.podAnnotations` et `backup.podLabels` ajoutent des métadonnées aux pods de backup
+(CronJob et Job manuel) et au pod de restore `initFrom` :
+
+```yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: vynil
+  namespace: vynil-system
+data:
+  agent.yaml: |
+    backup:
+      podAnnotations:
+        vault.security.banzaicloud.io/vault-addr: "{{extra.vault_addr}}"
+        vault.security.banzaicloud.io/vault-role: "{{instance.appslug}}"
+        vault.security.banzaicloud.io/vault-tls-secret: "{{#if tenant}}{{tenant.name}}{{else}}{{instance.namespace}}{{/if}}-vault-ca"
+      podLabels:
+        app.example.com/instance: "{{instance.appslug}}"
+```
+
+- Les valeurs sont des templates Handlebars rendus avec le contexte de l'instance ; les clés
+  sont littérales.
+- `extra` est le résultat d'un script `context_extra.rhai` : celui du paquet, sinon celui posé
+  comme clé de la ConfigMap `vynil`. Le script d'un paquet masque le script global (ils ne sont
+  pas fusionnés).
+- `tenant` n'existe pas pour les paquets service : prévoir un repli avec `{{#if tenant}}`.
+- Une valeur rendue vide est omise. Une variable absente est une erreur : protéger les valeurs
+  optionnelles avec `{{#if ...}}`.
+- Les clés posées par vynil ne peuvent pas être écrasées (`mayfly.cloud.namecheap.com/expire`,
+  `cluster-autoscaler.kubernetes.io/safe-to-evict-local-volumes`,
+  `app.kubernetes.io/component` et les labels du sélecteur de l'instance).
+- La modification s'applique au prochain rendu de l'instance.
+
 ## Métriques Prometheus
 
 Exposées sur `GET /metrics` (port 9000, format OpenMetrics). Quatre registres (JukeBox,

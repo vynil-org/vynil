@@ -3,7 +3,20 @@
 metadata:
   annotations:
     mayfly.cloud.namecheap.com/expire: 120h
-  labels: {{json_to_str (selector_from_ctx this comp="restore")}}
+{{#if pod_annotations}}
+{{#each pod_annotations}}
+    {{json_to_str @key}}: {{json_to_str this}}
+{{/each}}
+{{/if}}
+  labels:
+{{#each (selector_from_ctx this comp="restore")}}
+    {{json_to_str @key}}: {{json_to_str this}}
+{{/each}}
+{{#if pod_labels}}
+{{#each pod_labels}}
+    {{json_to_str @key}}: {{json_to_str this}}
+{{/each}}
+{{/if}}
 spec:
   containers:
   - name: restore
