@@ -465,6 +465,9 @@ Scenario: mocked instance keeps its published exports
   Given un mock d'instance
   When `set_exports` puis `clear_exports` sont appelés
   Then `status.exports` porte la carte puis disparaît
+  Et `set_exports` refuse, comme le wrapper réel, toute valeur qui n'est pas une carte
+    `#{key, hash, content}` de chaînes
+  Et le test passe par le moteur Rhai, pour verrouiller l'enregistrement des fonctions
 
 Example:
   entrée de base : `{"kind": "ServiceInstance", "metadata": {"name": "web", "namespace": "app"}}`

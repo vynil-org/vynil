@@ -510,3 +510,5 @@ Scenario: clearing exports sends an explicit null
   Given une instance avec `status.exports`
   When `clear_exports` patche le statut
   Then le corps du patch porte `"exports": null`
+  Le test exerce le corps réel de `clear_exports` (et de `set_exports`) : celui-ci est extrait
+    dans une fonction privée recevant le client, appelée par la méthode publique.

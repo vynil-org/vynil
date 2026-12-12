@@ -20,6 +20,7 @@ Exposes:
   `PublishedExports { key: String, hash: String, content: String }` — Serialize, Deserialize,
     Clone, Debug, PartialEq, JsonSchema, `camelCase`.
   `EXPORTS_MAX_SIZE: usize = 262_144` — longueur maximale de `content`.
+  `EXPORTS_MAX_DECOMPRESSED: usize = 4_194_304` — taille maximale du JSON décompressé.
   `RESERVED_KEYS: &[&str]`
   `SourceFile { name: String, templated: bool, content: String }`
   `Scope { Tenant, System }`, `ConsumerKind { Tenant, Service, System }`
@@ -49,7 +50,7 @@ Must:
     `agent/scripts/**/*.rhai`. Un test parcourt ce répertoire et échoue sur tout basename
     conforme au motif de clé mais absent de la liste.
   Un nom de fichier publié est soit `module.rhai`, soit `<nom>.hbs` avec `<nom>` conforme à
-    `^[A-Za-z0-9_-]+$`.
+    `^[A-Za-z0-9_-]{1,100}$` : un nom accepté doit pouvoir être écrit sur disque.
   `read_source_dir` lit un répertoire plat et mappe : `module.rhai` → (`module.rhai`,
     non templaté), `module.rhai.hbs` → (`module.rhai`, templaté), `<nom>.hbs` → (`<nom>.hbs`,
     non templaté), `<nom>.hbs.hbs` → (`<nom>.hbs`, templaté). Le résultat est trié par `name`.
@@ -64,10 +65,18 @@ Must:
     `hash` est le sha256 hexadécimal de ce JSON avant compression (indépendant de gzip).
     Un `content` plus long que `EXPORTS_MAX_SIZE` est une erreur qui donne la taille et le
     plafond.
+  `pack` refuse aussi un JSON plus long que `EXPORTS_MAX_DECOMPRESSED` : rien de publiable
+    n'est illisible.
+  `unpack` refuse avant tout décodage un `content` plus long que `EXPORTS_MAX_SIZE`, et ne
+    décompresse jamais plus de `EXPORTS_MAX_DECOMPRESSED` octets (lecture bornée, pas de
+    contrôle après coup) : le `status` est non fiable et l'agent ne doit pas tomber en OOM.
   `unpack` revalide la clé et chaque nom après décodage : un `status` est une entrée non
     fiable, aucun nom ne peut sortir du répertoire cible.
   `write_imports` écrit `module.rhai` sous `<dir>/<clé>.rhai` et chaque `<nom>.hbs` sous
-    `<dir>/<clé>/<nom>.hbs`, en créant les répertoires.
+    `<dir>/<clé>/<nom>.hbs`, en créant les répertoires. Après un `unpack` réussi et avant
+    d'écrire, elle retire `<dir>/<clé>.rhai` et `<dir>/<clé>` : un export supprimé par le
+    fournisseur ne survit pas. Un lien symbolique à l'un de ces emplacements est retiré
+    lui-même, jamais suivi.
   `declared_services` retient `TenantService` (scope Tenant) et `SystemService` (scope
     System) des deux listes, dédoublonnés sur (clé, scope), et ignore toute autre variante.
   `resolve` reproduit la mécanique des services du contexte de rendu (/agent/scripts/lib/build_context.rhai
@@ -145,6 +154,25 @@ Scenario: dedicated service of another tenant is skipped
 Scenario: first provider without exports resolves nothing
   Given un premier fournisseur du service `auth` sans `status.exports`, un second avec
   Then `resolve` ne rend rien pour `auth`
+
+Scenario: oversize or bomb status entry is refused
+  Given un `content` plus long que le plafond, ou un `content` court qui se décompresse au
+    delà d'`EXPORTS_MAX_DECOMPRESSED`
+  Then `unpack` lève
+
+Scenario: rewriting a key drops the previous exports
+  Given `write_imports` avec `module.rhai` et `old.hbs`, puis avec `new.hbs` seul
+  Then ni `<clé>.rhai` ni `<clé>/old.hbs` ne subsistent
+
+Scenario: symlink in the imports directory is not followed
+  Given `<dir>/<clé>.rhai` lien symbolique vers un fichier extérieur
+  When `write_imports` s'exécute
+  Then le fichier extérieur est inchangé et `<dir>/<clé>.rhai` est un fichier régulier
+
+Scenario: a module pre-template is checked as Handlebars
+  Given un `module.rhai.hbs` contenant `<p>{{ n }}</p>` (Rhai invalide), puis un autre au
+    Handlebars non fermé
+  Then `validate_source` accepte le premier et refuse le second
 
 Tasks:
   [ ] #361-T1 Créer ./exports.rs : types, `imports_dir`, `validate_key`, `read_source_dir`,
