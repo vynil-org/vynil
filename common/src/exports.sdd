@@ -175,7 +175,7 @@ Scenario: a module pre-template is checked as Handlebars
   Then `validate_source` accepte le premier et refuse le second
 
 Tasks:
-  [ ] #361-T1 Créer ./exports.rs : types, `imports_dir`, `validate_key`, `read_source_dir`,
+  [x] #361-T1 Créer ./exports.rs : types, `imports_dir`, `validate_key`, `read_source_dir`,
       `validate_source`,
       `pack`, `unpack`, `write_imports` et leurs bindings ; `pub mod exports;` dans ./lib.rs ;
       appel d'`exports_rhai_register` dans `Script::new_core` (./rhaihandler.rs).

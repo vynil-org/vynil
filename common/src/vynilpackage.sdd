@@ -308,7 +308,7 @@ Handles:
     chaîne d'erreur Rhai, perdant son identité de variante côté script.
 
 Tasks:
-  [ ] #361-T1 Ajouter à @VynilPackageSource le champ `exports: Option<VynilPackageExports>`
+  [x] #361-T1 Ajouter à @VynilPackageSource le champ `exports: Option<VynilPackageExports>`
       (`VynilPackageExports { key: String }`), absent par défaut, et le getter Rhai
       `get_exports_key()` rendant la clé ou `""`. Le champ reste hors de @VynilPackage et des
       annotations OCI : l'opérateur déduit la consommation des requirements et

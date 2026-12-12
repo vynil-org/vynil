@@ -312,7 +312,7 @@ Handles:
     conservé entier.
 
 Tasks:
-  [ ] #361-T1 Ajouter pour `ServiceInstance` et `TenantInstance` (pas `SystemInstance`)
+  [x] #361-T1 Ajouter pour `ServiceInstance` et `TenantInstance` (pas `SystemInstance`)
       `set_exports(PublishedExports)` — patch de statut `{"exports": …}` — et
       `clear_exports()` — patch `{"exports": null}` —, avec leurs wrappers Rhai
       `set_exports(map)` et `clear_exports()`, sur le modèle de `set_services`.

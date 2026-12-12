@@ -730,6 +730,7 @@ mod tests {
                 others: None,
                 posts: None,
                 services: None,
+                exports: None,
             }),
         }
     }

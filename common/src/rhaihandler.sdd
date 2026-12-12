@@ -254,7 +254,7 @@ Handles:
     couche mock (./k8smock.sdd), pas une absence de fonction.
 
 Tasks:
-  [ ] #361-T1 `new_core` appelle `exports_rhai_register` (./exports.sdd).
+  [x] #361-T1 `new_core` appelle `exports_rhai_register` (./exports.sdd).
   [ ] #361-T3 `new_core` ajoute `exports::imports_dir()` en dernière position de
       `resolver_path`, pour les quatre constructeurs : `import "<clé>" as x;` trouve le module
       importé, et les scripts du paquet, de config, d'action et de lib gardent la priorité.

@@ -576,6 +576,24 @@ spec:
                 description: Options digests
                 nullable: true
                 type: string
+              exports:
+                description: Exports published for inter-package consumption (#361); ignored by `have_child`
+                nullable: true
+                properties:
+                  content:
+                    description: 'JSON de la carte `{nom: contenu}`, compressé et encodé par le codec de ./tools.sdd.'
+                    type: string
+                  hash:
+                    description: Sha256 hexadécimal du JSON des fichiers avant compression (indépendant de gzip).
+                    type: string
+                  key:
+                    description: Clé `exports` du package du fournisseur.
+                    type: string
+                required:
+                - content
+                - hash
+                - key
+                type: object
               others:
                 description: List of other children
                 items:
@@ -936,6 +954,24 @@ spec:
                 description: Options digests
                 nullable: true
                 type: string
+              exports:
+                description: Exports published for inter-package consumption (#361); ignored by `have_child`
+                nullable: true
+                properties:
+                  content:
+                    description: 'JSON de la carte `{nom: contenu}`, compressé et encodé par le codec de ./tools.sdd.'
+                    type: string
+                  hash:
+                    description: Sha256 hexadécimal du JSON des fichiers avant compression (indépendant de gzip).
+                    type: string
+                  key:
+                    description: Clé `exports` du package du fournisseur.
+                    type: string
+                required:
+                - content
+                - hash
+                - key
+                type: object
               others:
                 description: List of other children
                 items:

@@ -335,7 +335,7 @@ Handles:
     et lectures de services portés par les macros partent d'ensembles vides.
 
 Tasks:
-  [ ] #361-T1 Ajouter à la struct de statut `exports: Option<crate::exports::PublishedExports>`
+  [x] #361-T1 Ajouter à la struct de statut `exports: Option<crate::exports::PublishedExports>`
       (./exports.sdd), distinct de `services`. @have_child l'ignore : des exports publiés ne
       bloquent pas la désinstallation. Aucun contexte de rendu ne reprend ce champ.
   [x] #0 Les cinq @tests du fichier couvrent les blocs Scenario ci-dessous pour la forme

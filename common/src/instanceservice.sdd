@@ -295,7 +295,7 @@ Handles:
     possédés par les expansions selon ./instance_macros.sdd.
 
 Tasks:
-  [ ] #361-T1 Ajouter à la struct de statut `exports: Option<crate::exports::PublishedExports>`
+  [x] #361-T1 Ajouter à la struct de statut `exports: Option<crate::exports::PublishedExports>`
       (./exports.sdd), distinct de `services`. @have_child l'ignore : des exports publiés ne
       bloquent pas la désinstallation. Aucun contexte de rendu ne reprend ce champ.
   [ ] Aucun module @tests in-file n'existe, donc aucun des Scenarios ci-dessous n'a encore de

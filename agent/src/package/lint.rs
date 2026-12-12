@@ -596,6 +596,7 @@ mod tests {
             images: None,
             resources: None,
             value_script: None,
+            exports: None,
         }
     }
 

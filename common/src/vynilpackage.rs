@@ -567,6 +567,14 @@ pub struct Resource {
     pub scaler: Option<ResourceScaler>,
 }
 
+/// Section `exports` d'un package source : la clé que ses consommateurs déclarent en
+/// `system_service` ou `tenant_service` (./exports.sdd).
+#[derive(Deserialize, Serialize, Clone, Debug)]
+pub struct VynilPackageExports {
+    /// Clé d'exports du package, conforme au motif de validation de ./exports.sdd.
+    pub key: String,
+}
+
 /// Vynil Package in the sources
 #[allow(non_snake_case)]
 #[derive(Deserialize, Serialize, Clone, Debug)]
@@ -588,6 +596,10 @@ pub struct VynilPackageSource {
     pub resources: Option<BTreeMap<String, Resource>>,
     /// A rhai script that produce a map to be added in the package values
     pub value_script: Option<String>,
+    /// Exports published by this package (absent by default; stays out of `VynilPackage`
+    /// and the OCI annotations — #361)
+    #[serde(default)]
+    pub exports: Option<VynilPackageExports>,
 }
 impl VynilPackageSource {
     ///
@@ -711,6 +723,15 @@ impl VynilPackageSource {
         }
         Ok(())
     }
+
+    /// Exports key declared by this package source, or `""` when the package declares
+    /// no `exports` section (#361).
+    #[must_use]
+    pub fn get_exports_key(&self) -> String {
+        self.exports
+            .as_ref()
+            .map_or_else(String::new, |exports| exports.key.clone())
+    }
 }
 
 ///
@@ -743,7 +764,8 @@ pub fn package_rhai_register(engine: &mut Engine) {
         .register_get("options", VynilPackageSource::get_options)
         .register_get("value_script", VynilPackageSource::get_value_script)
         .register_get("images", VynilPackageSource::get_images)
-        .register_get("resources", VynilPackageSource::get_resources);
+        .register_get("resources", VynilPackageSource::get_resources)
+        .register_fn("get_exports_key", VynilPackageSource::get_exports_key);
 }
 
 #[cfg(test)]
@@ -800,6 +822,22 @@ requirements: []
         let pkg = read_package_yaml(&p).unwrap();
         assert!(matches!(pkg.metadata.usage, VynilPackageType::Service));
         std::fs::remove_file(p).ok();
+    }
+
+    // ── Scenario (vynilpackage.sdd): package source declares its exports key ─
+
+    #[test]
+    fn package_source_declares_its_exports_key() {
+        let with_exports = write_temp_yaml(&format!("{MINIMAL_YAML}exports:\n  key: auth\n"), "exports-key");
+        let pkg = read_package_yaml(&with_exports).unwrap();
+        assert_eq!(pkg.get_exports_key(), "auth");
+        std::fs::remove_file(&with_exports).ok();
+
+        // Sans section `exports`, le getter rend la chaîne vide.
+        let without_exports = write_temp_yaml(MINIMAL_YAML, "no-exports-key");
+        let pkg = read_package_yaml(&without_exports).unwrap();
+        assert_eq!(pkg.get_exports_key(), "");
+        std::fs::remove_file(&without_exports).ok();
     }
 
     // ── Requirement enum variants ─────────────────────────────────────────────

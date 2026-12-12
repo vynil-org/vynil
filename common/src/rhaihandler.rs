@@ -1,5 +1,6 @@
 use crate::{
     context,
+    exports::exports_rhai_register,
     handlebarshandler::handlebars_rhai_register,
     httphandler::http_rhai_register,
     httpmock::{HttpMockItem, httpmock_rhai_register},
@@ -105,6 +106,7 @@ impl Script {
         yaml_ordered_rhai_register(&mut script.engine);
         package_rhai_register(&mut script.engine);
         handlebars_rhai_register(&mut script.engine);
+        exports_rhai_register(&mut script.engine);
         script
     }
 

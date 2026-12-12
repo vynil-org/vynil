@@ -246,7 +246,7 @@ Handles:
   Mutex de base empoisonné — @std::sync::PoisonError::into_inner réutilise l'état interne.
 
 Tasks:
-  [ ] #361-T1 Ajouter à @K8sInstanceMock `set_exports(map)` et `clear_exports()`, qui
+  [x] #361-T1 Ajouter à @K8sInstanceMock `set_exports(map)` et `clear_exports()`, qui
       écrivent et retirent `status.exports` de l'objet mocké.
   [ ] #304 Établir la cause de la régression de `agent package test` 0.7.11 sur `dev/plane`
       (dépôt `kydah/box`, test `full`) AVANT tout code : 14 assertions passaient en 0.7.10, aucune en
