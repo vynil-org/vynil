@@ -2,7 +2,7 @@ Spec: HandlebarsHandler
 
 Purpose:
   Possède le moteur Handlebars de la couche Vynil : le newtype @HandleBars sur
-    @vynil_core::hbs::HandleBars qui enregistre les neuf Vynil contextual helpers
+    @vynil_core::hbs::HandleBars qui enregistre les dix Vynil contextual helpers
     (sélecteurs/labels de contexte, sondes de CRD et de services publiés, références
     d'image et cartes de ressources k8s construites par script, et les helpers de
     récursion imbriqués `render_template` / `render_file`) par-dessus la surface core
@@ -110,7 +110,7 @@ Must:
     ni aucune autre clé pairwise du bloc de ressource nommé.
   @render_template (la @render_template struct sous le nom enregistré
     `render_template`) prend `template`: @String et @data: @Value, construit un tout
-    nouveau @HandleBars::new() par appel — le moteur imbriqué voit donc les neuf
+    nouveau @HandleBars::new() par appel — le moteur imbriqué voit donc les dix
     contextual helpers — et sur tout @vynil_core::Error interne loggue @tracing::warn!
     et sort la chaîne vide ; parce que le moteur imbriqué repart d'une base core-only
     plus les contextual helpers, toute référence `{{> partial}}` ou registered-template
@@ -150,7 +150,7 @@ Must:
     sans consulter aucun moteur — `inline` est répondu native alors que ce nom est
     enregistré comme decorator et qu'une lookup helper échoue, et des noms exclus du
     build par des Cargo features répondraient quand même native.
-  Les neuf noms enregistrés sont disjoints du set de built-in helpers handlebars `6.4.2`
+  Les dix noms enregistrés sont disjoints du set de built-in helpers handlebars `6.4.2`
     (`if`, `unless`, `each`, `with`, `lookup`, `raw`, `log`, `eq`, `ne`, `gt`,
     `gte`, `lt`, `lte`, `and`, `or`, `not`, `len`, the case helpers) et de la
     surface de helpers misc/core, donc @HandleBars::new n'enregistre rien par-dessus ce qu'une
@@ -212,9 +212,9 @@ Depends on:
 
 Exposes:
   @VYNIL_HBS_HELPERS — `pub const VYNIL_HBS_HELPERS: &[&str]` qui détient exactement les
-    neuf noms enregistrés dans l'ordre : `selector_from_ctx`, `labels_from_ctx`,
+    dix noms enregistrés dans l'ordre : `selector_from_ctx`, `labels_from_ctx`,
     `ctx_have_crd`, `have_system_service`, `have_tenant_service`, `image_from_ctx`,
-    `resources_from_ctx`, `render_template`, `render_file` ; la documentation le positionne
+    `resources_from_ctx`, `render_template`, `render_file`, `vynil_lit` ; la documentation le positionne
     comme l'addition par-dessus @vynil_core::hbs::CORE_HBS_HELPERS.
   @HandleBars::new_restricted — `#[must_use] pub fn new_restricted() -> @HandleBars<'static>` ;
     le moteur de @HandleBars::new privé de tout helper qui touche l'hôte (voir la `Must`).
@@ -321,6 +321,26 @@ Handles:
     helper précédent de même nom de la couche qu'il shadowe, silencieusement.
 
 Tasks:
+  [x] #361-T2b Échappement des pré-templates d'exports (le texte publié est réévalué par le
+      consommateur, les valeurs du fournisseur ne doivent pas devenir du code) :
+      - un helper natif `vynil_lit "<base64>"`, enregistré par @HandleBars::new et listé dans
+        `VYNIL_HBS_HELPERS`, rend le texte décodé ;
+      - `escape_for_template()` : la fonction d'échappement de ce moteur traite chaque valeur
+        substituée par `{{x}}` ligne par ligne. Une ligne contenant `{`, `\`, `"`, `'`, le
+        backtick ou `$` est remplacée en entier par `{{vynil_lit "<base64 de la ligne>"}}` ;
+        les autres lignes et les fins de ligne restent brutes, pour que l'indentation des
+        partials s'applique et que la taille du rendu reste linéaire. Une valeur multiligne
+        republiée dans une chaîne `"…"` d'un module échoue à la publication, sans exécution ;
+      - `escape_for_module()` : elle remplace `\` par `\\`, `"` par `\"`, `{` par `\x7B` (un
+        `$` littéral du template devant la valeur ne doit pas ouvrir une interpolation), le
+        backtick par `\x60`, `$` par `\x24`, saut de ligne par `\n`, retour chariot par `\r` ; `'` reste
+        tel quel (Rhai refuse `\'`). La valeur ne ressort à l'octet que dans une chaîne entre
+        guillemets doubles ; une chaîne backtick, brute, garde les séquences littérales sans
+        rien interpoler. Une substitution hors chaîne, dans une chaîne brute `#"…"#` ou dans
+        un commentaire n'est pas protégée. Ne passent pas non plus par cet échappement : `{{{x}}}`
+        et les helpers de bloc qui écrivent directement (`to_json`, `from_json`, `jsonnet`) ;
+      - les deux sont exposées à Rhai sur le type `HandleBars` ; un moteur sur lequel elles
+        ne sont pas appelées ne change pas. `{{{x}}}` reste brut.
   [ ] #361-T3 Ajouter `HandleBars::register_imports(dir)` : pour chaque sous-répertoire
       `<clé>` de `dir`, enregistrer chaque `<nom>.hbs` sous le nom `<clé>/<nom>` ; `dir`
       absent ne fait rien ; un fichier qui ne compile pas est journalisé en warning et
@@ -405,6 +425,35 @@ Scenario: imported partials are prefixed by their key
   Given `dir/auth/sso.hbs`
   When `register_imports(dir)` puis un rendu de `{{> auth/sso path="/cb"}}`
   Then le partial rend avec son paramètre et le contexte de l'appelant
+
+Scenario: every escaped character is individually locked
+  Given pour chacun des caractères traités une valeur qui ne contient que lui
+  Then la sortie de chaque moteur échappant est exactement la forme encodée attendue
+
+Scenario: a literal dollar before a value never interpolates
+  Given un module `cost=${{v}}` en backtick et une valeur `{pwn()}`
+  Then l'évaluation n'appelle rien
+
+Scenario: an export included by another provider stays inert
+  Given l'export publié par A (valeur avec backtick et `${pwn()}`) inclus
+    par B dans un `module.rhai.hbs`, en chaîne backtick puis entre guillemets doubles
+  Then rien n'est évalué, et la forme entre guillemets doubles rend la valeur à l'octet
+
+Scenario: multiline values keep the partial indentation
+  Given un partial indenté substituant une valeur multiligne avec et sans caractère traité
+  When le pré-template est rendu puis re-rendu chez le consommateur
+  Then chaque ligne garde l'indentation du partial
+
+Scenario: an escaped value cannot open an expression in the consumer
+  Given un moteur `escape_for_template` et une valeur `{{env_var "HOME"}}\{{x}}"'`
+  When le texte produit par `v={{val}}` est re-rendu par un `HandleBars::new()`
+  Then le résultat est `v=` suivi de la valeur à l'octet, sans aucune évaluation
+
+Scenario: an escaped value cannot break out of a rhai string
+  Given un moteur `escape_for_module` et une valeur contenant `"`, `'`, backtick, `${`,
+    antislash et saut de ligne
+  When le module `let a = "{{val}}"; let b = `{{val}}`;` est évalué
+  Then `a` égale la valeur et `b` n'interpole rien
 
 Example:
   sonde wire selector : `{{json_to_str (selector_from_ctx this comp="c1")}}` sur

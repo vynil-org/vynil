@@ -329,10 +329,10 @@ mod tests {
         s.ctx.set_or_push("input_yaml", Dynamic::from(String::new()));
         let result = s
             .eval(
-                r#"
+                r"
             let doc = yaml_decode_ordered(input_yaml);
             [doc.is_empty(), doc.len()]
-        "#,
+        ",
             )
             .unwrap();
 

@@ -4956,3 +4956,172 @@ fn a_failing_pre_template_keeps_the_previous_publication() {
         );
     }
 }
+
+// ===== exports.rhai — échappement des pré-templates (#361-T2b) =====
+
+/// Monte un script mocké avec une instance fournisseur `provider-inst` et publie
+/// les exports du paquet `package_dir` avec le contexte
+/// `#{ package_dir, <extra> }` (`extra` en syntaxe Rhai, champs en plus).
+fn publish_provider_exports(package_dir: &str, extra: &str) -> Script {
+    let instance_val = dynamic_from_json(serde_json::json!({
+        "apiVersion": "vynil.solidite.fr/v1",
+        "kind": "ServiceInstance",
+        "metadata": { "name": "provider-inst", "namespace": "prov-ns" },
+        "spec": { "category": "test", "package": "provider", "options": {} },
+        "status": {}
+    }));
+    let (mut rhai, _created) = make_lib_script_with_k8s(vec![instance_val]);
+    let _ = rhai
+        .eval(&format!(
+            r#"
+        import "exports" as exports_lib;
+        let instance = get_service_instance("prov-ns", "provider-inst");
+        let context = #{{
+            package_dir: "{package_dir}",
+            {extra}
+        }};
+        exports_lib::publish(instance, context);
+        true
+    "#
+        ))
+        .expect("publish doit réussir");
+    rhai
+}
+
+/// Côté consommateur : re-rend un export `.hbs` publié sur un moteur vierge.
+fn consumer_render(script: &mut Script, content: &str) -> String {
+    script
+        .eval(&format!(
+            "new_hbs().render_from({}, #{{}})",
+            serde_json::to_string(content).unwrap()
+        ))
+        .expect("le re-rendu consommateur doit réussir")
+        .to_string()
+}
+
+#[test]
+fn provider_option_values_cannot_inject_code_into_consumers() {
+    // Scenario "provider option values cannot inject code into consumers" :
+    // un `a.hbs.hbs` et un `module.rhai.hbs` substituant une option valant
+    // `"; {{env_var "HOME"}} ${1+1}` ; publiés puis re-rendus / évalués comme
+    // chez un consommateur, la valeur doit ressortir à l'octet, sans évaluation.
+    let value = r#""; {{env_var "HOME"}} ${1+1}"#;
+    let pkg = tempfile::tempdir().unwrap();
+    let exports_dir = pkg.path().join("exports");
+    std::fs::create_dir(&exports_dir).unwrap();
+    std::fs::write(exports_dir.join("a.hbs.hbs"), "v={{option}}").unwrap();
+    std::fs::write(
+        exports_dir.join("module.rhai.hbs"),
+        "let secret = \"{{option}}\";\nsecret",
+    )
+    .unwrap();
+    let package_dir = write_provider_package_yaml(pkg.path(), "service", Some("auth"));
+
+    let option = serde_json::to_string(value).unwrap();
+    let mut rhai = publish_provider_exports(&package_dir, &format!("option: {option}"));
+    let (_published, files) = unpack_published(&mut rhai, "prov-ns", "provider-inst");
+
+    let rendered_a = files.get("a.hbs").expect("a.hbs publié");
+    let out = consumer_render(&mut rhai, rendered_a);
+    assert_eq!(
+        out,
+        format!("v={value}"),
+        "la valeur substituée doit ressortir à l'octet côté consommateur, sans évaluation"
+    );
+    if let Ok(home) = std::env::var("HOME") {
+        assert!(
+            !out.contains(&home),
+            "env_var s'est évalué côté consommateur : {out}"
+        );
+    }
+
+    let module = files.get("module.rhai").expect("module.rhai publié");
+    let secret = rhai
+        .eval(module)
+        .expect("le module publié doit s'évaluer chez le consommateur");
+    assert_eq!(
+        secret.to_string(),
+        value,
+        "la valeur dans le module doit ressortir à l'octet, sans évaluation"
+    );
+}
+
+#[test]
+fn escaped_values_round_trip_byte_for_byte_through_the_consumer() {
+    // Cas limites de #361-T2b sur la famille template : valeur finissant par `\`
+    // ou `{`, `}}`, unicode, chaîne vide, valeur dans un `{{#each}}` — l'aller-
+    // retour fournisseur → consommateur doit être égal à l'octet.
+    let values = [
+        r"fin-backslash\",
+        "fin-accolade{",
+        "double-fermeture}}",
+        "unicode é汉字🎧",
+        "",
+        r#"mixte " \ { } ' `"#,
+        r#"attaque{{env_var "HOME"}}x"#,
+    ];
+    let pkg = tempfile::tempdir().unwrap();
+    let exports_dir = pkg.path().join("exports");
+    std::fs::create_dir(&exports_dir).unwrap();
+    std::fs::write(
+        exports_dir.join("a.hbs.hbs"),
+        "{{#each vals}}[{{this}}]{{/each}}|direct={{option}}",
+    )
+    .unwrap();
+    let package_dir = write_provider_package_yaml(pkg.path(), "service", Some("auth"));
+
+    let vals = serde_json::to_string(&values).unwrap();
+    let option = serde_json::to_string(values.last().unwrap()).unwrap();
+    let mut rhai = publish_provider_exports(&package_dir, &format!("vals: {vals}, option: {option}"));
+    let (_published, files) = unpack_published(&mut rhai, "prov-ns", "provider-inst");
+
+    let rendered_a = files.get("a.hbs").expect("a.hbs publié");
+    let out = consumer_render(&mut rhai, rendered_a);
+    let mut expected = String::new();
+    for value in &values {
+        expected.push('[');
+        expected.push_str(value);
+        expected.push(']');
+    }
+    expected.push('|');
+    expected.push_str("direct=");
+    expected.push_str(values.last().unwrap());
+    assert_eq!(out, expected, "l'aller-retour doit être égal à l'octet");
+}
+
+#[test]
+fn escaped_module_values_round_trip_byte_for_byte() {
+    // Cas limites de #361-T2b sur la famille module : guillemets doubles et
+    // simples, backtick, `${`, antislash et saut de ligne dans `module.rhai.hbs`.
+    // Contrat d'auteur : la valeur entre guillemets doubles, où l'échappement
+    // ressort à l'octet. Les chaînes backtick de Rhai étant brutes (aucune
+    // séquence d'échappement), une valeur y est neutralisée (ni fermeture de
+    // chaîne ni interpolation) mais pas restaurée à l'octet — ici les deux
+    // substitutions sont dans des guillemets doubles.
+    let one = "a\"b'c\\d${e}f\ng";
+    let two = "h`i${1+1}j\\k";
+    let pkg = tempfile::tempdir().unwrap();
+    let exports_dir = pkg.path().join("exports");
+    std::fs::create_dir(&exports_dir).unwrap();
+    std::fs::write(
+        exports_dir.join("module.rhai.hbs"),
+        "let a = \"{{one}}\";\nlet b = \"{{two}}\";\n`${a}|${b}`",
+    )
+    .unwrap();
+    let package_dir = write_provider_package_yaml(pkg.path(), "service", Some("auth"));
+
+    let one_json = serde_json::to_string(one).unwrap();
+    let two_json = serde_json::to_string(two).unwrap();
+    let mut rhai = publish_provider_exports(&package_dir, &format!("one: {one_json}, two: {two_json}"));
+    let (_published, files) = unpack_published(&mut rhai, "prov-ns", "provider-inst");
+
+    let module = files.get("module.rhai").expect("module.rhai publié");
+    let out = rhai
+        .eval(module)
+        .expect("le module publié doit s'évaluer chez le consommateur");
+    assert_eq!(
+        out.to_string(),
+        format!("{one}|{two}"),
+        "les deux chaînes doivent ressortir à l'octet, sans interpolation"
+    );
+}

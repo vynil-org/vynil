@@ -82,5 +82,16 @@ Scenario: missing provider writes nothing and does not raise
   Then `load` réussit et `dir` reste vide
 
 Tasks:
+  [x] #361-T2b `publish` rend chaque entrée templatée avec un moteur échappant
+      (/common/src/handlebarshandler.sdd) : `escape_for_module()` pour `module.rhai`,
+      `escape_for_template()` pour les `.hbs`. L'auteur place une valeur substituée entre
+      guillemets dans le module ; hors d'une chaîne, ou avec `{{{x}}}`, il en est
+      responsable.
   [x] #361-T2 Écrire `publish`.
   [ ] #361-T3 Écrire `load`.
+
+Scenario: provider option values cannot inject code into consumers
+  Given un `a.hbs.hbs` et un `module.rhai.hbs` substituant une option valant
+    `"; {{env_var "HOME"}} ${1+1}`
+  When `publish` s'exécute puis les exports sont rendus et évalués comme chez un consommateur
+  Then la valeur ressort à l'identique, sans évaluation
