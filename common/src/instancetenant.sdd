@@ -335,6 +335,9 @@ Handles:
     et lectures de services portés par les macros partent d'ensembles vides.
 
 Tasks:
+  [ ] #361-T1 Ajouter à la struct de statut `exports: Option<crate::exports::PublishedExports>`
+      (./exports.sdd), distinct de `services`. @have_child l'ignore : des exports publiés ne
+      bloquent pas la désinstallation. Aucun contexte de rendu ne reprend ce champ.
   [x] #0 Les cinq @tests du fichier couvrent les blocs Scenario ci-dessous pour la forme
       wire de @InitFrom (@test_init_from_with_version, @test_init_from_without_version), la
       clé `version` mal placée ignorée (@test_spec_version_top_level_ignored), le message
@@ -468,3 +471,7 @@ Scenario: Child-state probe
     n'est stocké, il répond `false`
   And quand l'une d'entre elles est `@Some` d'une seule entrée, il répond `true`
   Aucun test mappé n'existe encore pour ce scénario.
+
+Scenario: published exports do not count as children
+  Given un statut dont seul `exports` est renseigné
+  Then @have_child répond `false`

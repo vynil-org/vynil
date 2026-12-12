@@ -238,6 +238,12 @@ References:
     copie la posture silent-drop test-pour-test.
 
 Tasks:
+  [ ] #361-T2 Dans @build, après la validation de package.yaml : quand `{source}/exports`
+      existe, lever si le type n'est ni `tenant` ni `service` ou si `exports.key` manque ;
+      appeler `exports_validate_source(exports.key, "{source}/exports")`
+      (/common/src/exports.sdd) ; copier ensuite `exports` (`.hbs`, `.rhai`, non récursif)
+      dans `{temp}/exports`. Lever aussi quand `exports.key` est déclaré sans répertoire
+      `exports`.
   [ ] Mapper chaque Scenario ci-dessous vers des noms de ./../../tests/rhai_build.rs : neuf
       tests existent (@build_security_filter_cosign_tag_no_error_log,
       @build_security_filter_trivy_tag_no_error_log,
@@ -365,6 +371,15 @@ Scenario: push always, sign only on a key
   Mappé sur les tests de forme de garde @build_sign_image_skipped_when_no_key et
     @build_sign_image_called_when_key_provided (des gardes @if copiées, pas @run), et
     @build_push_image_returns_digest n'épingle que le retour de digest en chaîne.
+
+Scenario: invalid exports abort the build before the registry
+  Given une source `system` avec `exports`, ou `exports` sans `exports.key`, ou la clé sans
+    répertoire, ou un `exports/README.md`
+  Then @run lève avant tout appel au registre
+
+Scenario: valid exports are staged
+  Given une source `service` avec `exports.key: auth`, `module.rhai.hbs` et `a.hbs`
+  Then `{temp}/exports` contient les deux fichiers sous leurs noms source
 
 Example:
   Forme de la lane auto : `list_tags(repository)` → `filter(security_filter)` →

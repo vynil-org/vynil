@@ -62,6 +62,9 @@ Done when:
     et le lot CRD correspond aux types Rust.
 
 Tasks:
+  [ ] #361-T1 Régénérer ./crds/crd.yaml (`cargo cmd generate_crd`) et recopier
+      /deploy/crd/crd.yaml (/deploy/deploy.sdd) : `status.exports` des `ServiceInstance` et
+      `TenantInstance`. Sans ce champ dans le schéma, l'API server élague la publication.
   [ ] #0 Confirmer ./tests/ couvre install, upgrade, uninstall pour les variantes core et
     monitoring.
   [x] #1 Ajouter dans ./tests/ts-core.yaml les assertions du scénario « The package owns the

@@ -338,6 +338,14 @@ Handles:
     visibilité de découpe gelée.
   @Parameter::@Literal non-chaîne en nom de partial — devient un nom chaîne vide (rapporté).
 
+Scenario: imported partial is accepted for a declared key
+  Given un paquet déclarant `system_service: auth` et utilisant `{{> auth/sso}}`
+  Then aucun `hbs/unknown-partial`, avec ou sans imports locaux contenant `sso.hbs`
+
+Scenario: partial missing from the local imports is reported
+  Given des imports locaux `auth/` sans `sso.hbs`
+  Then `hbs/unknown-partial` est émis
+
 Example:
   Les quinze ids de règle possédés ici (autorité de la table @Error/@Warn de config.sdd) :
     hbs/syntax, hbs/unknown-helper, hbs/unknown-value, hbs/unknown-partial,
@@ -357,6 +365,9 @@ Example:
     this, tenant, system, service, namespace`
 
 Tasks:
+  [ ] #361-T5 Un partial `<clé>/<nom>` dont `<clé>` est déclarée en `system_service` ou
+      `tenant_service` par le paquet n'est pas `hbs/unknown-partial`, sauf si
+      `exports::imports_dir()/<clé>` existe et ne contient pas `<nom>.hbs`.
   [x] #307 @scan_rhai_for_values suit les alias simples de `context.values`. Contrat : dans une
       source `.rhai`, une affectation `let X = context.values;` ou `let X = context.values.<chemin>;`
       (chemin de clés pointées, sans indexation ni appel) enregistre `X` comme alias du chemin

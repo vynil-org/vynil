@@ -18,6 +18,7 @@ Structure:
   ./src/jukebox.rs: modèle `@JukeBox` adossé au CRD, variantes de source, setters de statut
   ./src/jukebox_file.rs: variante JukeBox de scan de fichiers (pas de connexion au cluster)
   ./src/vynilpackage.rs: modèle `@VynilPackage`, requirements, checks de version/cluster
+  ./src/exports.rs: exports inter-packages — format publié, résolution du fournisseur, hash
   ./src/instanceservice.rs: modèle `@ServiceInstance`, index TTL du nom de service, pont Rhai
   ./src/instancesystem.rs: modèle `@SystemInstance` et pont Rhai
   ./src/instancetenant.rs: modèle `@TenantInstance`, helpers d'identité de tenant, pont Rhai
@@ -57,6 +58,7 @@ References:
   ./src/vynilpackage.sdd, ./src/instanceservice.sdd, ./src/instancesystem.sdd
   ./src/instancetenant.sdd, ./src/instance_macros.sdd, ./src/handlebarshandler.sdd
   ./src/rhaihandler.sdd, ./src/yamlhandler.sdd, ./src/tools.sdd, ./src/ttl_cache.sdd
+  ./src/exports.sdd
   ./src/k8smock.sdd — les contrats au niveau fichier ; ce spec dossier reste grossier et délègue
     à ceux-ci tout le comportement des fichiers.
 

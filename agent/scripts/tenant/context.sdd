@@ -236,6 +236,9 @@ Scenario: extra stores the raw slot result
   Aucun test mappé
 
 Tasks:
+  [ ] #361-T3 Appeler `exports::load("tenant", context, exports_imports_dir())`
+      (../lib/exports.sdd) après la boucle qui remplit `context.tenant.services` et avant le hook `context_tenant` : les hooks suivants
+      et les templates du paquet disposent des imports.
   [ ] Mapper les scenarios avec des tests : aucun test de lane Rhai tenant n'existe —
       /agent/tests/rhai_lifecycle.rs ne construit que des moteurs service
       (`scripts/service` + `scripts/lib`) ; ajouter un builder de resolver tenant (plus un
@@ -273,3 +276,7 @@ Done when:
   Chaque Scenario a un test mock-engine mappé ou une Task tranchée, le diff-de-jumeau et les
     orthographes de clés sont recroisés avec ./../service/context.sdd,
     ./../lib/build_context.sdd et ./context_tenant.sdd, et `specdd lint` est vert.
+
+Scenario: imports are loaded before the tenant context hooks
+  Given un paquet déclarant une clé dont le fournisseur publie des exports
+  Then le module et les partials sont disponibles dès le hook `context_tenant`

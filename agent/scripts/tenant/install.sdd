@@ -248,6 +248,9 @@ Scenario: tofu context merge clobber
   Pas de test mappé ; comportement consigné, voir Tasks (partagé verbatim avec le jumeau service).
 
 Tasks:
+  [ ] #361-T2 Importer `exports` (../lib/exports.sdd) et appeler
+      `exports::publish(instance, context)` après le hook `install_post` et avant
+      `set_status_ready`, sur une instance relue. Une erreur interrompt l'installation.
   [ ] Mapper les Scenarios avec une suite install tenant : /agent/tests/rhai_lifecycle.rs est
       service-only et ne charge jamais le répertoire tenant ; /agent/tests/rhai_backup_redis.rs
       montre que le harnais mock tenant fonctionne mais seulement pour les modules
@@ -285,3 +288,7 @@ Done when:
   Chaque Scenario porte un test mappé passant ou une décision consignée, l'ordre des buckets/hooks
     et les textes de gates ci-dessus correspondent toujours à la source, et `specdd lint` est vert
     sur ce fichier.
+
+Scenario: exports are published once the install has completed
+  Given un paquet avec un répertoire `exports`
+  Then `set_exports` est appelé après `install_post` et avant `set_status_ready`

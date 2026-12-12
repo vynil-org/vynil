@@ -1,0 +1,76 @@
+Spec: ExportsLib
+
+Platform: script Rhai (moteur vynil-core / rhai verrouillé)
+
+Purpose:
+  Les deux gestes d'agent des exports inter-packages (#361) : publier les exports d'une
+    instance fournisseur en fin d'installation, et déposer sur disque ceux des fournisseurs
+    d'un consommateur avant que ses scripts et templates ne s'exécutent.
+
+Owns:
+  ./exports.rhai
+
+Exposes:
+  `publish(instance, context)`
+  `load(consumer, context, imports_dir)` — `consumer` vaut `"tenant"`, `"service"` ou
+    `"system"` (`import` est un mot réservé Rhai, d'où `load`).
+
+Must:
+  `publish`, quand `<context.package_dir>/exports` est un répertoire, lit `package.yaml` du
+    paquet (et lève si `exports.key` est absent), puis les fichiers par `exports_read_dir`.
+  `publish` rend chaque entrée `templated` avec un `new_hbs()` chargé des `handlebars/partials`
+    et `handlebars/helpers` du paquet, sur le `context` d'installation ; les autres sont
+    reprises à l'octet.
+  `publish` termine par `instance.set_exports(exports_pack(key, fichiers))`.
+  `publish`, sans répertoire `exports`, appelle `instance.clear_exports()` seulement si
+    `instance.status.exports` existe (un paquet qui cesse d'exporter retire sa publication).
+  Toute erreur de rendu, d'empaquetage ou d'écriture du statut se propage : l'installation
+    du fournisseur échoue et les consommateurs gardent la version précédente.
+  `load` ne fait aucun appel au cluster quand le paquet ne déclare ni `system_service` ni
+    `tenant_service`.
+  `load` liste les `ServiceInstance` du cluster et, pour `"tenant"` seulement, les
+    `TenantInstance` de chaque namespace de `context.tenant.namespaces`, dans le même ordre
+    que les scripts de contexte, puis délègue le choix à `exports_resolve`
+    (/common/src/exports.sdd).
+  `load` écrit chaque résultat par `exports_write` dans `imports_dir` et journalise en info
+    la clé, le kind, le namespace et le nom du fournisseur.
+  Une erreur de lecture ou d'écriture des exports d'un fournisseur est relevée avec la clé et
+    `<kind> <namespace>/<name>` dans le message, pour remonter à la cause depuis le
+    consommateur.
+  Un fournisseur absent n'est pas une erreur : rien n'est écrit, comme pour un service
+    absent. Aucune copie n'est conservée côté consommateur.
+  Un échec de listage est journalisé en warning, comme pour `cluster.services`.
+
+Must not:
+  Publier pour une `SystemInstance`.
+  Modifier `context`.
+
+Depends on:
+  /common/src/exports.sdd
+
+Scenario: templated exports are rendered with the provider context
+  Given un `exports/a.hbs.hbs` contenant `ns={{instance.namespace}} keep=\{{name}}`
+  When `publish` s'exécute
+  Then l'export `a.hbs` publié contient le namespace du fournisseur et `{{name}}` intact
+
+Scenario: provider that drops exports clears its status
+  Given une instance avec `status.exports` et un paquet sans répertoire `exports`
+  Then `clear_exports` est appelé
+
+Scenario: package without exports never touches the status
+  Given ni répertoire `exports` ni `status.exports`
+  Then ni `set_exports` ni `clear_exports` n'est appelé
+
+Scenario: consumer receives the provider files
+  Given un paquet déclarant `system_service: auth` et un `ServiceInstance` mocké publiant
+    le service et les exports `auth`
+  When `load("tenant", context, dir)` s'exécute
+  Then `dir/auth.rhai` et `dir/auth/*.hbs` existent
+
+Scenario: missing provider writes nothing and does not raise
+  Given la même déclaration sans fournisseur
+  Then `load` réussit et `dir` reste vide
+
+Tasks:
+  [ ] #361-T2 Écrire `publish`.
+  [ ] #361-T3 Écrire `load`.
