@@ -13,6 +13,8 @@ Owns:
 
 Must:
   Compiler le binaire `vynil-mcp` contre `./parent.toml` avec une pré-build de cache de dépendances.
+  Copier `/src` avant le build : `./parent.toml` garde le paquet racine `vynil` du workspace, et
+    cargo refuse un manifeste sans cible.
   Fonder le runtime sur une image Debian slim avec `openssl` et `ca-certificates` installés.
   Abandonner les privilèges pour `nobody` avec `/work` comme répertoire de travail.
   Respecter les build args `RUST_VERSION` et `DEBIAN_VERSION`.

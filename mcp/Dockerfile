@@ -11,6 +11,7 @@ RUN mkdir -p mcp/src \
  && DEBIAN_FRONTEND=noninteractive apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get -y install ${BUILD_DEPS}
 COPY mcp/parent.toml ./Cargo.toml
+COPY src src/
 COPY mcp/Cargo.toml mcp/Cargo.toml
 # Build the deps for caching purpose
 RUN CARGO_NET_GIT_FETCH_WITH_CLI=true cargo build -r --bin vynil-mcp
