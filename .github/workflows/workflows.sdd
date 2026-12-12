@@ -17,7 +17,7 @@ Structure:
   ./server.yml: Construit et publie l'image du server sur tag
   ./mcp.yml: Construit et publie l'image du serveur MCP sur tag
   ./cli.yml: Construit et publie la release du plugin kubectl-vynil sur tag
-  ./docker-agent-test.yml: Test fumée limité au build des Dockerfiles de l'agent et de l'opérateur
+  ./docker-agent-test.yml: Test fumée limité au build des Dockerfiles de l'agent, de l'opérateur et du MCP
   ./docs.yml: Contrôle de parité de la documentation anglais/français
   ../scripts/check-docs-parity.sh: Vérificateur de parité EN/FR appelé par docs.yml
   ../scripts/check-parent-manifests.sh: Vérificateur de synchronisation des `parent.toml` appelé
@@ -65,8 +65,8 @@ Must:
     `/Cargo.toml` restant sa seule source. Le binaire `agent` est construit une seule fois pour ce
     job, avec les limites de parallélisme des autres jobs de gate.
   Déclencher docker-agent-test.yml, et le build de l'image concernée, sur un changement de son
-    Dockerfile, de son `parent.toml`, de son `Cargo.toml`, de `/common/Cargo.toml`, de
-    `/Cargo.toml` ou de `/Cargo.lock` : ce sont les entrées de l'étape de cache de dépendances
+    Dockerfile, de son `parent.toml`, de son `Cargo.toml`, de `/common/Cargo.toml`
+    (sauf le MCP, qui n'en dépend pas), de `/Cargo.toml` ou de `/Cargo.lock` : ce sont les entrées de l'étape de cache de dépendances
     du Dockerfile, qui casse sans que le Dockerfile change.
 
 Must not:
