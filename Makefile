@@ -158,7 +158,7 @@ box:
 	rm -rf $(BOX_TMP) && cp -r box/mcp $(BOX_TMP)
 	sed -i 's|app_version:.*|app_version: $(TAG)|' $(BOX_TMP)/package.yaml
 	cargo run --bin agent -- package build -o $(BOX_TMP)/ \
-		--tag $(TAG) -r ghcr.io -n vynil-org/vynil \
+		--tag $(TAG) -r ghcr.io -n vynil-org/vynil/mcp \
 		-u $(DOCKER_USER) -p $(DOCKER_PASS)
 	rm -rf $(BOX_TMP)
 

@@ -77,6 +77,15 @@ jobs:
       - name: Check parent.toml are in sync with Cargo.toml
         run: bash .github/scripts/check-parent-manifests.sh
 
+  publish-box:
+    name: Package publisher
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Test the package publisher
+        run: bash .github/scripts/publish-box.test.sh
+
   specdd-lint:
     name: SpecDD lint
     runs-on: ubuntu-latest

@@ -1,0 +1,168 @@
+---
+name: Release images and packages
+
+on:
+  push:
+    tags:
+    - '*'
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  # Image tags and package versions never carry the leading `v` of a git tag.
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+    - id: version
+      run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+
+  agent:
+    needs: version
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v7
+    - name: Docker Setup qemu-action
+      uses: docker/setup-qemu-action@v4
+    - name: Docker Setup Buildx
+      uses: docker/setup-buildx-action@v4
+    - name: Github Login
+      uses: docker/login-action@v4
+      with:
+        registry: ghcr.io
+        username: ${{ github.repository_owner }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    - name: Build the Docker image
+      uses: docker/build-push-action@v7
+      with:
+        context: .
+        file: ./agent/Dockerfile
+        platforms: linux/amd64,linux/arm64
+        push: true
+        tags: |
+          ghcr.io/${{ github.repository }}-agent:latest
+          ghcr.io/${{ github.repository }}-agent:${{ needs.version.outputs.version }}
+
+  operator:
+    needs: version
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v7
+    - name: Docker Setup qemu-action
+      uses: docker/setup-qemu-action@v4
+    - name: Docker Setup Buildx
+      uses: docker/setup-buildx-action@v4
+    - name: Github Login
+      uses: docker/login-action@v4
+      with:
+        registry: ghcr.io
+        username: ${{ github.repository_owner }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    - name: Build the Docker image
+      uses: docker/build-push-action@v7
+      with:
+        context: .
+        file: ./operator/Dockerfile
+        platforms: linux/amd64,linux/arm64
+        push: true
+        tags: |
+          ghcr.io/${{ github.repository }}-operator:latest
+          ghcr.io/${{ github.repository }}-operator:${{ needs.version.outputs.version }}
+
+  server:
+    needs: version
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v7
+    - name: Docker Setup qemu-action
+      uses: docker/setup-qemu-action@v4
+    - name: Docker Setup Buildx
+      uses: docker/setup-buildx-action@v4
+    - name: Github Login
+      uses: docker/login-action@v4
+      with:
+        registry: ghcr.io
+        username: ${{ github.repository_owner }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    - name: Build the Docker image
+      uses: docker/build-push-action@v7
+      with:
+        context: .
+        file: ./server/Dockerfile
+        platforms: linux/amd64,linux/arm64
+        push: true
+        tags: |
+          ghcr.io/${{ github.repository }}-server:latest
+          ghcr.io/${{ github.repository }}-server:${{ needs.version.outputs.version }}
+
+  mcp:
+    needs: version
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v7
+    - name: Docker Setup qemu-action
+      uses: docker/setup-qemu-action@v4
+    - name: Docker Setup Buildx
+      uses: docker/setup-buildx-action@v4
+    - name: Github Login
+      uses: docker/login-action@v4
+      with:
+        registry: ghcr.io
+        username: ${{ github.repository_owner }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    - name: Build the Docker image
+      uses: docker/build-push-action@v7
+      with:
+        context: .
+        file: ./mcp/Dockerfile
+        platforms: linux/amd64,linux/arm64
+        push: true
+        tags: |
+          ghcr.io/${{ github.repository }}-mcp:latest
+          ghcr.io/${{ github.repository }}-mcp:${{ needs.version.outputs.version }}
+
+  # Published only once its images exist: a JukeBox picks a new package up by itself.
+  box-vynil:
+    needs: [version, agent, operator, server]
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v7
+    - name: Github Login
+      uses: docker/login-action@v4
+      with:
+        registry: ghcr.io
+        username: ${{ github.repository_owner }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    - name: Build and push the package
+      env:
+        USERNAME: ${{ github.repository_owner }}
+        PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+      run: >
+        bash .github/scripts/publish-box.sh box/vynil
+        ${{ github.repository }}
+        ${{ needs.version.outputs.version }}
+        ${{ github.repository }}-agent
+
+  # Published only once its images exist: a JukeBox picks a new package up by itself.
+  box-mcp:
+    needs: [version, agent, mcp]
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v7
+    - name: Github Login
+      uses: docker/login-action@v4
+      with:
+        registry: ghcr.io
+        username: ${{ github.repository_owner }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    - name: Build and push the package
+      env:
+        USERNAME: ${{ github.repository_owner }}
+        PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+      run: >
+        bash .github/scripts/publish-box.sh box/mcp
+        ${{ github.repository }}/mcp
+        ${{ needs.version.outputs.version }}
+        ${{ github.repository }}-agent
