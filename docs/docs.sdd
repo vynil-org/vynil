@@ -39,7 +39,7 @@ Depends on:
   ../mkdocs.yml
 
 Tasks:
-  [ ] #361-T5 Écrire ./packages/exports.md et ./fr/packages/exports.md, liées depuis
+  [x] #361-T5 Écrire ./packages/exports.md et ./fr/packages/exports.md, liées depuis
       mkdocs.yml : répertoire `exports/` et ses quatre formes de fichiers ; échappement
       (`\{{…}}`, `{{{{raw}}}}`) dans les fichiers pré-templatés ; l'échappement automatique
       des valeurs substituées et ses limites (guillemets obligatoires dans le module, `{{{x}}}`

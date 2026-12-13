@@ -971,6 +971,7 @@ impl<'a> HelperWalker<'a> {
         self.used_partials.insert(partial_name.clone());
 
         if !self.defined_partials.contains(&partial_name)
+            && !self.accept_imported_partial(&partial_name)
             && let Some(level) = self.config.resolve_level(
                 "hbs/unknown-partial",
                 &self.file,
@@ -986,6 +987,28 @@ impl<'a> HelperWalker<'a> {
                 message: format!("Partial `{partial_name}` not found"),
             });
         }
+    }
+
+    /// `{{> <clé>/<nom>}}` d'une clé déclarée en `system_service` ou
+    /// `tenant_service` par le paquet (#361-T5) : accepté quand
+    /// `exports::imports_dir()/<clé>` est absent (rien à vérifier), refusé
+    /// uniquement quand le répertoire existe et ne contient pas `<nom>.hbs`.
+    fn accept_imported_partial(&self, name: &str) -> bool {
+        let Some((key, partial)) = name.split_once('/') else {
+            return false;
+        };
+        let declared = common::exports::declared_services(
+            &self.pkg.requirements,
+            self.pkg.recommandations.as_deref().unwrap_or(&[]),
+        );
+        if !declared.iter().any(|d| d.key == key) {
+            return false;
+        }
+        let key_dir = common::exports::imports_dir().join(key);
+        if !key_dir.exists() {
+            return true;
+        }
+        key_dir.join(format!("{partial}.hbs")).exists()
     }
 }
 
@@ -1944,6 +1967,182 @@ mod tests {
         assert!(
             checker.used_value_paths.contains("ingress.provider"),
             "i.provider should record the joined path ingress.provider"
+        );
+    }
+
+    // ── #361-T5 : partials importés `<clé>/<nom>` des exports ────────────────
+
+    fn pkg_declaring_system_service(key: &str) -> VynilPackageSource {
+        let mut pkg = create_dummy_pkg();
+        pkg.requirements = vec![common::vynilpackage::VynilPackageRequirement::SystemService(
+            key.to_string(),
+        )];
+        pkg
+    }
+
+    /// Scenario: imported partial is accepted for a declared key
+    ///
+    /// `{{> auth/sso}}` dans un paquet déclarant `system_service: auth` ne
+    /// déclenche pas `hbs/unknown-partial`, avec ou sans imports locaux
+    /// contenant `sso.hbs`. L'environnement de test relance ce test en
+    /// sous-processus avec `VYNIL_IMPORTS_DIR` sur un répertoire temporaire
+    /// (process-global, `set_var` unsafe en edition 2024).
+    #[test]
+    fn imported_partial_is_accepted_for_a_declared_key() {
+        if std::env::var_os("VYNIL_LINT_SUBPROCESS").is_some() {
+            let dir = PathBuf::from(std::env::var("VYNIL_IMPORTS_DIR").unwrap());
+            let pkg = Box::leak(Box::new(pkg_declaring_system_service("auth")));
+
+            // Cas A : `exports::imports_dir()/auth` n'existe pas.
+            let findings = make_checker(pkg).check_file(Path::new("test.hbs"), "{{> auth/sso}}");
+            assert!(
+                !findings.iter().any(|f| f.rule == "hbs/unknown-partial"),
+                "un partial d'une clé déclarée doit être accepté quand le répertoire d'imports est absent"
+            );
+
+            // Cas B : imports locaux contenant `auth/sso.hbs`.
+            std::fs::create_dir_all(dir.join("auth")).unwrap();
+            std::fs::write(dir.join("auth/sso.hbs"), "ok").unwrap();
+            let findings = make_checker(pkg).check_file(Path::new("test.hbs"), "{{> auth/sso}}");
+            assert!(
+                !findings.iter().any(|f| f.rule == "hbs/unknown-partial"),
+                "un partial présent dans les imports locaux doit être accepté"
+            );
+            return;
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "linting::hbs_checker::tests::imported_partial_is_accepted_for_a_declared_key",
+            ])
+            .env("VYNIL_IMPORTS_DIR", dir.path())
+            .env("VYNIL_LINT_SUBPROCESS", "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success(),
+            "le test en sous-processus (VYNIL_IMPORTS_DIR temporaire) doit réussir : {stdout}"
+        );
+        assert!(
+            stdout.contains("1 passed"),
+            "le sous-processus doit exécuter exactement ce test, pas 0 test : {stdout}"
+        );
+    }
+
+    /// Scenario: partial missing from the local imports is reported
+    ///
+    /// Des imports locaux `auth/` sans `sso.hbs` : `{{> auth/sso}}` déclenche
+    /// `hbs/unknown-partial`.
+    #[test]
+    fn partial_missing_from_the_local_imports_is_reported() {
+        if std::env::var_os("VYNIL_LINT_SUBPROCESS").is_some() {
+            let dir = PathBuf::from(std::env::var("VYNIL_IMPORTS_DIR").unwrap());
+            std::fs::create_dir_all(dir.join("auth")).unwrap();
+            std::fs::write(dir.join("auth/other.hbs"), "ok").unwrap();
+            let pkg = Box::leak(Box::new(pkg_declaring_system_service("auth")));
+
+            let findings = make_checker(pkg).check_file(Path::new("test.hbs"), "{{> auth/sso}}");
+            assert!(
+                findings
+                    .iter()
+                    .any(|f| f.rule == "hbs/unknown-partial" && f.message.contains("auth/sso")),
+                "un partial absent des imports locaux d'une clé déclarée doit être signalé"
+            );
+            return;
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "linting::hbs_checker::tests::partial_missing_from_the_local_imports_is_reported",
+            ])
+            .env("VYNIL_IMPORTS_DIR", dir.path())
+            .env("VYNIL_LINT_SUBPROCESS", "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success(),
+            "le test en sous-processus (VYNIL_IMPORTS_DIR temporaire) doit réussir : {stdout}"
+        );
+        assert!(
+            stdout.contains("1 passed"),
+            "le sous-processus doit exécuter exactement ce test, pas 0 test : {stdout}"
+        );
+    }
+
+    /// Relance le test courant en sous-processus avec `VYNIL_IMPORTS_DIR` sur un
+    /// répertoire temporaire (process-global, `set_var` unsafe en edition 2024).
+    fn rerun_with_temp_imports_dir(test_name: &str) {
+        if std::env::var_os("VYNIL_LINT_SUBPROCESS").is_some() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "--nocapture", test_name])
+            .env("VYNIL_IMPORTS_DIR", dir.path())
+            .env("VYNIL_LINT_SUBPROCESS", "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success(),
+            "le test en sous-processus (VYNIL_IMPORTS_DIR temporaire) doit réussir : {stdout}"
+        );
+        assert!(
+            stdout.contains("1 passed"),
+            "le sous-processus doit exécuter exactement ce test, pas 0 test : {stdout}"
+        );
+    }
+
+    /// Scenario: imported partial is accepted for a declared key — clé
+    /// déclarée en `recommandations` seulement (jamais en `requirements`) :
+    /// `{{> auth/sso}}` ne déclenche toujours pas `hbs/unknown-partial`.
+    /// Tombe si `accept_imported_partial` ignore `recommandations`.
+    #[test]
+    fn imported_partial_of_a_recommanded_key_is_accepted() {
+        rerun_with_temp_imports_dir(
+            "linting::hbs_checker::tests::imported_partial_of_a_recommanded_key_is_accepted",
+        );
+        if std::env::var_os("VYNIL_LINT_SUBPROCESS").is_none() {
+            return;
+        }
+        let mut pkg = create_dummy_pkg();
+        pkg.recommandations = Some(vec![
+            common::vynilpackage::VynilPackageRecommandation::SystemService("auth".to_string()),
+        ]);
+        let pkg = Box::leak(Box::new(pkg));
+
+        let findings = make_checker(pkg).check_file(Path::new("test.hbs"), "{{> auth/sso}}");
+        assert!(
+            !findings.iter().any(|f| f.rule == "hbs/unknown-partial"),
+            "un partial d'une clé déclarée en recommandations doit être accepté"
+        );
+    }
+
+    /// Scenario: imported partial is accepted for a declared key — garde de la
+    /// clé déclarée : `{{> other/x}}` d'une clé jamais déclarée (ni
+    /// `requirements`, ni `recommandations`) déclenche `hbs/unknown-partial`,
+    /// même quand le répertoire d'imports ne contient rien à vérifier. Tombe
+    /// si le contrôle de clé déclarée de `accept_imported_partial` est retiré.
+    #[test]
+    fn partial_of_an_undeclared_key_is_reported() {
+        rerun_with_temp_imports_dir("linting::hbs_checker::tests::partial_of_an_undeclared_key_is_reported");
+        if std::env::var_os("VYNIL_LINT_SUBPROCESS").is_none() {
+            return;
+        }
+        let pkg = Box::leak(Box::new(pkg_declaring_system_service("auth")));
+
+        let findings = make_checker(pkg).check_file(Path::new("test.hbs"), "{{> other/x}}");
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.rule == "hbs/unknown-partial" && f.message.contains("other/x")),
+            "un partial d'une clé non déclarée doit rester signalé"
         );
     }
 

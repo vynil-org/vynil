@@ -365,7 +365,7 @@ Example:
     this, tenant, system, service, namespace`
 
 Tasks:
-  [ ] #361-T5 Un partial `<clé>/<nom>` dont `<clé>` est déclarée en `system_service` ou
+  [x] #361-T5 Un partial `<clé>/<nom>` dont `<clé>` est déclarée en `system_service` ou
       `tenant_service` par le paquet n'est pas `hbs/unknown-partial`, sauf si
       `exports::imports_dir()/<clé>` existe et ne contient pas `<nom>.hbs`.
   [x] #307 @scan_rhai_for_values suit les alias simples de `context.values`. Contrat : dans une
