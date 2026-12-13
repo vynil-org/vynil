@@ -56,7 +56,7 @@ Must:
     `@kube::Resource<@DynamicType = (), @Scope = @NamespaceResourceScope>` plus @Clone,
     @Debug, @DeserializeOwned, @Serialize, @Send, @Sync et `'static` ; @do_reconcile
     @do_cleanup et @resolve_init_version sont génériques sur `@T: @InstanceKind`.
-  Porte exactement dix-huit méthodes requises : @InstanceKind::type_name,
+  Porte exactement dix-neuf méthodes requises : @InstanceKind::type_name,
     @InstanceKind::finalizer_name (tous deux `&'static str`, `where Self: Sized`) et
     @InstanceKind::package_type (@VynilPackageType, `where Self: Sized`) ; les accesseurs `&str`
     empruntés @InstanceKind::spec_jukebox, @InstanceKind::spec_category,
@@ -71,7 +71,9 @@ Must:
     @Client) -> @Result<@RecoContext> ; @InstanceKind::set_rhai_instance (&mut @Script) ;
     @InstanceKind::count_and_measure_metrics (&@Context, &@TraceId) ->
     @ReconcileMeasurerInstance ; @InstanceKind::record_reconcile_failure (&@Context, &@Error).
-  Munit par défaut exactement deux méthodes : @InstanceKind::init_from_version répond @None — le
+  Munit par défaut exactement trois méthodes : @InstanceKind::exports_tenant répond
+  `Ok(None)` (seul le kind tenant surcharge, avec le nom du tenant et les `TenantInstance` de
+  ses namespaces), @InstanceKind::init_from_version répond @None — le
     kind @SystemInstance n'a pas d'`initFrom` et garde le default, les kinds service et tenant
     override en extrayant `spec.init_from.version` — et
     @InstanceKind::set_missing_init_version répond @Ok(self) inchangé pour les kinds sans
@@ -223,7 +225,7 @@ Must:
 
 Exposes:
   @RecoContext — struct `pub` avec trois champs `pub` @Vec<@String>.
-  @InstanceKind — le trait async_trait `pub` ; supertraits, les dix-huit méthodes requises et les deux
+  @InstanceKind — le trait async_trait `pub` ; supertraits, les dix-neuf méthodes requises et les trois
     avec default selon les entrées Must.
   @run_with_finalizer — `pub async fn` borné `@T: @InstanceKind + @Reconciler`, appelé
     seulement par les fns libres reconcile des trois kinds.
@@ -236,7 +238,8 @@ Exposes:
   @is_job_terminal_cond — `#[must_use] pub fn` retournant le @Condition de @await_condition.
   @delete_job_and_wait et @upsert_job — paire de cycle de vie `pub async fn` sur @Api<@Job>.
   Privé crate, non exposé : @ns, @insert_base_context, @lookup_cached_package,
-    @apply_pull_secret, @apply_value_script.
+    @apply_pull_secret, @apply_value_script, @list_instances_json, @apply_exports_hash,
+    @insert_recommendations.
 
 Accepts:
   Instances dont `metadata.namespace` est @Some — @unwrap_or_default dégrade un absent en
@@ -305,7 +308,7 @@ Handles:
   Les recos d'une liste @Some vide vont quand même chercher l'index complet des services ; @None ne paie rien.
 
 Tasks:
-  [ ] #361-T4 Dans @do_reconcile, après les recommandations : calculer
+  [x] #361-T4 Dans @do_reconcile, après les recommandations : calculer
       `declared_services(requirements, recommandations)` (/common/src/exports.sdd). Liste
       vide : aucun appel API. Sinon lister les `ServiceInstance` du cluster et, pour un
       `TenantInstance`, les `TenantInstance` des namespaces de son tenant (même ordre que
@@ -313,7 +316,7 @@ Tasks:
       contexte de rendu quand le résultat est non vide. Une erreur de listage propage.
       Ajouter à @InstanceKind ce que chaque kind doit fournir (@ConsumerKind et nom du
       tenant).
-  [ ] #361-T4 Dans /operator/templates/package.yaml.hbs, ajouter au conteneur principal
+  [x] #361-T4 Dans /operator/templates/package.yaml.hbs, ajouter au conteneur principal
       `{{#if exports_hash}}` la variable `EXPORTS_HASH`. Sans exports consommés le Job rendu
       est identique à l'actuel. Un hash qui change modifie un champ immuable du Job, que
       @upsert_job recrée : le consommateur est rejoué au plus tard au requeue suivant.

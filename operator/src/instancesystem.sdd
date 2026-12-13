@@ -49,6 +49,8 @@ References:
   /common/src/rhaihandler.sdd — @Script dont le @ctx reçoit le binding de l'instance.
 
 Must:
+  @InstanceKind::consumer_kind répond `ConsumerKind::System` ; le défaut
+    @InstanceKind::exports_tenant (`Ok(None)`) est gardé (#361).
   Implémenter @InstanceKind pour @SystemInstance sous @async_trait sans surcharger aucun défaut
     du moteur : @InstanceKind::init_from_version et @InstanceKind::set_missing_init_version gardent
     les corps @None / @Ok(self) — le modèle ne porte aucun champ `initFrom` et les macros n'attachent

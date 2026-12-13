@@ -832,6 +832,28 @@ pub fn resolve(
     by_key.into_values().collect()
 }
 
+/// Hash combiné des exports consommés par un paquet : `""` pour une liste vide,
+/// sinon le sha256 hexadécimal des lignes `<clé>=<hash>\n` triées par clé.
+///
+/// Le hash d'un fournisseur qui change déplace celui-ci : c'est ce qui modifie
+/// le champ immuable du Job du consommateur et le fait rejouer.
+#[must_use]
+pub fn combined_hash(resolved: &[Resolved]) -> String {
+    if resolved.is_empty() {
+        return String::new();
+    }
+    let mut sorted: Vec<&Resolved> = resolved.iter().collect();
+    sorted.sort_unstable_by(|left, right| left.key.cmp(&right.key));
+    let mut lines = String::new();
+    for entry in sorted {
+        lines.push_str(&entry.key);
+        lines.push('=');
+        lines.push_str(&entry.exports.hash);
+        lines.push('\n');
+    }
+    digest(&lines)
+}
+
 /// Conversion `rhai::Map` #{key, hash, content} vers [`PublishedExports`].
 fn map_to_published(map: Map) -> Result<PublishedExports> {
     let mut key = None;
@@ -996,8 +1018,8 @@ mod tests {
         Result,
         exports::{
             ConsumerKind, Declared, EXPORTS_MAX_DECOMPRESSED, EXPORTS_MAX_SIZE, PublishedExports,
-            RESERVED_KEYS, Scope, SourceFile, declared_services, imports_dir, pack, read_source_dir,
-            remove_imports, resolve, unpack, validate_key, validate_source, write_imports,
+            RESERVED_KEYS, Resolved, Scope, SourceFile, combined_hash, declared_services, imports_dir, pack,
+            read_source_dir, remove_imports, resolve, unpack, validate_key, validate_source, write_imports,
         },
         tools::encode_base64_gz,
         vynilpackage::{VynilPackageRecommandation, VynilPackageRequirement},
@@ -2094,5 +2116,47 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("E_EXPORTS_CONSUMER"), "cause nommée : {err}");
+    }
+
+    // ── Must: combined_hash rend "" pour une liste vide, sinon le sha256
+    //    hexadécimal des lignes `<clé>=<hash>\n` triées par clé ──────────────
+
+    #[test]
+    fn combined_hash_is_empty_without_resolved_exports_else_sha256_of_sorted_lines() {
+        // Une liste vide ne hashé rien : la clé `exports_hash` du contexte de
+        // rendu n'est alors jamais posée.
+        assert_eq!(combined_hash(&[]), "");
+
+        let resolved = |key: &str, hash: &str| Resolved {
+            key: key.to_string(),
+            kind: "ServiceInstance".to_string(),
+            namespace: "sys-ns".to_string(),
+            name: "idp".to_string(),
+            exports: PublishedExports {
+                key: key.to_string(),
+                hash: hash.to_string(),
+                content: String::new(),
+            },
+        };
+
+        // Une entrée : le sha256 hexadécimal de `auth=hash-a\n`.
+        assert_eq!(
+            combined_hash(&[resolved("auth", "hash-a")]),
+            sha256::digest("auth=hash-a\n"),
+            "sha256 des lignes `<clé>=<hash>\n`"
+        );
+
+        // Triées par clé, quel que soit l'ordre reçu.
+        let forward = combined_hash(&[resolved("auth", "hash-a"), resolved("zeta", "hash-z")]);
+        let backward = combined_hash(&[resolved("zeta", "hash-z"), resolved("auth", "hash-a")]);
+        assert_eq!(forward, backward, "le hash combiné est indépendant de l'ordre");
+        assert_eq!(forward, sha256::digest("auth=hash-a\nzeta=hash-z\n"));
+
+        // Le hash d'un fournisseur qui change déplace le hash combiné : c'est ce
+        // qui rejoue le consommateur.
+        assert_ne!(
+            combined_hash(&[resolved("auth", "hash-a")]),
+            combined_hash(&[resolved("auth", "hash-b")])
+        );
     }
 }

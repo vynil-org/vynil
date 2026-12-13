@@ -44,6 +44,10 @@ spec:
           value: {{ label_key }}
         - name: OPTIONS_HASH
           value: {{ digest }}
+{{#if exports_hash}}
+        - name: EXPORTS_HASH
+          value: {{ exports_hash }}
+{{/if}}
         - name: CONTROLLER_VALUES
           value: {{ ctrl_values }}
         - name: RECOMMANDED_CRDS

@@ -1,17 +1,19 @@
 use crate::{
     Error, Reconciler, Result, TenantInstance,
     instance_common::{
-        InstanceKind, RecoContext, build_base_recommendations, do_cleanup, do_reconcile, run_with_finalizer,
+        InstanceKind, RecoContext, build_base_recommendations, do_cleanup, do_reconcile, list_instances_json,
+        run_with_finalizer,
     },
     manager::Context,
     metrics::ReconcileMeasurerInstance,
 };
 use async_trait::async_trait;
 use common::{
+    exports::ConsumerKind,
     rhaihandler::Script,
     vynilpackage::{VynilPackageRecommandation, VynilPackageRequirement, VynilPackageType},
 };
-use kube::{Client, runtime::controller::Action};
+use kube::{Client, api::Api, runtime::controller::Action};
 use opentelemetry::trace::TraceId;
 use std::sync::Arc;
 use tokio::time::Duration;
@@ -62,6 +64,24 @@ impl InstanceKind for TenantInstance {
 
     fn get_options_digest(&mut self) -> String {
         self.get_options_digest()
+    }
+
+    fn consumer_kind() -> ConsumerKind {
+        ConsumerKind::Tenant
+    }
+
+    /// Nom du tenant et `TenantInstance` de ses namespaces (#361-T4) : les mêmes
+    /// lectures que `context.tenant.name` et `context.tenant.namespaces` côté
+    /// agent, dans le même ordre.
+    async fn exports_tenant(&self) -> Result<Option<(String, Vec<serde_json::Value>)>> {
+        let tenant = self.get_tenant_name().await?;
+        let client = common::context::get_client_async().await;
+        let mut instances: Vec<serde_json::Value> = Vec::new();
+        for namespace in self.get_tenant_namespaces().await? {
+            let api = Api::<Self>::namespaced(client.clone(), &namespace);
+            instances.extend(list_instances_json(&api).await?);
+        }
+        Ok(Some((tenant, instances)))
     }
 
     async fn set_missing_box(mut self, jukebox: String) -> Result<Self> {

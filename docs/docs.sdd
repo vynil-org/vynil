@@ -48,6 +48,8 @@ Tasks:
       littéral juste avant une substitution (partials du paquet compris), et une valeur multiligne insérée dans un manifeste
       YAML peut y ajouter des clés : l'auteur la quote) ; `exports.key` ;
       les imports ne sont pas disponibles dans les hooks backup et restore (limite de la v1) ;
+      si l'agent ne peut pas lister les instances, il installe sans les imports avec un warning,
+      et le consommateur n'est rejoué qu'au prochain changement du fournisseur ou du paquet ;
       consommation (`{{> clé/nom}}`, `import "clé"`) déclarée par les requirements ou
       recommandations, avec un `vynil_version` minimal car un agent antérieur ignore les
       exports ; fournisseur absent ; `VYNIL_IMPORTS_DIR` pour `package test` et

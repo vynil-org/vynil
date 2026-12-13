@@ -210,4 +210,4 @@ Tasks:
   [x] #361-T3b Préfixes de hooks réservés, refus du double `\` avant `{{`,
       `remove_imports` et son binding.
   [x] #361-T3 Ajouter `declared_services`, `resolve` et le binding `exports_resolve`.
-  [ ] #361-T4 Ajouter `combined_hash`.
+  [x] #361-T4 Ajouter `combined_hash`.

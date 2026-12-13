@@ -8,6 +8,7 @@ use crate::{
 };
 use async_trait::async_trait;
 use common::{
+    exports::ConsumerKind,
     rhaihandler::Script,
     vynilpackage::{VynilPackageRecommandation, VynilPackageRequirement, VynilPackageType},
 };
@@ -62,6 +63,10 @@ impl InstanceKind for ServiceInstance {
 
     fn get_options_digest(&mut self) -> String {
         self.get_options_digest()
+    }
+
+    fn consumer_kind() -> ConsumerKind {
+        ConsumerKind::Service
     }
 
     async fn set_missing_box(mut self, jukebox: String) -> Result<Self> {
