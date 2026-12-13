@@ -34,11 +34,16 @@ Must:
     (/common/src/exports.sdd).
   `load` écrit chaque résultat par `exports_write` dans `imports_dir` et journalise en info
     la clé, le kind, le namespace et le nom du fournisseur.
-  Une erreur de lecture ou d'écriture des exports d'un fournisseur est relevée avec la clé et
-    `<kind> <namespace>/<name>` dans le message, pour remonter à la cause depuis le
-    consommateur.
+  Un fournisseur dont les exports ne peuvent être ni lus ni écrits (export corrompu) est
+    traité comme absent : warning portant la clé, `<kind> <namespace>/<name>` et la cause,
+    puis `exports_remove(clé, imports_dir)`. L'installation, la reconfiguration et la
+    suppression du consommateur ne sont pas bloquées ; un script ou un template qui a besoin
+    de l'export échoue de lui-même.
   Un fournisseur absent n'est pas une erreur : rien n'est écrit, comme pour un service
-    absent. Aucune copie n'est conservée côté consommateur.
+    absent. Aucune copie n'est conservée côté consommateur : pour chaque service déclaré
+    qu'`exports_resolve` ne résout pas, `load` appelle `exports_remove(clé, imports_dir)`
+    (la clé d'export est le nom du service déclaré). `exports_remove` ne retire que ce qu'un
+    `load` a écrit.
   Un échec de listage est journalisé en warning, comme pour `cluster.services`.
 
 Must not:
@@ -81,14 +86,34 @@ Scenario: missing provider writes nothing and does not raise
   Given la même déclaration sans fournisseur
   Then `load` réussit et `dir` reste vide
 
+Scenario: a vanished provider leaves no stale import
+  Given un `load` réussi avec un fournisseur, puis le même sans fournisseur
+  Then ni `dir/auth.rhai` ni `dir/auth` n'existent
+
+Scenario: recommendation and tenant providers are loaded
+  Given un paquet qui ne déclare le service qu'en recommandation, fourni par un
+    `TenantInstance` d'un namespace du tenant
+  When `load("tenant", context, dir)` s'exécute
+  Then `dir/auth.rhai` existe
+
+Scenario: a corrupt provider export does not block the consumer
+  Given un fournisseur dont `status.exports.content` est indécodable et un `dir/auth.rhai`
+    d'un chargement précédent
+  When `load` s'exécute
+  Then il réussit, et ni `dir/auth.rhai` ni `dir/auth` n'existent
+
 Tasks:
+  [x] #361-T3c Traiter un export illisible comme un fournisseur absent.
+  [x] #361-T3b Retirer les imports des services déclarés non résolus ; couvrir
+      recommandation seule et fournisseur `TenantInstance` ; le test du court-circuit sans
+      déclaration doit échouer quand le court-circuit est retiré.
   [x] #361-T2b `publish` rend chaque entrée templatée avec un moteur échappant
       (/common/src/handlebarshandler.sdd) : `escape_for_module()` pour `module.rhai`,
       `escape_for_template()` pour les `.hbs`. L'auteur place une valeur substituée entre
       guillemets dans le module ; hors d'une chaîne, ou avec `{{{x}}}`, il en est
       responsable.
   [x] #361-T2 Écrire `publish`.
-  [ ] #361-T3 Écrire `load`.
+  [x] #361-T3 Écrire `load`.
 
 Scenario: provider option values cannot inject code into consumers
   Given un `a.hbs.hbs` et un `module.rhai.hbs` substituant une option valant

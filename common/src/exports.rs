@@ -4,11 +4,14 @@
 //! répertoire source `exports/` et écriture des imports côté consommateur. Module pur :
 //! aucun accès cluster, aucun état global mutable (./exports.sdd).
 
-use crate::{Error, Result, RhaiRes, rhai_err, rhai_err_str};
+use crate::{
+    Error, Result, RhaiRes, rhai_err, rhai_err_str,
+    vynilpackage::{VynilPackageRecommandation, VynilPackageRequirement, VynilPackageSource},
+};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use flate2::read::GzDecoder;
 use handlebars::Template;
-use rhai::{Dynamic, Engine, Map};
+use rhai::{Array, Dynamic, Engine, Map};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sha256::digest;
@@ -124,6 +127,22 @@ pub const RESERVED_KEYS: &[&str] = &[
     "yaml_docs",
 ];
 
+/// Préfixes de noms de hooks réservés aux clés d'exports : le répertoire
+/// d'imports sur le chemin du resolver permettrait sinon à un paquet d'usurper
+/// un slot de hook (`context_pre`, `install_post`, …).
+const RESERVED_HOOK_PREFIXES: &[&str] = &[
+    "context_",
+    "install_",
+    "delete_",
+    "backup_",
+    "restore_",
+    "template_",
+    "schedule_backup",
+    "maintenance_",
+    "update_",
+    "init_from",
+];
+
 /// Forme publiée des exports d'une instance fournisseur, portée par `status.exports`.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -145,6 +164,47 @@ pub struct SourceFile {
     pub templated: bool,
     /// Contenu du fichier.
     pub content: String,
+}
+
+/// Portée d'une déclaration d'exports : `Tenant` (`tenant_service`) ou `System`
+/// (`system_service`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Scope {
+    Tenant,
+    System,
+}
+
+/// Nature du consommateur qui résout des exports.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConsumerKind {
+    Tenant,
+    Service,
+    System,
+}
+
+/// Service d'exports déclaré par un paquet : clé et portée.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Declared {
+    /// Clé du service d'exports (valeur de `system_service` / `tenant_service`).
+    pub key: String,
+    /// Portée de la déclaration.
+    pub scope: Scope,
+}
+
+/// Service d'exports résolu pour un consommateur : l'instance fournisseur et
+/// ses exports publiés.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Resolved {
+    /// Clé déclarée par le consommateur.
+    pub key: String,
+    /// `TenantInstance` ou `ServiceInstance`.
+    pub kind: String,
+    /// Namespace de l'instance fournisseur.
+    pub namespace: String,
+    /// Nom de l'instance fournisseur.
+    pub name: String,
+    /// Exports publiés par l'instance fournisseur.
+    pub exports: PublishedExports,
 }
 
 /// Vrai quand `base` conforme à `^[A-Za-z0-9_-]{1,100}$` : le `<nom>` d'un nom de
@@ -170,8 +230,11 @@ fn key_pattern_matches(key: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
 }
 
-/// Valide une clé d'exports : exactement le motif `^[a-z][a-z0-9_-]{0,62}$` et hors
-/// [`RESERVED_KEYS`].
+/// Valide une clé d'exports : motif `^[a-z][a-z0-9_-]{0,62}$`, hors [`RESERVED_KEYS`]
+/// et hors préfixes de noms de hooks ([`RESERVED_HOOK_PREFIXES`]).
+///
+/// Le répertoire d'imports sur le chemin du resolver permettrait sinon à un
+/// paquet d'usurper un slot de hook.
 ///
 /// # Errors
 ///
@@ -186,6 +249,14 @@ pub fn validate_key(key: &str) -> Result<()> {
     if RESERVED_KEYS.contains(&key) {
         return Err(Error::Other(format!(
             "E_EXPORTS_KEY_RESERVED: {key:?} is a reserved key"
+        )));
+    }
+    if RESERVED_HOOK_PREFIXES
+        .iter()
+        .any(|prefix| key.starts_with(prefix))
+    {
+        return Err(Error::Other(format!(
+            "E_EXPORTS_KEY_RESERVED: {key:?} reserves a hook name"
         )));
     }
     Ok(())
@@ -323,17 +394,21 @@ pub fn read_source_dir(dir: &Path) -> Result<Vec<SourceFile>> {
     Ok(by_name.into_values().map(|(_, file)| file).collect())
 }
 
-/// Valide la source d'un fournisseur : clé, répertoire `exports/` non vide, compilation.
+/// Valide la source d'un fournisseur : clé, répertoire `exports/` non vide,
+/// antislash double devant une substitution, compilation.
 ///
-/// La clé passe par [`validate_key`], le répertoire est lu par [`read_source_dir`], puis
-/// chaque entrée est compilée — les entrées templatées en Handlebars, les autres selon
-/// leur nom, comme [`pack`].
+/// La clé passe par [`validate_key`], le répertoire est lu par [`read_source_dir`],
+/// puis chaque entrée templatée est refusée si elle contient deux `\` suivis de
+/// `{{` — ce `\` littéral échapperait l'expression produite par l'échappement
+/// automatique — et chaque entrée est compilée, les entrées templatées en
+/// Handlebars, les autres selon leur nom, comme [`pack`].
 ///
 /// # Errors
 ///
 /// Propage [`validate_key`] et [`read_source_dir`], refuse un répertoire vide
-/// (`E_EXPORTS_EMPTY_SOURCE`) et rapporte les échecs de compilation (`E_EXPORTS_HBS`,
-/// `E_EXPORTS_RHAI`).
+/// (`E_EXPORTS_EMPTY_SOURCE`), refuse un `\` double devant `{{`
+/// (`E_EXPORTS_DOUBLE_BACKSLASH`) et rapporte les échecs de compilation
+/// (`E_EXPORTS_HBS`, `E_EXPORTS_RHAI`).
 pub fn validate_source(key: &str, dir: &Path) -> Result<()> {
     validate_key(key)?;
     let files = read_source_dir(dir)?;
@@ -344,6 +419,13 @@ pub fn validate_source(key: &str, dir: &Path) -> Result<()> {
         )));
     }
     for file in &files {
+        if file.templated && file.content.contains("\\\\{{") {
+            return Err(Error::Other(format!(
+                "E_EXPORTS_DOUBLE_BACKSLASH: {}: two literal backslashes before {{{{ would \
+                 escape the auto-escaped expression; use \\x5C for a backslash in a Rhai string",
+                file.name
+            )));
+        }
         compile_file(&file.name, file.templated, &file.content)?;
     }
     Ok(())
@@ -467,7 +549,9 @@ pub fn unpack(exports: &PublishedExports) -> Result<BTreeMap<String, String>> {
 /// `module.rhai` sous `<dir>/<clé>.rhai` et chaque `<nom>.hbs` sous
 /// `<dir>/<clé>/<nom>.hbs`, en créant les répertoires. Après un [`unpack`] réussi et
 /// avant d'écrire, retire `<dir>/<clé>.rhai` et `<dir>/<clé>` : un export supprimé
-/// par le fournisseur ne survit pas.
+/// par le fournisseur ne survit pas. Pose ensuite le témoin
+/// `<dir>/.<clé>.imported`, avant tout fichier d'import : [`remove_imports`] ne
+/// retire que ce que [`write_imports`] a posé.
 ///
 /// # Errors
 ///
@@ -476,6 +560,7 @@ pub fn unpack(exports: &PublishedExports) -> Result<BTreeMap<String, String>> {
 pub fn write_imports(exports: &PublishedExports, dir: &Path) -> Result<()> {
     let files = unpack(exports)?;
     remove_previous(&exports.key, dir)?;
+    write_marker(&exports.key, dir)?;
     if let Some(module) = files.get("module.rhai") {
         fs::create_dir_all(dir)
             .map_err(|e| Error::Other(format!("E_EXPORTS_WRITE: {}: {e}", dir.display())))?;
@@ -527,6 +612,226 @@ fn remove_previous(key: &str, dir: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Emplacement du témoin `<dir>/.<clé>.imported` posé par [`write_imports`].
+fn marker_path(key: &str, dir: &Path) -> PathBuf {
+    dir.join(format!(".{key}.imported"))
+}
+
+/// Pose le témoin `<dir>/.<clé>.imported` avant que [`write_imports`] n'écrive les
+/// fichiers d'import : [`remove_imports`] n'en retire que si ce témoin existe, et
+/// des imports posés à la main ne sont jamais supprimés.
+///
+/// `O_NOFOLLOW` (`0o400000`, valeur Linux de `open(2)`) fait échouer l'ouverture
+/// sur un lien symbolique à l'emplacement du témoin (`ELOOP`) : le fichier
+/// extérieur n'est jamais écrit.
+fn write_marker(key: &str, dir: &Path) -> Result<()> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    fs::create_dir_all(dir).map_err(|e| Error::Other(format!("E_EXPORTS_WRITE: {}: {e}", dir.display())))?;
+    let target = marker_path(key, dir);
+    fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .custom_flags(0o400_000) // O_NOFOLLOW (Linux).
+        .open(&target)
+        .map_err(|e| Error::Other(format!("E_EXPORTS_WRITE: {}: {e}", target.display())))?;
+    Ok(())
+}
+
+/// Retire les imports d'une clé d'exports : `<dir>/<clé>.rhai`, `<dir>/<clé>` et le
+/// témoin `<dir>/.<clé>.imported`, comme [`write_imports`], sans jamais suivre un
+/// lien symbolique.
+///
+/// Sans témoin — des imports posés à la main — la clé n'est pas retirée : le
+/// retrait ne porte que sur ce que [`write_imports`] a écrit. Une clé que
+/// [`validate_key`] refuse n'est pas une erreur et ne touche à rien.
+///
+/// # Errors
+///
+/// [`Error::Other`] `E_EXPORTS_WRITE` pour un retrait impossible.
+pub fn remove_imports(key: &str, dir: &Path) -> Result<()> {
+    if validate_key(key).is_err() {
+        return Ok(());
+    }
+    let marker = marker_path(key, dir);
+    // symlink_metadata lit les métadonnées du lien lui-même, sans le suivre : un
+    // lien ou un répertoire à l'emplacement du témoin n'est pas un témoin.
+    let Ok(meta) = fs::symlink_metadata(&marker) else {
+        // Pas de témoin : imports posés à la main, jamais supprimés.
+        return Ok(());
+    };
+    if !meta.is_file() || meta.file_type().is_symlink() {
+        return Ok(());
+    }
+    remove_previous(key, dir)?;
+    fs::remove_file(&marker)
+        .map_err(|e| Error::Other(format!("E_EXPORTS_WRITE: {}: {e}", marker.display())))?;
+    Ok(())
+}
+
+/// Retient `TenantService` (scope Tenant) et `SystemService` (scope System) des
+/// deux listes de déclarations d'un paquet, dédoublonnées sur (clé, scope), et
+/// ignore toute autre variante.
+#[must_use]
+pub fn declared_services(
+    requirements: &[VynilPackageRequirement],
+    recommandations: &[VynilPackageRecommandation],
+) -> Vec<Declared> {
+    let mut out: Vec<Declared> = Vec::new();
+    let mut push = |key: &str, scope: Scope| {
+        let declared = Declared {
+            key: key.to_string(),
+            scope,
+        };
+        if !out.contains(&declared) {
+            out.push(declared);
+        }
+    };
+    for req in requirements {
+        match req {
+            VynilPackageRequirement::TenantService(key) => push(key, Scope::Tenant),
+            VynilPackageRequirement::SystemService(key) => push(key, Scope::System),
+            _ => {}
+        }
+    }
+    for rec in recommandations {
+        match rec {
+            VynilPackageRecommandation::TenantService(key) => push(key, Scope::Tenant),
+            VynilPackageRecommandation::SystemService(key) => push(key, Scope::System),
+            VynilPackageRecommandation::CustomResourceDefinition(_) => {}
+        }
+    }
+    out
+}
+
+/// Vrai quand une entrée de service publié est visible par le consommateur :
+/// un consommateur Tenant écarte les services dont `tenant` est renseigné et
+/// différent de `tenant`, les autres consommateurs écartent tout service dont
+/// `tenant` est renseigné.
+fn entry_visible(entry: &serde_json::Value, consumer: ConsumerKind, tenant: Option<&str>) -> bool {
+    entry
+        .get("tenant")
+        .and_then(serde_json::Value::as_str)
+        .is_none_or(|owner| match consumer {
+            ConsumerKind::Tenant => tenant.is_some_and(|own| own == owner),
+            ConsumerKind::Service | ConsumerKind::System => false,
+        })
+}
+
+/// Extrait la carte publiée `status.exports` d'une instance, ou `None` quand
+/// elle est absente ou mal formée (le `status` est une entrée non fiable).
+fn parse_exports(value: Option<&serde_json::Value>) -> Option<PublishedExports> {
+    let obj = value?.as_object()?;
+    let field = |name: &str| obj.get(name).and_then(serde_json::Value::as_str);
+    Some(PublishedExports {
+        key: field("key")?.to_string(),
+        hash: field("hash")?.to_string(),
+        content: field("content")?.to_string(),
+    })
+}
+
+/// Désigne le fournisseur d'une clé : le premier service porté par la clé, dans
+/// l'ordre des instances reçues, retenu par la visibilité si fournie. Rend
+/// l'instance et ses exports publiés — la clé ne se résout que si
+/// `status.exports.key` égale la clé déclarée, sans repli.
+fn provider_in<'a>(
+    instances: &'a [serde_json::Value],
+    key: &str,
+    visible: Option<(ConsumerKind, Option<&str>)>,
+) -> Option<(&'a serde_json::Value, Option<PublishedExports>)> {
+    for instance in instances {
+        let Some(services) = instance
+            .get("status")
+            .and_then(|status| status.get("services"))
+            .and_then(serde_json::Value::as_array)
+        else {
+            continue;
+        };
+        let carried = services.iter().any(|entry| {
+            entry.get("key").and_then(serde_json::Value::as_str) == Some(key)
+                && visible
+                    .as_ref()
+                    .is_none_or(|(consumer, tenant)| entry_visible(entry, *consumer, *tenant))
+        });
+        if !carried {
+            continue;
+        }
+        let exports = instance.get("status").and_then(|status| status.get("exports"));
+        return Some((instance, parse_exports(exports)));
+    }
+    None
+}
+
+/// Carte `Resolved` depuis l'instance fournisseur et ses exports retenus.
+fn resolved_from(instance: &serde_json::Value, kind: &str, key: &str, exports: PublishedExports) -> Resolved {
+    let meta = |field: &str| {
+        instance
+            .get("metadata")
+            .and_then(|metadata| metadata.get(field))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_string()
+    };
+    Resolved {
+        key: key.to_string(),
+        kind: kind.to_string(),
+        namespace: meta("namespace"),
+        name: meta("name"),
+        exports,
+    }
+}
+
+/// Résout le fournisseur de chaque service déclaré par un consommateur.
+///
+/// Reproduit la mécanique des services du contexte de rendu : les instances sont
+/// des objets JSON `{metadata, status}` dans l'ordre reçu ; le premier service
+/// portant la clé désigne le fournisseur, dont les exports ne sont retenus que si
+/// `status.exports.key` égale la clé. Une clé déclarée dans les deux scopes est
+/// cherchée d'abord côté Tenant ; le côté System n'est consulté que si aucun
+/// service tenant ne porte la clé. Rend au plus une entrée par clé, triées par clé.
+#[must_use]
+pub fn resolve(
+    consumer: ConsumerKind,
+    tenant: Option<&str>,
+    declared: &[Declared],
+    tenant_instances: &[serde_json::Value],
+    service_instances: &[serde_json::Value],
+) -> Vec<Resolved> {
+    let mut by_key: BTreeMap<String, Resolved> = BTreeMap::new();
+    // Une clé portée par un service tenant (côté consulté) verrouille la clé :
+    // le côté System n'est pas consulté, quelle que soit l'ordre des déclarations.
+    let mut tenant_carried: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for d in declared.iter().filter(|d| d.scope == Scope::Tenant) {
+        if consumer != ConsumerKind::Tenant {
+            continue;
+        }
+        if let Some((instance, exports)) = provider_in(tenant_instances, &d.key, None) {
+            // Un service tenant porte la clé : le côté System ne sera pas consulté.
+            tenant_carried.insert(d.key.clone());
+            if let Some(exports) = exports.filter(|e| e.key == d.key) {
+                by_key.insert(
+                    d.key.clone(),
+                    resolved_from(instance, "TenantInstance", &d.key, exports),
+                );
+            }
+        }
+    }
+    for d in declared.iter().filter(|d| d.scope == Scope::System) {
+        if tenant_carried.contains(&d.key) {
+            continue;
+        }
+        if let Some((instance, exports)) = provider_in(service_instances, &d.key, Some((consumer, tenant)))
+            && let Some(exports) = exports.filter(|e| e.key == d.key)
+        {
+            by_key.insert(
+                d.key.clone(),
+                resolved_from(instance, "ServiceInstance", &d.key, exports),
+            );
+        }
+    }
+    by_key.into_values().collect()
+}
+
 /// Conversion `rhai::Map` #{key, hash, content} vers [`PublishedExports`].
 fn map_to_published(map: Map) -> Result<PublishedExports> {
     let mut key = None;
@@ -566,13 +871,18 @@ fn published_to_dynamic(published: &PublishedExports) -> Dynamic {
 ///
 /// `exports_imports_dir()`, `exports_read_dir(dir)` (tableau de `#{name, templated,
 /// content}`), `exports_validate_source(key, dir)`, `exports_pack(key, map)` (→
-/// `#{key, hash, content}`) et `exports_write(exports_map, dir)`.
+/// `#{key, hash, content}`), `exports_write(exports_map, dir)`,
+/// `exports_remove(key, dir)` et `exports_resolve(consumer, tenant, package,
+/// tenant_instances, service_instances)` (→ tableau de `#{key, kind, namespace,
+/// name, exports}`).
 pub fn exports_rhai_register(engine: &mut Engine) {
     engine.register_fn("exports_imports_dir", exports_imports_dir);
     engine.register_fn("exports_read_dir", exports_read_dir);
     engine.register_fn("exports_validate_source", exports_validate_source);
     engine.register_fn("exports_pack", exports_pack);
     engine.register_fn("exports_write", exports_write);
+    engine.register_fn("exports_remove", exports_remove);
+    engine.register_fn("exports_resolve", exports_resolve);
 }
 
 fn exports_imports_dir() -> String {
@@ -613,15 +923,84 @@ fn exports_write(exports: Map, dir: &str) -> RhaiRes<()> {
     let published = map_to_published(exports).map_err(rhai_err)?;
     write_imports(&published, Path::new(dir)).map_err(rhai_err)
 }
+
+/// Binding `exports_remove(key, dir)` : retire les imports d'une clé d'exports ;
+/// une clé que [`validate_key`] refuse est un no-op, jamais une erreur.
+fn exports_remove(key: &str, dir: &str) -> RhaiRes<()> {
+    remove_imports(key, Path::new(dir)).map_err(rhai_err)
+}
+
+/// Conversion d'un tableau Rhai d'objets k8s vers des `serde_json::Value`.
+fn to_json_array(array: Array) -> RhaiRes<Vec<serde_json::Value>> {
+    array
+        .into_iter()
+        .map(|item| {
+            rhai::serde::from_dynamic::<serde_json::Value>(&item).map_err(|e| rhai_err(Error::RhaiError(e)))
+        })
+        .collect()
+}
+
+/// Binding `exports_resolve(consumer, tenant, package, tenant_instances,
+/// service_instances)` : `consumer` vaut `"tenant"`, `"service"` ou `"system"`,
+/// `tenant` est le nom du tenant du consommateur (`""` pour service et system),
+/// `package` est le `VynilPackageSource` du consommateur, et chaque résultat est
+/// `#{key, kind, namespace, name, exports}`.
+fn exports_resolve(
+    consumer: &str,
+    tenant: &str,
+    package: VynilPackageSource,
+    tenant_instances: Array,
+    service_instances: Array,
+) -> RhaiRes<Vec<Dynamic>> {
+    let kind = match consumer {
+        "tenant" => ConsumerKind::Tenant,
+        "service" => ConsumerKind::Service,
+        "system" => ConsumerKind::System,
+        other => {
+            return Err(rhai_err_str(format!(
+                "E_EXPORTS_CONSUMER: {other:?} is not tenant, service or system"
+            )));
+        }
+    };
+    let VynilPackageSource {
+        requirements,
+        recommandations,
+        ..
+    } = package;
+    let declared = declared_services(&requirements, recommandations.as_deref().unwrap_or(&[]));
+    let tenant_instances = to_json_array(tenant_instances)?;
+    let service_instances = to_json_array(service_instances)?;
+    let resolved = resolve(
+        kind,
+        if tenant.is_empty() { None } else { Some(tenant) },
+        &declared,
+        &tenant_instances,
+        &service_instances,
+    );
+    Ok(resolved
+        .into_iter()
+        .map(|entry| {
+            let mut map = Map::new();
+            map.insert("key".into(), Dynamic::from(entry.key));
+            map.insert("kind".into(), Dynamic::from(entry.kind));
+            map.insert("namespace".into(), Dynamic::from(entry.namespace));
+            map.insert("name".into(), Dynamic::from(entry.name));
+            map.insert("exports".into(), published_to_dynamic(&entry.exports));
+            Dynamic::from_map(map)
+        })
+        .collect())
+}
 #[cfg(test)]
 mod tests {
     use crate::{
         Result,
         exports::{
-            EXPORTS_MAX_DECOMPRESSED, EXPORTS_MAX_SIZE, PublishedExports, RESERVED_KEYS, SourceFile,
-            imports_dir, pack, read_source_dir, unpack, validate_key, validate_source, write_imports,
+            ConsumerKind, Declared, EXPORTS_MAX_DECOMPRESSED, EXPORTS_MAX_SIZE, PublishedExports,
+            RESERVED_KEYS, Scope, SourceFile, declared_services, imports_dir, pack, read_source_dir,
+            remove_imports, resolve, unpack, validate_key, validate_source, write_imports,
         },
         tools::encode_base64_gz,
+        vynilpackage::{VynilPackageRecommandation, VynilPackageRequirement},
     };
     use std::{
         collections::BTreeMap,
@@ -896,6 +1275,151 @@ mod tests {
             "<dir>/<clé>.rhai doit être un fichier régulier"
         );
         assert_eq!(std::fs::read_to_string(&written).unwrap(), "print(1);");
+
+        // Le témoin non plus : un lien à l'emplacement `<dir>/.<clé>.imported`
+        // fait lever `write_imports`, et le fichier extérieur n'est pas écrit.
+        let marker_victim = outside.path().join("marker-victim");
+        std::fs::write(&marker_victim, "original").unwrap();
+        let marker_link = dir.path().join(".auth.imported");
+        std::fs::remove_file(&marker_link).unwrap();
+        std::os::unix::fs::symlink(&marker_victim, &marker_link).unwrap();
+        let err = write_imports(&published, dir.path()).unwrap_err().to_string();
+        assert!(
+            err.contains(".auth.imported"),
+            "l'erreur doit nommer l'emplacement du témoin : {err}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&marker_victim).unwrap(),
+            "original",
+            "le fichier extérieur du témoin doit être inchangé : le lien n'est jamais suivi"
+        );
+        assert!(
+            std::fs::symlink_metadata(&marker_link)
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "le lien à l'emplacement du témoin est laissé intact"
+        );
+    }
+
+    // ── Must: remove_imports retire les fichiers d'une clé sans suivre les liens ─
+
+    #[test]
+    fn remove_imports_drops_the_key_files_and_ignores_an_invalid_key() {
+        // Must « `remove_imports` retire `<dir>/<clé>.rhai` et `<dir>/<clé>` comme
+        // `write_imports`, sans suivre de lien ; une clé que `validate_key` refuse
+        // n'est pas une erreur et ne touche à rien ».
+        let dir = tempfile::tempdir().unwrap();
+        let published = pack(
+            "auth",
+            &BTreeMap::from([
+                ("module.rhai".to_string(), "print(1);".to_string()),
+                ("x.hbs".to_string(), "hello".to_string()),
+            ]),
+        )
+        .unwrap();
+        write_imports(&published, dir.path()).unwrap();
+        assert!(dir.path().join("auth.rhai").is_file());
+        assert!(dir.path().join("auth").join("x.hbs").is_file());
+        let marker = dir.path().join(".auth.imported");
+        assert!(
+            marker.is_file(),
+            "`write_imports` doit poser le témoin `<dir>/.<clé>.imported`"
+        );
+        assert!(
+            !std::fs::symlink_metadata(&marker)
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "le témoin est un fichier régulier, jamais un lien"
+        );
+
+        remove_imports("auth", dir.path()).unwrap();
+        assert!(
+            !dir.path().join("auth.rhai").exists(),
+            "<dir>/<clé>.rhai doit être retiré"
+        );
+        assert!(!dir.path().join("auth").exists(), "<dir>/<clé> doit être retiré");
+        assert!(
+            !dir.path().join(".auth.imported").exists(),
+            "le témoin `<dir>/.<clé>.imported` posé par `write_imports` doit être retiré"
+        );
+        // Une absence n'est pas une erreur.
+        remove_imports("auth", dir.path()).unwrap();
+
+        // Un lien symbolique est retiré lui-même, jamais suivi : l'import posé
+        // par `write_imports` (témoin compris) dont `<clé>.rhai` a été remplacé
+        // sur disque par un lien vers un fichier extérieur.
+        let outside = tempfile::tempdir().unwrap();
+        let victim = outside.path().join("victim.rhai");
+        std::fs::write(&victim, "original").unwrap();
+        let lnk_published = pack(
+            "lnk",
+            &BTreeMap::from([("module.rhai".to_string(), "print(1);".to_string())]),
+        )
+        .unwrap();
+        write_imports(&lnk_published, dir.path()).unwrap();
+        std::fs::remove_file(dir.path().join("lnk.rhai")).unwrap();
+        std::os::unix::fs::symlink(&victim, dir.path().join("lnk.rhai")).unwrap();
+        remove_imports("lnk", dir.path()).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&victim).unwrap(),
+            "original",
+            "le fichier extérieur doit être inchangé : le lien n'est jamais suivi"
+        );
+        assert!(
+            !dir.path().join("lnk.rhai").exists(),
+            "le lien symbolique lui-même doit être retiré"
+        );
+        assert!(
+            !dir.path().join(".lnk.imported").exists(),
+            "le témoin de la clé retirée doit disparaître"
+        );
+
+        // Une clé que `validate_key` refuse n'est pas une erreur et ne touche à rien.
+        let other = pack(
+            "ok1",
+            &BTreeMap::from([("module.rhai".to_string(), "print(1);".to_string())]),
+        )
+        .unwrap();
+        write_imports(&other, dir.path()).unwrap();
+        for invalid in ["Auth", "test", "context_pre", ""] {
+            remove_imports(invalid, dir.path()).unwrap();
+        }
+        assert!(
+            dir.path().join("ok1.rhai").is_file(),
+            "une clé refusée ne doit rien retirer"
+        );
+        remove_imports("ok1", dir.path()).unwrap();
+        assert!(!dir.path().join("ok1.rhai").exists());
+        assert!(
+            !dir.path().join(".ok1.imported").exists(),
+            "le témoin de la clé retirée doit disparaître"
+        );
+    }
+
+    // ── Scenario: hand-placed imports are never removed ─────────────────────
+
+    #[test]
+    fn hand_placed_imports_are_never_removed() {
+        // Given `<dir>/auth.rhai` et `<dir>/auth/x.hbs` sans témoin, When
+        // `remove_imports("auth", dir)` s'exécute, Then les deux fichiers sont
+        // intacts : sans le témoin `<dir>/.<clé>.imported` posé par
+        // `write_imports`, `remove_imports` ne retire rien.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("auth.rhai"), "// hand-placed").unwrap();
+        std::fs::create_dir(dir.path().join("auth")).unwrap();
+        std::fs::write(dir.path().join("auth/x.hbs"), "hand").unwrap();
+
+        remove_imports("auth", dir.path()).unwrap();
+        assert!(
+            dir.path().join("auth.rhai").is_file(),
+            "un `<dir>/<clé>.rhai` posé à la main (sans témoin) ne doit jamais être retiré"
+        );
+        assert!(
+            dir.path().join("auth").join("x.hbs").is_file(),
+            "un `<dir>/<clé>` posé à la main (sans témoin) ne doit jamais être retiré"
+        );
     }
 
     // ── Must: un nom publié <nom> est limité à 100 caractères ────────────────
@@ -1024,6 +1548,33 @@ mod tests {
             std::fs::read_to_string(dst.path().join("auth/a.hbs")).unwrap(),
             "Hello {{ name }}"
         );
+
+        // Le binding `exports_remove` retire les imports d'une clé ; une clé
+        // refusée par `validate_key` est un no-op, jamais une erreur.
+        let mut script = crate::rhaihandler::Script::new_core(vec![]);
+        let ok = script
+            .eval(&format!(
+                r#"
+                exports_remove("Test", "{}");
+                exports_remove("auth", "{}");
+                true
+                "#,
+                dst.path().display(),
+                dst.path().display(),
+            ))
+            .unwrap();
+        assert!(
+            ok.cast::<bool>(),
+            "exports_remove sur une clé refusée puis valide doit réussir"
+        );
+        assert!(
+            !dst.path().join("auth.rhai").exists(),
+            "exports_remove doit retirer <dir>/<clé>.rhai"
+        );
+        assert!(
+            !dst.path().join("auth").exists(),
+            "exports_remove doit retirer <dir>/<clé>"
+        );
     }
 
     // ── Must: RESERVED_KEYS couvre les scripts de l'agent et les modules ─────
@@ -1109,6 +1660,38 @@ mod tests {
         }
     }
 
+    // ── Scenario: hook names are not export keys ─────────────────────────────
+
+    #[test]
+    fn hook_names_are_not_export_keys() {
+        // Scenario "hook names are not export keys" : `validate_key` réserve par
+        // préfixe les noms de hooks — le répertoire d'imports sur le chemin du
+        // resolver permettrait sinon d'usurper un slot de hook — et le nom exact
+        // `test`, et accepte une clé ordinaire.
+        for reserved in [
+            "context_pre",
+            "install_post",
+            "delete_pre",
+            "backup_run",
+            "restore_run",
+            "template_posts",
+            "schedule_backup",
+            "maintenance_start",
+            "update",
+            "init_from",
+            "test",
+        ] {
+            assert!(
+                validate_key(reserved).is_err(),
+                "{reserved:?} est un nom de hook et doit être refusé"
+            );
+        }
+        assert!(
+            validate_key("auth").is_ok(),
+            "une clé ordinaire doit être acceptée"
+        );
+    }
+
     // ── Must: imports_dir suit VYNIL_IMPORTS_DIR (sans jamais le modifier) ───
 
     #[test]
@@ -1168,5 +1751,348 @@ mod tests {
             validate_source("auth", dir.path()).is_err(),
             "un Handlebars non fermé doit être refusé"
         );
+    }
+
+    // ── Scenario: a literal backslash before a substitution is refused ───────
+
+    #[test]
+    fn a_literal_backslash_before_a_substitution_is_refused() {
+        // Scenario "a literal backslash before a substitution is refused" : un
+        // pré-template contenant deux `\` suivis de `{{` — un `\` littéral qui
+        // échapperait l'expression produite par l'échappement automatique — est
+        // refusé, le message nomme le fichier et indique `\x5C` ; un `\{{` seul
+        // reste valide.
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "module.rhai.hbs", r#"let a = "CORP\\{{x}}";"#);
+        let err =
+            validate_source("auth", dir.path()).expect_err(r"deux `\` suivis de `{{` doivent être refusés");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("module.rhai"),
+            "le message doit nommer le fichier : {msg}"
+        );
+        assert!(
+            msg.contains("\\x5C"),
+            r"le message doit indiquer \x5C pour un antislash dans une chaîne Rhai : {msg}"
+        );
+
+        // Un seul `\` devant `{{` reste valide : le `\` échappe la substitution
+        // côté Handlebars, aucun `\` littéral ne survit devant l'expression.
+        write(dir.path(), "module.rhai.hbs", r#"let a = "CORP\{{x}}";"#);
+        assert!(
+            validate_source("auth", dir.path()).is_ok(),
+            r"un `\{{` seul doit rester valide"
+        );
+
+        // Le refus porte sur toute entrée templatée, pré-template comme `.hbs.hbs`.
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "page.hbs.hbs", r"\\{{x}}");
+        assert!(
+            validate_source("auth", dir.path()).is_err(),
+            r"un `.hbs.hbs` avec `\\{{` doit être refusé"
+        );
+
+        // Une entrée non templatée n'est pas concernée.
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "page.hbs", r#"let a = "CORP\\{{x}}";"#);
+        assert!(
+            validate_source("auth", dir.path()).is_ok(),
+            "une entrée non templatée n'est pas soumise au contrôle"
+        );
+    }
+
+    // ── #361-T3 : declared_services, resolve et le binding exports_resolve ───
+
+    /// `PublishedExports` de `auth` sous forme JSON (pour les fixtures d'instances).
+    fn published_value(key: &str) -> serde_json::Value {
+        let published = pack(
+            key,
+            &BTreeMap::from([("module.rhai".to_string(), "print(1);".to_string())]),
+        )
+        .unwrap();
+        serde_json::to_value(&published).unwrap()
+    }
+
+    // ── Must: declared_services retient les déclarations de services ─────────
+
+    #[test]
+    fn declared_services_keeps_service_declarations_deduped() {
+        let requirements = [
+            VynilPackageRequirement::TenantService("auth".to_string()),
+            VynilPackageRequirement::SystemService("monitoring".to_string()),
+            // doublon sur (clé, scope)
+            VynilPackageRequirement::TenantService("auth".to_string()),
+            // autres variantes : ignorées
+            VynilPackageRequirement::CustomResourceDefinition("x.crd.io".to_string()),
+            VynilPackageRequirement::Cpu(1.0),
+        ];
+        let recommandations = [
+            // doublon sur (clé, scope) avec les requirements
+            VynilPackageRecommandation::TenantService("auth".to_string()),
+            VynilPackageRecommandation::SystemService("monitoring".to_string()),
+            VynilPackageRecommandation::SystemService("tracing".to_string()),
+            VynilPackageRecommandation::CustomResourceDefinition("y.crd.io".to_string()),
+        ];
+        let declared = declared_services(&requirements, &recommandations);
+        let pairs: Vec<(&str, Scope)> = declared
+            .iter()
+            .map(|d| (d.key.as_str(), d.scope.clone()))
+            .collect();
+        assert_eq!(
+            pairs,
+            vec![
+                ("auth", Scope::Tenant),
+                ("monitoring", Scope::System),
+                ("tracing", Scope::System),
+            ],
+            "seulement TenantService/SystemService des deux listes, dédoublonnés sur (clé, scope)"
+        );
+        assert_eq!(declared_services(&[], &[]), Vec::<Declared>::new());
+    }
+
+    // ── Scenario: tenant provider wins over system provider ──────────────────
+
+    #[test]
+    fn tenant_provider_wins_over_system_provider() {
+        // La clé `auth` est déclarée dans les deux scopes et fournie par un
+        // TenantInstance et un ServiceInstance : le consommateur Tenant reçoit
+        // le TenantInstance.
+        let declared = vec![
+            Declared {
+                key: "auth".to_string(),
+                scope: Scope::Tenant,
+            },
+            Declared {
+                key: "auth".to_string(),
+                scope: Scope::System,
+            },
+        ];
+        let tenant_instances = vec![serde_json::json!({
+            "metadata": { "name": "t-inst", "namespace": "ten-ns" },
+            "status": { "services": [{ "key": "auth" }], "exports": published_value("auth") }
+        })];
+        let service_instances = vec![serde_json::json!({
+            "metadata": { "name": "s-inst", "namespace": "sys-ns" },
+            "status": { "services": [{ "key": "auth" }], "exports": published_value("auth") }
+        })];
+        let resolved = resolve(
+            ConsumerKind::Tenant,
+            Some("home"),
+            &declared,
+            &tenant_instances,
+            &service_instances,
+        );
+        assert_eq!(resolved.len(), 1, "au plus une entrée par clé");
+        assert_eq!(resolved[0].key, "auth");
+        assert_eq!(resolved[0].kind, "TenantInstance");
+        assert_eq!(resolved[0].namespace, "ten-ns");
+        assert_eq!(resolved[0].name, "t-inst");
+        assert_eq!(resolved[0].exports.key, "auth");
+    }
+
+    // ── Scenario: service consumer never sees tenant exports ─────────────────
+
+    #[test]
+    fn service_consumer_never_sees_tenant_exports() {
+        // Les mêmes instances qu'au scenario précédent : le consommateur Service
+        // écarte le côté Tenant et résout le ServiceInstance.
+        let declared = vec![
+            Declared {
+                key: "auth".to_string(),
+                scope: Scope::Tenant,
+            },
+            Declared {
+                key: "auth".to_string(),
+                scope: Scope::System,
+            },
+        ];
+        let tenant_instances = vec![serde_json::json!({
+            "metadata": { "name": "t-inst", "namespace": "ten-ns" },
+            "status": { "services": [{ "key": "auth" }], "exports": published_value("auth") }
+        })];
+        let service_instances = vec![serde_json::json!({
+            "metadata": { "name": "s-inst", "namespace": "sys-ns" },
+            "status": { "services": [{ "key": "auth" }], "exports": published_value("auth") }
+        })];
+        let resolved = resolve(
+            ConsumerKind::Service,
+            None,
+            &declared,
+            &tenant_instances,
+            &service_instances,
+        );
+        assert_eq!(resolved.len(), 1);
+        assert_eq!(resolved[0].kind, "ServiceInstance");
+        assert_eq!(resolved[0].name, "s-inst");
+        assert_eq!(resolved[0].namespace, "sys-ns");
+    }
+
+    // ── Scenario: dedicated service of another tenant is skipped ─────────────
+
+    #[test]
+    fn dedicated_service_of_another_tenant_is_skipped() {
+        // Un premier ServiceInstance publiant `auth` avec `tenant: "other"` puis un
+        // second sans `tenant` : le consommateur du tenant `home` résout le second.
+        let declared = vec![
+            Declared {
+                key: "auth".to_string(),
+                scope: Scope::Tenant,
+            },
+            Declared {
+                key: "auth".to_string(),
+                scope: Scope::System,
+            },
+        ];
+        let service_instances = vec![
+            serde_json::json!({
+                "metadata": { "name": "s-other", "namespace": "ns1" },
+                "status": {
+                    "services": [{ "key": "auth", "tenant": "other" }],
+                    "exports": published_value("auth")
+                }
+            }),
+            serde_json::json!({
+                "metadata": { "name": "s-home", "namespace": "ns2" },
+                "status": { "services": [{ "key": "auth" }], "exports": published_value("auth") }
+            }),
+        ];
+        let resolved = resolve(
+            ConsumerKind::Tenant,
+            Some("home"),
+            &declared,
+            &[],
+            &service_instances,
+        );
+        assert_eq!(resolved.len(), 1);
+        assert_eq!(resolved[0].name, "s-home");
+        assert_eq!(resolved[0].namespace, "ns2");
+    }
+
+    // ── Must : les autres consommateurs écartent tout service dont `tenant` est renseigné ──
+
+    #[test]
+    fn non_tenant_consumers_drop_every_tenant_bound_service() {
+        // Un ServiceInstance publiant `auth` avec `tenant` renseigné est écarté
+        // pour les consommateurs Service et System, quelle que soit la clé.
+        let declared = vec![Declared {
+            key: "auth".to_string(),
+            scope: Scope::System,
+        }];
+        let service_instances = vec![serde_json::json!({
+            "metadata": { "name": "s-home", "namespace": "ns2" },
+            "status": {
+                "services": [{ "key": "auth", "tenant": "home" }],
+                "exports": published_value("auth")
+            }
+        })];
+        for consumer in [ConsumerKind::Service, ConsumerKind::System] {
+            let resolved = resolve(consumer, None, &declared, &[], &service_instances);
+            assert!(
+                resolved.is_empty(),
+                "un consommateur {consumer:?} ne doit pas voir un service lié à un tenant"
+            );
+        }
+    }
+
+    // ── Scenario: first provider without exports resolves nothing ────────────
+
+    #[test]
+    fn first_provider_without_exports_resolves_to_nothing() {
+        // Un premier fournisseur du service `auth` sans `status.exports`, un second
+        // avec : `resolve` ne rend rien pour `auth` — pas de repli sur une autre
+        // instance, le code doit venir de l'instance qui fournit la donnée.
+        let declared = vec![Declared {
+            key: "auth".to_string(),
+            scope: Scope::System,
+        }];
+        let service_instances = vec![
+            serde_json::json!({
+                "metadata": { "name": "s-bare", "namespace": "ns1" },
+                "status": { "services": [{ "key": "auth" }] }
+            }),
+            serde_json::json!({
+                "metadata": { "name": "s-full", "namespace": "ns2" },
+                "status": { "services": [{ "key": "auth" }], "exports": published_value("auth") }
+            }),
+        ];
+        let resolved = resolve(ConsumerKind::Service, None, &declared, &[], &service_instances);
+        assert!(
+            resolved.is_empty(),
+            "le premier fournisseur sans exports doit laisser la clé résoudre à rien : {resolved:?}"
+        );
+    }
+
+    // ── Must: les exports retenus portent la clé déclarée ────────────────────
+
+    #[test]
+    fn a_provider_exporting_another_key_resolves_nothing() {
+        // Ses exports ne sont retenus que si `status.exports.key` égale la clé ;
+        // sinon la clé ne résout rien.
+        let declared = vec![Declared {
+            key: "auth".to_string(),
+            scope: Scope::System,
+        }];
+        let service_instances = vec![serde_json::json!({
+            "metadata": { "name": "s-inst", "namespace": "ns1" },
+            "status": {
+                "services": [{ "key": "auth" }],
+                "exports": published_value("other")
+            }
+        })];
+        let resolved = resolve(ConsumerKind::Service, None, &declared, &[], &service_instances);
+        assert!(
+            resolved.is_empty(),
+            "une clé d'exports différente de la clé déclarée ne résout rien : {resolved:?}"
+        );
+    }
+
+    // ── Must: le binding exports_resolve sur un moteur Rhai complet ──────────
+
+    #[test]
+    fn exports_resolve_binding_through_a_rhai_engine() {
+        let pkg_dir = tempfile::tempdir().unwrap();
+        write(
+            pkg_dir.path(),
+            "package.yaml",
+            "apiVersion: vinyl.solidite.fr/v1beta1\nkind: Package\nmetadata:\n  name: consumer\n  category: test\n  description: consumer\n  type: service\n  features: []\nrequirements:\n  - system_service: auth\n",
+        );
+        let instances = serde_json::json!([{
+            "metadata": { "name": "s-inst", "namespace": "sys-ns" },
+            "status": { "services": [{ "key": "auth" }], "exports": published_value("auth") }
+        }]);
+
+        let mut script = crate::rhaihandler::Script::new_core(vec![]);
+        script.set_dynamic("instances", &instances);
+        let out = script
+            .eval(&format!(
+                r#"
+                let pkg = read_package_yaml("{}/package.yaml");
+                let resolved = exports_resolve("service", "", pkg, [], instances);
+                resolved.len() == 1
+                    && resolved[0].key == "auth"
+                    && resolved[0].kind == "ServiceInstance"
+                    && resolved[0].namespace == "sys-ns"
+                    && resolved[0].name == "s-inst"
+                    && resolved[0].exports.key == "auth"
+                    && resolved[0].exports.hash != ""
+                    && resolved[0].exports.content != ""
+                "#,
+                pkg_dir.path().display()
+            ))
+            .unwrap();
+        assert!(
+            out.cast::<bool>(),
+            "exports_resolve doit rendre le ServiceInstance publiant la clé déclarée"
+        );
+
+        // Un consommateur inconnu est refusé.
+        let err = script
+            .eval(&format!(
+                r#"exports_resolve("bogus", "", read_package_yaml("{}/package.yaml"), [], [])"#,
+                pkg_dir.path().display()
+            ))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("E_EXPORTS_CONSUMER"), "cause nommée : {err}");
     }
 }

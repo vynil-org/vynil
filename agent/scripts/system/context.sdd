@@ -207,7 +207,7 @@ Scenario: a package shadows the identity kind slot
   Aucun test mappé
 
 Tasks:
-  [ ] #361-T3 Appeler `exports::load("system", context, exports_imports_dir())`
+  [x] #361-T3 Appeler `exports::load("system", context, exports_imports_dir())`
       (../lib/exports.sdd) après le hook `context_pre` et avant le hook `context_system` : les hooks suivants
       et les templates du paquet disposent des imports.
   [ ] Mapper les scenarios : /agent/tests/rhai_lifecycle.rs ne construit que des moteurs

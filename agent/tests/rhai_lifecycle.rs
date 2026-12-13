@@ -378,3 +378,254 @@ fn tenant_exports_are_published_once_the_install_has_completed() {
     let files = common::exports::unpack(&published).unwrap();
     assert_eq!(files.get("a.hbs").map(String::as_str), Some("static-a"));
 }
+
+// ===== exports load dans la lane context (#361-T3) =====
+
+/// Écrit le `package.yaml` d'un consommateur déclarant `key` en `system_service`.
+fn write_load_consumer_yaml(pkg_dir: &std::path::Path, key: &str) {
+    std::fs::write(
+        pkg_dir.join("package.yaml"),
+        format!(
+            "apiVersion: vinyl.solidite.fr/v1beta1\nkind: Package\nmetadata:\n  name: consumer\n  category: test\n  description: consumer package\n  type: service\n  features: []\nrequirements:\n  - system_service: {key}\n"
+        ),
+    )
+    .unwrap();
+}
+
+/// Écrit le fixture de hook `context_<hook>.rhai` : il lève si les imports du
+/// fournisseur `key` ne sont pas encore déposés dans le répertoire d'imports au
+/// moment où le hook passe — la preuve que `load` a été appelé avant.
+fn write_load_hook(hooks_dir: &std::path::Path, hook: &str, key: &str) {
+    std::fs::write(
+        hooks_dir.join(format!("{hook}.rhai")),
+        format!(
+            "fn run(instance, context) {{\n    assert(host::is_file(`${{exports_imports_dir()}}/{key}.rhai`), \"imports pas encore déposés au hook {hook}\");\n    context\n}}\n"
+        ),
+    )
+    .unwrap();
+}
+
+/// Mock d'un `ServiceInstance` publiant le service `key` et les exports `published`.
+fn build_load_provider_mock(key: &str, published: &common::exports::PublishedExports) -> Dynamic {
+    let json = serde_json::json!({
+        "apiVersion": "vynil.solidite.fr/v1",
+        "kind": "ServiceInstance",
+        "metadata": { "name": "provider-inst", "namespace": "prov-ns" },
+        "spec": { "category": "test", "package": "provider", "options": {} },
+        "status": {
+            "services": [{ "key": key }],
+            "exports": {
+                "key": published.key,
+                "hash": published.hash,
+                "content": published.content
+            }
+        }
+    });
+    serde_json::from_str(&serde_json::to_string(&json).unwrap()).unwrap()
+}
+
+/// Exports de démonstration : un module Rhai.
+fn build_load_demo_exports(key: &str) -> common::exports::PublishedExports {
+    common::exports::pack(
+        key,
+        &std::collections::BTreeMap::from([("module.rhai".to_string(), "fn hello() { \"hi\" }".to_string())]),
+    )
+    .unwrap()
+}
+
+/// Retire les imports `key` du répertoire partagé avant l'essai : un test qui
+/// échoue ne doit pas être satisfait par un dépôt d'une exécution précédente.
+fn clean_imports(key: &str) {
+    let imports = common::exports::imports_dir();
+    std::fs::remove_file(imports.join(format!("{key}.rhai"))).ok();
+    std::fs::remove_dir_all(imports.join(key)).ok();
+}
+
+/// Monte un moteur mocké avec `hooks_dir` en tête du resolver (les hooks de
+/// fixture ombrent les slots livrés) et les lanes `dir1`/`dir2` + la lib.
+#[must_use]
+fn make_lane_script(
+    lanes: [&str; 2],
+    hooks_dir: &str,
+    k8s_mocks: Vec<Dynamic>,
+) -> (Script, Arc<Mutex<Vec<Dynamic>>>) {
+    let base = env!("CARGO_MANIFEST_DIR");
+    let created = Arc::new(Mutex::new(vec![]));
+    let script = Script::new_mock(
+        vec![
+            hooks_dir.to_string(),
+            format!("{base}/scripts/{}", lanes[0]),
+            format!("{base}/scripts/{}", lanes[1]),
+            format!("{base}/scripts/lib"),
+        ],
+        vec![],
+        k8s_mocks,
+        created.clone(),
+    );
+    (script, created)
+}
+
+#[test]
+fn service_context_loads_imports_before_the_service_hook() {
+    // Task #361-T3 (service/context.sdd) : `exports::load("service", ...)` est
+    // appelé après `context_pre` et avant le hook `context_service` — le module
+    // est déposé sur disque dès le passage du hook.
+    let key = "e2esvc";
+    clean_imports(key);
+
+    let pkg = tempfile::tempdir().unwrap();
+    write_load_consumer_yaml(pkg.path(), key);
+    let hooks = tempfile::tempdir().unwrap();
+    write_load_hook(hooks.path(), "context_service", key);
+
+    let published = build_load_demo_exports(key);
+    let provider = build_load_provider_mock(key, &published);
+    let instance_json = serde_json::json!({
+        "apiVersion": "vynil.solidite.fr/v1",
+        "kind": "ServiceInstance",
+        "metadata": { "name": "test-app", "namespace": "default" },
+        "spec": { "category": "test", "package": "consumer", "options": {} },
+        "status": {}
+    });
+    let instance_val: Dynamic =
+        serde_json::from_str(&serde_json::to_string(&instance_json).unwrap()).unwrap();
+    let (mut rhai, _created) =
+        make_lane_script(["service", "service"], &hooks.path().to_string_lossy(), vec![
+            instance_val,
+            provider,
+        ]);
+
+    let mut args = build_args("default", "test-app");
+    args["package_dir"] = serde_json::json!(pkg.path().to_string_lossy().to_string());
+    rhai.set_dynamic("args", &args);
+    rhai.set_dynamic("instance", &instance_json);
+
+    let result = rhai.eval(
+        r#"
+        import "context" as ctx;
+        let built = ctx::run(instance, args);
+        type_of(built) == "map"
+    "#,
+    );
+    assert!(
+        result.is_ok(),
+        "load doit déposer les imports avant le hook context_service : {:?}",
+        result.err()
+    );
+    assert!(
+        common::exports::imports_dir()
+            .join(format!("{key}.rhai"))
+            .is_file(),
+        "load doit déposer le module du fournisseur"
+    );
+    clean_imports(key);
+}
+
+#[test]
+fn tenant_context_loads_imports_before_the_tenant_hook() {
+    // Task #361-T3 (tenant/context.sdd) : `exports::load("tenant", ...)` est
+    // appelé après la boucle qui remplit `context.tenant.services` et avant le
+    // hook `context_tenant`.
+    let key = "e2eten";
+    clean_imports(key);
+
+    let pkg = tempfile::tempdir().unwrap();
+    write_load_consumer_yaml(pkg.path(), key);
+    let hooks = tempfile::tempdir().unwrap();
+    write_load_hook(hooks.path(), "context_tenant", key);
+
+    let published = build_load_demo_exports(key);
+    let provider = build_load_provider_mock(key, &published);
+    let tenant_val = {
+        let json = serde_json::json!({
+            "apiVersion": "vynil.solidite.fr/v1",
+            "kind": "TenantInstance",
+            "metadata": { "name": "tenant-inst", "namespace": "ten-ns" },
+            "spec": { "package": "consumer", "options": {} },
+            "status": {}
+        });
+        serde_json::from_str(&serde_json::to_string(&json).unwrap()).unwrap()
+    };
+    let (mut rhai, _created) = make_lane_script(["tenant", "tenant"], &hooks.path().to_string_lossy(), vec![
+        tenant_val, provider,
+    ]);
+
+    let mut args = build_args("ten-ns", "tenant-inst");
+    args["package_dir"] = serde_json::json!(pkg.path().to_string_lossy().to_string());
+    rhai.set_dynamic("args", &args);
+
+    let result = rhai.eval(
+        r#"
+        let instance = get_tenant_instance("ten-ns", "tenant-inst");
+        import "context" as ctx;
+        let built = ctx::run(instance, args);
+        type_of(built) == "map"
+    "#,
+    );
+    assert!(
+        result.is_ok(),
+        "load doit déposer les imports avant le hook context_tenant : {:?}",
+        result.err()
+    );
+    assert!(
+        common::exports::imports_dir()
+            .join(format!("{key}.rhai"))
+            .is_file(),
+        "load doit déposer le module du fournisseur"
+    );
+    clean_imports(key);
+}
+
+#[test]
+fn system_context_loads_imports_before_the_system_hook() {
+    // Task #361-T3 (system/context.sdd) : `exports::load("system", ...)` est
+    // appelé après `context_pre` et avant le hook `context_system`.
+    let key = "e2esys";
+    clean_imports(key);
+
+    let pkg = tempfile::tempdir().unwrap();
+    write_load_consumer_yaml(pkg.path(), key);
+    let hooks = tempfile::tempdir().unwrap();
+    write_load_hook(hooks.path(), "context_system", key);
+
+    let published = build_load_demo_exports(key);
+    let provider = build_load_provider_mock(key, &published);
+    let instance_json = serde_json::json!({
+        "apiVersion": "vynil.solidite.fr/v1",
+        "kind": "SystemInstance",
+        "metadata": { "name": "test-app", "namespace": "default" },
+        "spec": { "category": "test", "package": "consumer", "options": {} },
+        "status": {}
+    });
+    let instance_val: Dynamic =
+        serde_json::from_str(&serde_json::to_string(&instance_json).unwrap()).unwrap();
+    let (mut rhai, _created) = make_lane_script(["system", "system"], &hooks.path().to_string_lossy(), vec![
+        instance_val,
+        provider,
+    ]);
+
+    let mut args = build_args("default", "test-app");
+    args["package_dir"] = serde_json::json!(pkg.path().to_string_lossy().to_string());
+    rhai.set_dynamic("args", &args);
+    rhai.set_dynamic("instance", &instance_json);
+
+    let result = rhai.eval(
+        r#"
+        import "context" as ctx;
+        let built = ctx::run(instance, args);
+        type_of(built) == "map"
+    "#,
+    );
+    assert!(
+        result.is_ok(),
+        "load doit déposer les imports avant le hook context_system : {:?}",
+        result.err()
+    );
+    assert!(
+        common::exports::imports_dir()
+            .join(format!("{key}.rhai"))
+            .is_file(),
+        "load doit déposer le module du fournisseur"
+    );
+    clean_imports(key);
+}

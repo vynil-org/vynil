@@ -215,7 +215,7 @@ Scenario: offline lane mirrors the live sequence on a synthesized instance
     de test direct de lane Rhai
 
 Tasks:
-  [ ] #361-T3 Appeler `exports::load("service", context, exports_imports_dir())`
+  [x] #361-T3 Appeler `exports::load("service", context, exports_imports_dir())`
       (../lib/exports.sdd) après le hook `context_pre` et avant le hook `context_service` : les hooks suivants
       et les templates du paquet disposent des imports.
   [ ] Mapper les scenarios vers /agent/tests/rhai_lifecycle.rs : parmi ses cinq tests, les

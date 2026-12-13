@@ -100,6 +100,12 @@ fn vynil_owner_register(engine: &mut Engine) {
 impl Script {
     #[must_use]
     pub fn new_core(resolver_path: Vec<String>) -> Self {
+        // #361-T3 : le répertoire d'imports des exports inter-packages est
+        // résolu en dernière position — `import "<clé>"` trouve le module
+        // importé, et les scripts du paquet, de config, d'action et de lib
+        // gardent la priorité.
+        let mut resolver_path = resolver_path;
+        resolver_path.push(crate::exports::imports_dir().to_string_lossy().into_owned());
         let mut script = Self(vynil_core::engine::Script::new_bare(resolver_path));
         core_modules_register(&mut script.engine);
         vynil_owner_register(&mut script.engine);
@@ -425,6 +431,68 @@ mod tests {
             created.lock().unwrap().len(),
             1,
             "the qualified apply is recorded"
+        );
+    }
+
+    // ── #361-T3 : imports_dir en dernière position de resolver_path ──────────
+
+    #[test]
+    fn new_core_resolves_imported_modules_from_the_imports_dir_last() {
+        // Une clé unique sous imports_dir() : `import "<clé>"` doit trouver le
+        // module écrit par un fournisseur, et les répertoires du resolver_path
+        // gardent la priorité sur les imports.
+        //
+        // Le test se relance en sous-processus avec `VYNIL_IMPORTS_DIR` sur un
+        // répertoire temporaire : l'environnement est process-global (et
+        // `set_var` est `unsafe` en edition 2024), et le vrai `/tmp/vynil-imports`
+        // ne doit pas être écrit par les tests unitaires.
+        let key = "rhaimp1";
+        if std::env::var_os("VYNIL_IMPORTS_SUBPROCESS").is_some() {
+            let dir = std::path::PathBuf::from(std::env::var("VYNIL_IMPORTS_DIR").unwrap());
+            std::fs::create_dir_all(&dir).unwrap();
+            let module = dir.join(format!("{key}.rhai"));
+            std::fs::write(&module, "fn who() { \"imported\" }").unwrap();
+
+            let mut s = Script::new_core(vec![]);
+            let out = s
+                .eval(&format!("import \"{key}\" as m; m::who()"))
+                .expect("le module importé doit être résolu depuis imports_dir");
+            assert_eq!(out.to_string(), "imported");
+
+            // Priorité : un script du paquet (répertoire du resolver_path) gagne.
+            let pkg = tempfile::tempdir().unwrap();
+            std::fs::write(pkg.path().join(format!("{key}.rhai")), "fn who() { \"package\" }").unwrap();
+            let mut s = Script::new_core(vec![pkg.path().to_string_lossy().into_owned()]);
+            let out = s
+                .eval(&format!("import \"{key}\" as m; m::who()"))
+                .expect("le module doit se résoudre depuis le répertoire du paquet");
+            assert_eq!(
+                out.to_string(),
+                "package",
+                "les scripts du paquet gardent la priorité sur les imports"
+            );
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            // Le filtre `--exact` exige le chemin complet du module : un nom nu
+            // ne filtre rien et le sous-processus tournerait 0 test en réussissant.
+            .args([
+                "--exact",
+                "rhaihandler::tests::new_core_resolves_imported_modules_from_the_imports_dir_last",
+            ])
+            .env("VYNIL_IMPORTS_DIR", dir.path())
+            .env("VYNIL_IMPORTS_SUBPROCESS", "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success(),
+            "le test en sous-processus (VYNIL_IMPORTS_DIR temporaire) doit réussir : {stdout}"
+        );
+        assert!(
+            stdout.contains("1 passed"),
+            "le sous-processus doit exécuter exactement ce test, pas 0 test : {stdout}"
         );
     }
 }

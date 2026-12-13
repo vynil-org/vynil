@@ -185,13 +185,17 @@ impl HandleBars<'_> {
     }
 
     /// Échappement des valeurs substituées pour `module.rhai` (#361-T2b) : dans
-    /// chaque valeur rendue par `{{x}}` ou un helper en `{{ }}`, `\` devient `\\`,
-    /// `"` devient `\"`, `{` devient `\x7B`, le backtick devient `\x60`, `$`
-    /// `\x24`, le saut de ligne `\n` et le retour chariot `\r` — la valeur tient
-    /// dans une chaîne Rhai entre guillemets doubles sans sortie de chaîne ni
-    /// interpolation. Le mappage de `{` est indispensable : un `$` littéral du
-    /// module devant la valeur (`cost=${{v}}` dans une chaîne backtick) ouvrirait
-    /// sinon une interpolation `${…}` de Rhai sur la valeur du fournisseur.
+    /// chaque valeur rendue par `{{x}}` ou un helper en `{{ }}`, chaque caractère
+    /// traité devient un `\xNN` — `\` devient `\x5C`, `"` devient `\x22`, `{`
+    /// devient `\x7B`, le backtick `\x60`, `$` `\x24`, le saut de ligne `\x0A`
+    /// et le retour chariot `\x0D`. La valeur tient dans une chaîne Rhai entre
+    /// guillemets doubles sans sortie de chaîne ni interpolation, et la sortie ne
+    /// contient jamais `"` : un `\` écrit par l'auteur juste avant la substitution
+    /// (un `\\` du pré-template) ne peut pas s'apparier avec un anti-slash
+    /// d'échappement pour refermer la chaîne. Le mappage de `{` est indispensable :
+    /// un `$` littéral du module devant la valeur (`cost=${{v}}` dans une chaîne
+    /// backtick) ouvrirait sinon une interpolation `${…}` de Rhai sur la valeur du
+    /// fournisseur.
     /// Deux écarts aux règles de la spec, tous deux imposés par le parseur Rhai et
     /// signalés au spec-driver :
     /// - `'` n'est pas mappé : Rhai refuse `\'` (`MalformedEscapeSequence`) et un
@@ -200,7 +204,9 @@ impl HandleBars<'_> {
     /// - les chaînes backtick de Rhai sont brutes (aucune séquence d'échappement) :
     ///   `\x60` et `\x24` y restent littéraux, donc une valeur dans un backtick ne
     ///   ressort pas à l'octet — mais elle ne ferme pas la chaîne ni n'interpole.
-    ///   Le contrat d'auteur reste « la valeur entre guillemets doubles ».
+    ///   Le contrat d'auteur reste « la valeur entre guillemets doubles », et un
+    ///   `\` littéral juste avant une substitution est refusé à la publication
+    ///   (`validate_source`, ./exports.sdd).
     ///
     /// Un moteur sur lequel cette méthode n'est pas appelée ne change pas.
     pub fn escape_for_module(&mut self) {
@@ -208,13 +214,13 @@ impl HandleBars<'_> {
             let mut out = String::with_capacity(s.len());
             for ch in s.chars() {
                 match ch {
-                    '\\' => out.push_str("\\\\"),
-                    '"' => out.push_str("\\\""),
+                    '\\' => out.push_str("\\x5C"),
+                    '"' => out.push_str("\\x22"),
                     '{' => out.push_str("\\x7B"),
                     '`' => out.push_str("\\x60"),
                     '$' => out.push_str("\\x24"),
-                    '\n' => out.push_str("\\n"),
-                    '\r' => out.push_str("\\r"),
+                    '\n' => out.push_str("\\x0A"),
+                    '\r' => out.push_str("\\x0D"),
                     _ => out.push(ch),
                 }
             }
@@ -222,10 +228,64 @@ impl HandleBars<'_> {
         });
     }
 
+    /// Enregistre les partials importés des exports inter-packages (#361-T3) :
+    /// pour chaque sous-répertoire `<clé>` de `dir`, chaque `<nom>.hbs` est
+    /// enregistré sous le nom `<clé>/<nom>`, de sorte que `{{> <clé>/<nom> …}}`
+    /// se résolve. Un `dir` absent est un no-op ; un fichier qui ne compile pas
+    /// est journalisé en warning et sauté.
+    pub fn register_imports(&mut self, dir: &std::path::Path) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            // `dir` absent : rien à importer.
+            return;
+        };
+        let mut keys: Vec<std::path::PathBuf> = entries
+            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+            .filter(|path| path.is_dir())
+            .collect();
+        keys.sort();
+        for key_dir in keys {
+            let Some(key) = key_dir
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+            else {
+                continue;
+            };
+            let Ok(files) = std::fs::read_dir(&key_dir) else {
+                continue;
+            };
+            let mut paths: Vec<std::path::PathBuf> = files
+                .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+                .collect();
+            paths.sort();
+            for path in paths {
+                let Some(name) = path.file_name().map(|n| n.to_string_lossy().into_owned()) else {
+                    continue;
+                };
+                // Seul un `<nom>.hbs` est un partial importé ; le `module.rhai`
+                // d'un export passe par le resolver Rhai, pas ici.
+                let Some(base) = name.strip_suffix(".hbs") else {
+                    continue;
+                };
+                let Ok(content) = std::fs::read_to_string(&path) else {
+                    warn!("exports imports: cannot read {}: skipped", path.display());
+                    continue;
+                };
+                if let Err(e) = self.rhai_register_template(format!("{key}/{base}"), content) {
+                    warn!("exports imports: {}: {e}", path.display());
+                }
+            }
+        }
+    }
+
     /// Moteur complet : tous les helpers de vynil, `render_file` compris.
+    /// Charge les partials importés depuis le répertoire d'exports
+    /// (`exports::imports_dir()`, #361-T3) : tout `new_hbs()` — celui des paquets
+    /// compris — connaît les partials importés.
     #[must_use]
     pub fn new() -> HandleBars<'static> {
-        Self::with_base(vynil_core::hbs::HandleBars::new(), true)
+        let mut hbs = Self::with_base(vynil_core::hbs::HandleBars::new(), true);
+        hbs.register_imports(&crate::exports::imports_dir());
+        hbs
     }
 
     /// Moteur de @new privé des helpers qui touchent à l'hôte (voir la spec de ce module) :
@@ -769,15 +829,18 @@ mod tests {
         }
         let module_cases = [
             ('{', "\\x7B"),
-            ('\\', "\\\\"),
-            ('"', "\\\""),
+            // Un `\` écrit par l'auteur juste avant la substitution ne doit pas
+            // s'apparier avec le `\` d'un échappement : chaque caractère traité
+            // ressort en `\xNN`, jamais en séquence anti-slash.
+            ('\\', "\\x5C"),
+            ('"', "\\x22"),
             // `'` n'est pas mappé côté module : Rhai refuse `\'`, et `'` n'a aucun
             // sens syntaxique en Rhai — il ressort tel quel.
             ('\'', "'"),
             ('`', "\\x60"),
             ('$', "\\x24"),
-            ('\n', "\\n"),
-            ('\r', "\\r"),
+            ('\n', "\\x0A"),
+            ('\r', "\\x0D"),
         ];
         for (ch, encoded) in module_cases {
             let mut hbs = HandleBars::new();
@@ -811,6 +874,42 @@ mod tests {
             !flag.load(std::sync::atomic::Ordering::SeqCst),
             "pwn() a été appelé par l'interpolation ouverte par le `$` du module : \
              {rendered} → {evaluated:?}"
+        );
+    }
+
+    #[test]
+    fn a_backslash_before_the_substitution_cannot_break_the_string() {
+        // Scenario "a backslash before the substitution cannot break the string" :
+        // le pré-template `"CORP\\{{val}}"` laisse un `\` littéral devant la
+        // valeur substituée. Un `\` écrit par l'auteur ne doit pas s'apparier avec
+        // le `\` d'un guillemet échappé de la valeur pour refermer la chaîne Rhai :
+        // la sortie de l'échappement ne contient aucun `"` et rien de la valeur n'est
+        // évalué à l'évaluation du module.
+        let (flag, engine) = pwn_flag();
+        let mut provider = HandleBars::new();
+        provider.escape_for_module();
+        // Le gabarit en Rust est `let a = "CORP\\{{val}}";` : handlebars rend `\\`
+        // en un `\` littéral puis substitue la valeur échappée.
+        let rendered = provider
+            .render(
+                "let a = \"CORP\\\\{{val}}\";",
+                &serde_json::json!({ "val": "\" + pwn() //" }),
+            )
+            .expect("le pré-template doit se rendre");
+        let evaluated = engine.eval::<rhai::Array>(&format!("{rendered}\n[a]"));
+        assert!(
+            !flag.load(std::sync::atomic::Ordering::SeqCst),
+            r"pwn() a été évalué : le `\` de l'auteur a refermé la chaîne avec le `\` d'un guillemet échappé : {rendered}"
+        );
+        let out: rhai::Array = evaluated.expect("le module rendu doit rester du Rhai valide");
+        let a: String = out
+            .into_iter()
+            .next()
+            .and_then(|v| v.into_string().ok())
+            .expect("a doit être une chaîne");
+        assert!(
+            a.starts_with("CORP"),
+            "la chaîne doit rester ouverte et commencer par le texte de l'auteur : {a}"
         );
     }
 
@@ -987,5 +1086,105 @@ mod tests {
             .render("v={{val}}", &serde_json::json!({ "val": r#"a"{b\c'd"e"# }))
             .unwrap();
         assert_eq!(out, r#"v=a"{b\c'd"e"#);
+    }
+
+    // ── #361-T3 : register_imports ───────────────────────────────────────────
+
+    // ── Scenario: imported partials are prefixed by their key ────────────────
+
+    #[test]
+    fn imported_partials_are_prefixed_by_their_key() {
+        // Given `dir/auth/sso.hbs`, When `register_imports(dir)` puis un rendu de
+        // `{{> auth/sso path="/cb"}}`, Then le partial rend avec son paramètre et
+        // le contexte de l'appelant.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("auth")).unwrap();
+        std::fs::write(dir.path().join("auth/sso.hbs"), "sso path={{path}} ns={{ns}}").unwrap();
+        let mut hbs = HandleBars::new();
+        hbs.register_imports(dir.path());
+        let out = hbs
+            .render(
+                r#"{{> auth/sso path="/cb"}}"#,
+                &serde_json::json!({ "ns": "ten-ns" }),
+            )
+            .unwrap();
+        assert_eq!(out, "sso path=/cb ns=ten-ns");
+    }
+
+    // ── Must: dir absent no-op, fichier cassé journalisé et sauté ────────────
+
+    #[test]
+    fn register_imports_ignores_a_missing_dir_and_skips_broken_files() {
+        let mut hbs = HandleBars::new();
+        // `dir` absent : no-op, aucun panic.
+        hbs.register_imports(std::path::Path::new("/nonexistent/vynil-imports-unit-test"));
+
+        // Un fichier qui ne compile pas est sauté ; le valide du même répertoire
+        // s'enregistre quand même ; les non-`.hbs` sont ignorés.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("auth")).unwrap();
+        std::fs::write(dir.path().join("auth/broken.hbs"), "{{#if x}").unwrap();
+        std::fs::write(dir.path().join("auth/ok.hbs"), "ok-{{v}}").unwrap();
+        std::fs::write(dir.path().join("auth/notes.txt"), "ignored").unwrap();
+        hbs.register_imports(dir.path());
+        assert_eq!(
+            hbs.render("{{> auth/ok v=1}}", &serde_json::json!({})).unwrap(),
+            "ok-1",
+            "le partial valide du répertoire doit être enregistré malgré le voisin cassé"
+        );
+        assert!(
+            hbs.render("{{> auth/broken}}", &serde_json::json!({})).is_err(),
+            "le partial qui ne compile pas ne doit pas devenir un partial utilisable"
+        );
+        assert!(
+            hbs.render("{{> auth/notes}}", &serde_json::json!({})).is_err(),
+            "les fichiers non `.hbs` sont ignorés"
+        );
+    }
+
+    // ── Must : `HandleBars::new` appelle `register_imports(exports::imports_dir()) ──
+
+    #[test]
+    fn new_knows_the_imported_partials_of_the_imports_dir() {
+        // `HandleBars::new` appelle `register_imports` avec `exports::imports_dir()`,
+        // si bien que tout moteur neuf — celui des paquets compris — connaît les
+        // partials importés.
+        //
+        // Le test se relance en sous-processus avec `VYNIL_IMPORTS_DIR` sur un
+        // répertoire temporaire : l'environnement est process-global (et
+        // `set_var` est `unsafe` en edition 2024), et le vrai `/tmp/vynil-imports`
+        // ne doit pas être écrit par les tests unitaires.
+        if std::env::var_os("VYNIL_IMPORTS_SUBPROCESS").is_some() {
+            let dir = std::path::PathBuf::from(std::env::var("VYNIL_IMPORTS_DIR").unwrap());
+            std::fs::create_dir_all(dir.join("e2enewhbs")).unwrap();
+            std::fs::write(dir.join("e2enewhbs/probe.hbs"), "probe-{{v}}").unwrap();
+            let mut hbs = HandleBars::new();
+            let out = hbs
+                .render("{{> e2enewhbs/probe v=7}}", &serde_json::json!({}))
+                .unwrap();
+            assert_eq!(out, "probe-7");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            // Le filtre `--exact` exige le chemin complet du module : un nom nu
+            // ne filtre rien et le sous-processus tournerait 0 test en réussissant.
+            .args([
+                "--exact",
+                "handlebarshandler::tests::new_knows_the_imported_partials_of_the_imports_dir",
+            ])
+            .env("VYNIL_IMPORTS_DIR", dir.path())
+            .env("VYNIL_IMPORTS_SUBPROCESS", "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success(),
+            "le test en sous-processus (VYNIL_IMPORTS_DIR temporaire) doit réussir : {stdout}"
+        );
+        assert!(
+            stdout.contains("1 passed"),
+            "le sous-processus doit exécuter exactement ce test, pas 0 test : {stdout}"
+        );
     }
 }

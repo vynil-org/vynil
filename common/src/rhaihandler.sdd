@@ -255,7 +255,7 @@ Handles:
 
 Tasks:
   [x] #361-T1 `new_core` appelle `exports_rhai_register` (./exports.sdd).
-  [ ] #361-T3 `new_core` ajoute `exports::imports_dir()` en dernière position de
+  [x] #361-T3 `new_core` ajoute `exports::imports_dir()` en dernière position de
       `resolver_path`, pour les quatre constructeurs : `import "<clé>" as x;` trouve le module
       importé, et les scripts du paquet, de config, d'action et de lib gardent la priorité.
   [ ] Couvrir la divergence de surface des constructeurs en sondant la présence des noms de script

@@ -329,19 +329,21 @@ Tasks:
         substituée par `{{x}}` ligne par ligne. Une ligne contenant `{`, `\`, `"`, `'`, le
         backtick ou `$` est remplacée en entier par `{{vynil_lit "<base64 de la ligne>"}}` ;
         les autres lignes et les fins de ligne restent brutes, pour que l'indentation des
-        partials s'applique et que la taille du rendu reste linéaire. Une valeur multiligne
+        partials s'applique et que la taille du rendu reste linéaire (le temps de compilation
+        chez le consommateur croît plus vite, borné par `EXPORTS_MAX_SIZE`). Une valeur multiligne
         republiée dans une chaîne `"…"` d'un module échoue à la publication, sans exécution ;
-      - `escape_for_module()` : elle remplace `\` par `\\`, `"` par `\"`, `{` par `\x7B` (un
+      - `escape_for_module()` : elle remplace `\` par `\x5C`, `"` par `\x22`, `{` par `\x7B` (un
         `$` littéral du template devant la valeur ne doit pas ouvrir une interpolation), le
-        backtick par `\x60`, `$` par `\x24`, saut de ligne par `\n`, retour chariot par `\r` ; `'` reste
-        tel quel (Rhai refuse `\'`). La valeur ne ressort à l'octet que dans une chaîne entre
+        backtick par `\x60`, `$` par `\x24`, saut de ligne par `\x0A`, retour chariot par `\x0D` ;
+        `'` reste tel quel. La sortie ne contient jamais `"` : un `\` écrit par l'auteur juste
+        avant la substitution ne peut pas faire sortir la valeur de sa chaîne. La valeur ne ressort à l'octet que dans une chaîne entre
         guillemets doubles ; une chaîne backtick, brute, garde les séquences littérales sans
         rien interpoler. Une substitution hors chaîne, dans une chaîne brute `#"…"#` ou dans
         un commentaire n'est pas protégée. Ne passent pas non plus par cet échappement : `{{{x}}}`
         et les helpers de bloc qui écrivent directement (`to_json`, `from_json`, `jsonnet`) ;
       - les deux sont exposées à Rhai sur le type `HandleBars` ; un moteur sur lequel elles
         ne sont pas appelées ne change pas. `{{{x}}}` reste brut.
-  [ ] #361-T3 Ajouter `HandleBars::register_imports(dir)` : pour chaque sous-répertoire
+  [x] #361-T3 Ajouter `HandleBars::register_imports(dir)` : pour chaque sous-répertoire
       `<clé>` de `dir`, enregistrer chaque `<nom>.hbs` sous le nom `<clé>/<nom>` ; `dir`
       absent ne fait rien ; un fichier qui ne compile pas est journalisé en warning et
       sauté. @HandleBars::new l'appelle avec `exports::imports_dir()`, si bien que tout
@@ -438,6 +440,12 @@ Scenario: an export included by another provider stays inert
   Given l'export publié par A (valeur avec backtick et `${pwn()}`) inclus
     par B dans un `module.rhai.hbs`, en chaîne backtick puis entre guillemets doubles
   Then rien n'est évalué, et la forme entre guillemets doubles rend la valeur à l'octet
+
+Scenario: a backslash before the substitution cannot break the string
+  Given un moteur `escape_for_module`, le template `let a = "CORP\\{{val}}";` et une valeur
+    `" + host::file_read("x") //`
+  When le module rendu est évalué
+  Then rien de la valeur n'est évalué
 
 Scenario: multiline values keep the partial indentation
   Given un partial indenté substituant une valeur multiligne avec et sans caractère traité

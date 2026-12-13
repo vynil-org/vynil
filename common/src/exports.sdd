@@ -33,6 +33,7 @@ Exposes:
   `pack(key, files: &BTreeMap<String, String>) -> Result<PublishedExports>`
   `unpack(exports: &PublishedExports) -> Result<BTreeMap<String, String>>`
   `write_imports(exports: &PublishedExports, dir: &Path) -> Result<()>`
+  `remove_imports(key, dir: &Path) -> Result<()>`
   `declared_services(requirements: &[VynilPackageRequirement],
     recommandations: &[VynilPackageRecommandation]) -> Vec<Declared>`
   `resolve(consumer: ConsumerKind, tenant: Option<&str>, declared: &[Declared],
@@ -49,6 +50,10 @@ Must:
     `semver`, `password`, `http`, `k8s`, `oci`, `s3`) et le basename sans extension de chaque
     `agent/scripts/**/*.rhai`. Un test parcourt ce répertoire et échoue sur tout basename
     conforme au motif de clé mais absent de la liste.
+  `validate_key` réserve aussi, par préfixe, les noms de hooks, que le répertoire d'imports
+    sur le chemin du resolver permettrait sinon d'usurper : `context_`, `install_`,
+    `delete_`, `backup_`, `restore_`, `template_`, `schedule_backup`, `maintenance_`,
+    `update_`, `init_from`, et le nom exact `test`.
   Un nom de fichier publié est soit `module.rhai`, soit `<nom>.hbs` avec `<nom>` conforme à
     `^[A-Za-z0-9_-]{1,100}$` : un nom accepté doit pouvoir être écrit sur disque.
   `read_source_dir` lit un répertoire plat et mappe : `module.rhai` → (`module.rhai`,
@@ -59,6 +64,9 @@ Must:
   `validate_source` valide la clé, lit par `read_source_dir`, refuse un répertoire vide, compile
     les entrées templatées (pré-templates comme `module.rhai.hbs`) en Handlebars et les autres
     selon leur nom, comme `pack`.
+  `validate_source` refuse une entrée templatée contenant deux `\` suivis de `{{` : ce `\`
+    littéral échapperait l'expression produite par l'échappement automatique. Le message
+    nomme le fichier et indique `\x5C` pour un antislash dans une chaîne Rhai.
   `pack` valide la clé et les noms, refuse une carte vide, compile chaque `*.hbs` comme
     template Handlebars et `module.rhai` comme script Rhai (syntaxe seule, sans évaluation).
     `content` est le JSON de la carte, compressé et encodé par le codec de ./tools.sdd ;
@@ -77,6 +85,11 @@ Must:
     d'écrire, elle retire `<dir>/<clé>.rhai` et `<dir>/<clé>` : un export supprimé par le
     fournisseur ne survit pas. Un lien symbolique à l'un de ces emplacements est retiré
     lui-même, jamais suivi.
+  `write_imports` pose le témoin `<dir>/.<clé>.imported`, avant d'écrire les fichiers.
+  `remove_imports` ne retire `<dir>/<clé>.rhai`, `<dir>/<clé>` et le témoin que si ce témoin
+    existe : des imports posés à la main (`package test`, `package lint`) ne sont jamais
+    supprimés. Il retire comme `write_imports`, sans suivre de lien ; une clé que `validate_key` refuse n'est pas une erreur et ne touche à
+    rien.
   `declared_services` retient `TenantService` (scope Tenant) et `SystemService` (scope
     System) des deux listes, dédoublonnés sur (clé, scope), et ignore toute autre variante.
   `resolve` reproduit la mécanique des services du contexte de rendu (/agent/scripts/lib/build_context.rhai
@@ -99,7 +112,8 @@ Must:
   `exports_rhai_register` expose : `exports_imports_dir()`, `exports_read_dir(dir)` →
     tableau de `#{name, templated, content}`, `exports_validate_source(key, dir)`,
     `exports_pack(key, map)` →
-    `#{key, hash, content}`, `exports_write(exports_map, dir)`, et
+    `#{key, hash, content}`, `exports_write(exports_map, dir)`,
+    `exports_remove(key, dir)`, et
     `exports_resolve(consumer, tenant, package, tenant_instances, service_instances)` où
     `consumer` vaut `"tenant"`, `"service"` ou `"system"`, `package` est le
     `VynilPackageSource` du consommateur, et chaque résultat est
@@ -169,6 +183,19 @@ Scenario: symlink in the imports directory is not followed
   When `write_imports` s'exécute
   Then le fichier extérieur est inchangé et `<dir>/<clé>.rhai` est un fichier régulier
 
+Scenario: hand-placed imports are never removed
+  Given `<dir>/auth.rhai` et `<dir>/auth/x.hbs` sans témoin
+  When `remove_imports("auth", dir)` s'exécute
+  Then les deux fichiers sont intacts
+
+Scenario: hook names are not export keys
+  Then `validate_key` refuse `context_pre`, `install_post`, `delete_pre` et `test`, et
+    accepte `auth`
+
+Scenario: a literal backslash before a substitution is refused
+  Given un `module.rhai.hbs` contenant `"CORP\\{{x}}"`
+  Then `validate_source` lève en nommant le fichier, et accepte `\{{x}}`
+
 Scenario: a module pre-template is checked as Handlebars
   Given un `module.rhai.hbs` contenant `<p>{{ n }}</p>` (Rhai invalide), puis un autre au
     Handlebars non fermé
@@ -179,5 +206,8 @@ Tasks:
       `validate_source`,
       `pack`, `unpack`, `write_imports` et leurs bindings ; `pub mod exports;` dans ./lib.rs ;
       appel d'`exports_rhai_register` dans `Script::new_core` (./rhaihandler.rs).
-  [ ] #361-T3 Ajouter `declared_services`, `resolve` et le binding `exports_resolve`.
+  [x] #361-T3d Témoin d'import écrit par `write_imports` et exigé par `remove_imports`.
+  [x] #361-T3b Préfixes de hooks réservés, refus du double `\` avant `{{`,
+      `remove_imports` et son binding.
+  [x] #361-T3 Ajouter `declared_services`, `resolve` et le binding `exports_resolve`.
   [ ] #361-T4 Ajouter `combined_hash`.
