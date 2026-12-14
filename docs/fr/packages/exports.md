@@ -3,7 +3,7 @@
 Un paquet peut **publier** des fichiers pour d'autres paquets, et un autre paquet peut
 les **consommer**. Le fournisseur publie en fin d'installation, dans le `status` de sa
 propre instance ; les consommateurs reçoivent les fichiers sur disque, à partir de leur
-hook `context_<type>` (voir [Consommer](#consommer-déclaration-et-utilisation)). Rien ne passe par le JukeBox : les fournisseurs
+hook `context_<type>` (voir [Consommer](#consommer-declaration-et-usage)). Rien ne passe par le JukeBox : les fournisseurs
 sont résolus exactement comme les services.
 
 ## Publier : le répertoire `exports/`
