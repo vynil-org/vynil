@@ -39,6 +39,15 @@ Depends on:
   ../mkdocs.yml
 
 Tasks:
+  [x] #361-T6 Dans ./packages/exports.md et ./fr/packages/exports.md, section sécurité :
+      le module importé s'exécute dans un moteur confiné (liste de ce qui est disponible,
+      pas de `host::`, `k8s`, `http`, `s3`, `oci`, `import` ; seules des données entrent et
+      sortent ; limites) ; les partials n'admettent que les helpers de la liste ; écrire un
+      `status` d'instance revient à fournir du code, le droit a été retiré aux admins de
+      namespace et les clusters existants doivent mettre à jour le paquet `vynil`.
+  [x] #361-T6b Mêmes pages : `sleep` et `gen_private_key` indisponibles pour le code importé ;
+      un nom de partial calculé est refusé ; le confinement protège les droits, pas la
+      disponibilité ; ne promettre aucune borne de temps ni de pile.
   [x] #361-T5 Écrire ./packages/exports.md et ./fr/packages/exports.md, liées depuis
       mkdocs.yml : répertoire `exports/` et ses quatre formes de fichiers ; échappement
       (`\{{…}}`, `{{{{raw}}}}`) dans les fichiers pré-templatés ; l'échappement automatique

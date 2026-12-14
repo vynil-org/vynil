@@ -183,6 +183,64 @@ outside a cluster, place the provider imports there (as `<key>.rhai` and
   published hash at every reinstallation of the provider — and re-runs all of its
   consumers.
 
+## Security
+
+An export is untrusted code: it arrives through `status.exports` of another instance
+and runs inside the agent, which holds `cluster-admin`. Inter-package exports are
+therefore confined.
+
+### The imported module runs in a confined engine
+
+`import "<key>"` does not run the provider's module in your script's engine: the
+module is compiled and evaluated in a separate engine, and only its relay
+reaches your script. The confined engine provides only:
+
+- the `core`, crypto (hashes), `semver` and `password` registrars of `vynil-core`, and
+  the static `core` module.
+
+It provides no `host::` group (environment, files, shell: `get_env`, `file_read`,
+`shell_run`, …), no `http`, `k8s`, `s3` or `oci`, no instance surface, no `handlebars`,
+and it resolves no `import`: a module that imports another module fails. `sleep` and
+`gen_private_key` (unbounded duration) are not usable in it either, neither globally
+nor through `core::`: the call raises.
+
+Only data crosses the relay, in both directions: unit, boolean, integer, float,
+character, string, blob, and arrays and maps of those types, recursively. A function or
+a closure never crosses — returning one, throwing one or passing one as an argument is
+an error. Any error raised by the module reaches your script as an error whose value is
+a string (`E_EXPORTS_SANDBOX: …`); a value thrown by `throw` never crosses as-is. The
+engine bounds sizes and depth: 1,000,000 operations, 64 call levels, strings of 1 MiB,
+10,000 array and map entries — beyond that, an error.
+
+The confinement protects rights — host, cluster, network, secrets — not availability:
+neither execution time nor stack is bounded, and an exported module can still make the
+consumer's Job fail (stack overflow through recursion or excessive nesting, long
+computation in a native call).
+
+### Partials only compute
+
+A published partial may only invoke the helpers of an allow list: the built-ins and
+extras of Handlebars, the string, JSON, regex, UUID, encoding, crypto and password
+helpers — except `gen_private_key`, refused in partials too because its duration is
+unbounded — and the Vynil context helpers. An invocation must name its helper
+literally: a head that is a path or a subexpression is refused, with or without
+parameters. A subexpression used as an argument or as a hash value is an invocation
+too: its helper must be on the list, even without parameters. A partial name is always
+literal — a computed name (`{{> (lookup this "n")}}`) is refused, because the result of
+a helper would become a name copied into the render's error message. `pack` refuses a
+partial that names a helper outside the list (`E_EXPORTS_HELPER`), so the provider
+learns at installation time; `write_imports` re-checks every decoded partial, because a
+`status` may have been written without passing through `pack`. The host helpers
+(`env_var`, `render_file`, `render_template`, `jsonnet`) are refused in every position:
+block, raw block, subexpression, `else`, hash parameter, partial block, `*inline`.
+
+### Writing a status is providing code
+
+`status.exports` carries code the agent executes: writing it hands the agent code to
+run under `cluster-admin`. The `update` right on `tenantinstances/status` has been
+removed from the role aggregated to `admin`: no role intended for a user writes a
+status. **Existing clusters must update the `vynil` package** to get that RBAC change.
+
 ## Complete example
 
 Provider package (`type: service`):

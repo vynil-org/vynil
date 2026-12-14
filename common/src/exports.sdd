@@ -73,6 +73,10 @@ Must:
     `hash` est le sha256 hexadécimal de ce JSON avant compression (indépendant de gzip).
     Un `content` plus long que `EXPORTS_MAX_SIZE` est une erreur qui donne la taille et le
     plafond.
+  `pack` passe chaque `*.hbs` par `check_partial` (./exports_sandbox.sdd) : le fournisseur
+    apprend à l'installation qu'un helper est interdit. `write_imports` refait ce contrôle
+    sur chaque `*.hbs` décodé, avant de retirer ou d'écrire quoi que ce soit : le `status`
+    peut avoir été écrit sans passer par `pack`.
   `pack` refuse aussi un JSON plus long que `EXPORTS_MAX_DECOMPRESSED` : rien de publiable
     n'est illisible.
   `unpack` refuse avant tout décodage un `content` plus long que `EXPORTS_MAX_SIZE`, et ne
@@ -127,7 +131,7 @@ Forbids:
   Un export d'instance `tenant` chargé par un consommateur `service` ou `system`.
 
 Depends on:
-  ./tools.sdd, ./vynilpackage.sdd, `serde_json`, `sha256`, `handlebars`, `rhai`
+  ./exports_sandbox.sdd, ./tools.sdd, ./vynilpackage.sdd, `serde_json`, `sha256`, `handlebars`, `rhai`
 
 Scenario: source directory maps the four file forms
   Given `module.rhai.hbs`, `a.hbs` et `b.hbs.hbs`
@@ -174,6 +178,10 @@ Scenario: oversize or bomb status entry is refused
     delà d'`EXPORTS_MAX_DECOMPRESSED`
   Then `unpack` lève
 
+Scenario: a forged partial is not written
+  Given un `status.exports` construit sans `pack`, dont un partial appelle `env_var`
+  Then `write_imports` lève et n'écrit ni ne retire rien
+
 Scenario: rewriting a key drops the previous exports
   Given `write_imports` avec `module.rhai` et `old.hbs`, puis avec `new.hbs` seul
   Then ni `<clé>.rhai` ni `<clé>/old.hbs` ne subsistent
@@ -211,3 +219,4 @@ Tasks:
       `remove_imports` et son binding.
   [x] #361-T3 Ajouter `declared_services`, `resolve` et le binding `exports_resolve`.
   [x] #361-T4 Ajouter `combined_hash`.
+  [x] #361-T6 Appeler `check_partial` depuis `pack` et `write_imports`.

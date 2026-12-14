@@ -1,0 +1,125 @@
+Spec: exports_sandbox
+
+Platform: Rust
+
+Purpose:
+  Confiner le code reçu d'un autre paquet (#361). Un export vient de `status.exports`, une
+    entrée non fiable, et s'exécute chez le consommateur sous un agent `cluster-admin` : le
+    module Rhai ne doit atteindre ni l'hôte, ni le cluster, ni le réseau, et un partial ne
+    doit appeler que des helpers de calcul.
+  Le confinement protège les droits (hôte, cluster, réseau, secrets), pas la disponibilité :
+    un code importé peut encore faire échouer le Job du consommateur (débordement de pile par
+    récursion entre partials ou imbrication démesurée, calcul long dans un appel natif).
+
+Owns:
+  ./exports_sandbox.rs
+
+Exposes:
+  `SandboxedImportsResolver` — `rhai::ModuleResolver` ;
+    `SandboxedImportsResolver::new(dir: PathBuf)`.
+  `check_partial(name: &str, content: &str) -> Result<()>`
+  `ALLOWED_PARTIAL_HELPERS: &[&str]`
+
+Must:
+  Le résolveur n'accepte qu'un chemin conforme à `validate_key` (./exports.sdd) et lit
+    `<dir>/<clé>.rhai` à chaque import, sans cache. Tout autre chemin, ou un fichier absent,
+    rend `ErrorModuleNotFound`.
+  Le module est compilé et évalué dans un moteur séparé, bâti sur `rhai::Engine::new`, dont
+    le résolveur d'imports est `DummyModuleResolver` et qui ne reçoit que les registraires
+    `core_rhai_register`, `crypto_rhai_register`, `semver_rhai_register`,
+    `password_rhai_register` de `vynil-core`, plus le module statique `core`.
+  `sleep` et `gen_private_key` (durée non bornée) n'y sont pas utilisables, ni en global ni
+    par `core::` : l'appel lève.
+  Ce moteur borne les opérations (1 000 000), la profondeur d'appel (64), la taille des
+    chaînes (1 048 576 octets), des tableaux et des cartes (10 000) : au-delà, c'est une erreur.
+  Le module rendu au consommateur est un relais : une fonction native par fonction publique du
+    module (même nom, même arité, paramètres `Dynamic`), qui l'exécute dans le moteur séparé.
+    `private fn` n'est pas relayée. Les constantes exportées sont recopiées.
+  Seules des données franchissent le relais, dans les deux sens : unit, bool, entier,
+    flottant, caractère, chaîne, blob, et tableaux et cartes de ces types, récursivement.
+    Tout autre type (dont `FnPtr`, qui s'exécuterait avec le moteur de l'appelant) est une
+    erreur, qu'il soit argument, valeur de retour ou constante exportée.
+  Toute erreur levée par le module, à l'import comme à l'appel, atteint l'appelant comme une
+    erreur dont la valeur est une chaîne : une valeur levée par `throw` n'est jamais relayée
+    telle quelle.
+  `check_partial` compile le template et parcourt tout son contenu (blocs, `else`, blocs
+    bruts, sous-expressions, paramètres, hash, partials et blocs de partial). Toute invocation
+    (bloc, ou appel avec paramètres ou hash, ou sous-expression) doit nommer littéralement un
+    helper de `ALLOWED_PARTIAL_HELPERS` — une invocation dont la tête est un chemin ou une
+    sous-expression est refusée. Le nom d'un partial ou d'un bloc de partial est toujours
+    littéral : toute sous-expression à cette place est refusée (le résultat d'un helper y
+    deviendrait un nom, recopié dans le message d'erreur du rendu). Le seul décorateur admis
+    est `inline`. Une
+    expression nue sans paramètre ni hash est une variable et reste admise, sauf si elle
+    nomme `jsonnet`, `render_file`, `render_template` ou `env_var`. L'erreur
+    `E_EXPORTS_HELPER` nomme le partial et le helper.
+  `ALLOWED_PARTIAL_HELPERS` contient : `if`, `unless`, `each`, `with`, `lookup`, `log`,
+    `raw`, `eq`, `ne`, `gt`, `gte`, `lt`, `lte`, `and`, `or`, `not`, `len` ; les helpers de
+    casse de la feature `string_helpers` de `handlebars` ; `to_lower_case`, `to_upper_case`,
+    `trim`, `trim_start`, `trim_end`, `replace`, `quote`, `unquote`, `first_non_empty`,
+    `json_to_str`, `str_to_json`, `from_json`, `to_json`, `json_query`, `json_str_query`,
+    `regex_captures`, `regex_is_match`, `uuid_new_v4`, `uuid_new_v7`, `base64_encode`,
+    `base64_decode`, `url_encode`, `to_decimal`, `header_basic`, `argon_hash`, `bcrypt_hash`,
+    `crc32_hash`, `gen_password`, `gen_password_alphanum`, `concat`,
+    `labels_from_ctx`, `ctx_have_crd`, `selector_from_ctx`, `have_system_service`,
+    `have_tenant_service`, `vynil_lit`, `image_from_ctx`, `resources_from_ctx`.
+
+Must not:
+  Enregistrer dans le moteur séparé le groupe `host` (environnement, fichiers, shell), `http`,
+    `k8s`, `s3`, `oci`, les surfaces d'instance ou `handlebars`.
+  Accéder au cluster.
+
+Forbids:
+  Exécuter un module importé avec le moteur de l'appelant.
+
+Depends on:
+  ./exports.sdd, `rhai`, `handlebars`, `vynil-core`
+
+Scenario: an exported function is callable through the relay
+  Given `auth.rhai` définissant `fn hello(a)` et `export const K = 7`
+  When un script fait `import "auth" as a;`
+  Then `a::hello("bob")` rend son résultat et `a::K` vaut 7
+
+Scenario: host functions are unreachable from an imported module
+  Given un module appelant `shell_run`, `file_read`, `get_env`, `k8s_resource`, `http_get` ou
+    faisant `import` d'un autre module, chez un appelant qui a ces fonctions
+  Then l'appel lève et rien n'est exécuté
+
+Scenario: no function pointer crosses the relay
+  Given un module qui rend une closure, rend `Fn("shell_run")` seul ou dans une carte, exporte
+    une constante closure, ou lève une closure
+  Then l'appelant n'obtient aucune valeur appelable, et une closure passée en argument est
+    refusée
+
+Scenario: a runaway module is stopped
+  Given une fonction exportée qui boucle sans fin
+  Then l'appel lève au lieu de bloquer
+
+Scenario: a private function and oversize values stay inside
+  Given un module avec une `private fn`, une récursion sans fond, une chaîne, un tableau et
+    une carte dépassant les limites
+  Then la `private fn` n'est pas appelable et chaque dépassement lève
+
+Scenario: the confinement holds through a Script
+  Given un `Script::new_core` dont le répertoire d'imports contient un module hostile
+  Then `import` puis l'appel lèvent sans rien exécuter sur l'hôte
+
+Scenario: a computed partial name is refused
+  Given `{{> (lookup this "n")}}`, `{{> (env_var "PATH")}}` et `{{#> (concat "a" "b")}}`
+  Then `check_partial` lève
+
+Scenario: a partial using a host helper is refused
+  Given des partials utilisant `env_var`, `render_file`, `render_template`, `jsonnet` en bloc
+    et en bloc brut, directement, en sous-expression, dans un `else`, un paramètre de hash, un
+    bloc de partial ou un `*inline`
+  Then `check_partial` lève `E_EXPORTS_HELPER`
+
+Scenario: an ordinary partial is accepted
+  Given un partial avec variables, `if`/`each`, `to_json`, `base64_encode`, `vynil_lit`,
+    `selector_from_ctx` et `{{> auth/autre}}`
+  Then `check_partial` rend Ok
+
+Tasks:
+  [x] #361-T6b Refuser les noms de partial calculés et les têtes non littérales ; retirer
+      `sleep` et `gen_private_key` ; limite de chaîne à 1 048 576 ; scénarios ajoutés.
+  [x] #361-T6 Créer ./exports_sandbox.rs ; `pub mod exports_sandbox;` dans ./lib.rs.

@@ -100,13 +100,20 @@ fn vynil_owner_register(engine: &mut Engine) {
 impl Script {
     #[must_use]
     pub fn new_core(resolver_path: Vec<String>) -> Self {
-        // #361-T3 : le répertoire d'imports des exports inter-packages est
-        // résolu en dernière position — `import "<clé>"` trouve le module
-        // importé, et les scripts du paquet, de config, d'action et de lib
-        // gardent la priorité.
-        let mut resolver_path = resolver_path;
-        resolver_path.push(crate::exports::imports_dir().to_string_lossy().into_owned());
+        // #361-T6 : le répertoire d'imports des exports inter-packages n'est plus
+        // un FileModuleResolver — les modules importés sont compilés et évalués
+        // dans un moteur séparé et ne rejoignent le moteur du consommateur que
+        // par leur relais. Les scripts du paquet gardent la priorité : les
+        // FileModuleResolver de `resolver_path`, dans l'ordre, viennent d'abord.
+        let mut resolvers = ModuleResolversCollection::new();
+        for path in &resolver_path {
+            resolvers.push(FileModuleResolver::new_with_path(path));
+        }
+        resolvers.push(crate::exports_sandbox::SandboxedImportsResolver::new(
+            crate::exports::imports_dir(),
+        ));
         let mut script = Self(vynil_core::engine::Script::new_bare(resolver_path));
+        script.engine.set_module_resolver(resolvers);
         core_modules_register(&mut script.engine);
         vynil_owner_register(&mut script.engine);
         yaml_ordered_rhai_register(&mut script.engine);
@@ -434,7 +441,7 @@ mod tests {
         );
     }
 
-    // ── #361-T3 : imports_dir en dernière position de resolver_path ──────────
+    // ── #361-T6 : imports_dir résolu par le relais sandboxé, en dernière position ──
 
     #[test]
     fn new_core_resolves_imported_modules_from_the_imports_dir_last() {

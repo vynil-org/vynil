@@ -192,6 +192,67 @@ résolvent.
 - Un rendu non déterministe dans un pré-template (`gen_password`, une date) change le
   hash publié à chaque réinstallation du fournisseur — et rejoue tous ses consommateurs.
 
+## Sécurité
+
+Un export est du code non fiable : il arrive via `status.exports` d'une autre instance
+et s'exécute chez l'agent, qui détient `cluster-admin`. Les exports inter-packages sont
+donc confinés.
+
+### Le module importé s'exécute dans un moteur confiné
+
+`import "<clé>"` n'exécute pas le module du fournisseur dans le moteur de votre script :
+le module est compilé et évalué dans un moteur séparé, et seul son relais
+rejoint votre script. Le moteur confiné ne fournit que :
+
+- les registraires `core`, crypto (hashes), `semver` et `password` de `vynil-core`, et
+  le module statique `core`.
+
+Il ne fournit ni le groupe `host::` (environnement, fichiers, shell : `get_env`,
+`file_read`, `shell_run`, …), ni `http`, `k8s`, `s3` ou `oci`, ni les surfaces
+d'instance, ni `handlebars`, et ne résout aucun `import` : un module qui importe un
+autre module échoue. `sleep` et `gen_private_key` (durée non bornée) n'y sont pas
+utilisables non plus, ni en global ni par `core::` : l'appel lève.
+
+Seules des données franchissent le relais, dans les deux sens : unit, booléen, entier,
+flottant, caractère, chaîne, blob, et tableaux et cartes de ces types, récursivement.
+Une fonction ou une closure ne franchit jamais le relais — la rendre, la lever ou la
+passer en argument est une erreur. Toute erreur levée par le module atteint votre
+script comme une erreur dont la valeur est une chaîne (`E_EXPORTS_SANDBOX: …`) ; une
+valeur levée par `throw` ne franchit jamais le relais telle quelle. Le moteur borne
+les tailles et la profondeur : 1 000 000 d'opérations, 64 niveaux d'appel, des chaînes
+de 1 Mio, 10 000 entrées de tableau et de carte — au-delà, c'est une erreur.
+
+Le confinement protège les droits (hôte, cluster, réseau, secrets), pas la
+disponibilité : ni le temps d'exécution ni la pile ne sont bornés, un module exporté
+peut encore faire échouer le Job du consommateur (débordement de pile par récursion
+ou imbrication démesurée, calcul long dans un appel natif).
+
+### Les partials ne calculent que
+
+Un partial publié n'invoque que les helpers d'une liste d'autorisation : les built-ins
+et extras de Handlebars, les helpers de chaîne, JSON, regex, UUID, encodage, crypto et
+mot de passe — sauf `gen_private_key`, refusé dans les partials lui aussi car sa durée
+n'est pas bornée — et les helpers de contexte Vynil. Une invocation doit nommer
+littéralement son helper : une tête qui est un chemin ou une sous-expression est
+refusée, avec ou sans paramètres. Une sous-expression employée comme argument ou valeur
+de hash est aussi une invocation : son helper doit figurer dans la liste, même sans
+paramètre. Le nom d'un partial est toujours littéral — un nom calculé
+(`{{> (lookup this "n")}}`) est refusé, car le résultat d'un helper y deviendrait un
+nom recopié dans le message d'erreur du rendu. `pack` refuse un partial qui nomme un
+helper hors liste (`E_EXPORTS_HELPER`) : le fournisseur l'apprend à l'installation ;
+`write_imports` refait ce contrôle sur chaque partial décodé, car un `status` peut
+avoir été écrit sans passer par `pack`. Les helpers de l'hôte (`env_var`,
+`render_file`, `render_template`, `jsonnet`) sont refusés en toute position : bloc,
+bloc brut, sous-expression, `else`, paramètre de hash, bloc de partial, `*inline`.
+
+### Écrire un status revient à fournir du code
+
+`status.exports` porte du code que l'agent exécute : l'écrire, c'est remettre à l'agent
+du code à exécuter sous `cluster-admin`. Le droit `update` sur `tenantinstances/status`
+a été retiré du rôle agrégé à `admin` : aucun rôle destiné à un utilisateur n'écrit un
+status. **Les clusters existants doivent mettre à jour le paquet `vynil`** pour obtenir
+ce changement de RBAC.
+
 ## Exemple complet
 
 Paquet fournisseur (`type: service`) :

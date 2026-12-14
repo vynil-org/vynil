@@ -442,9 +442,11 @@ pub fn validate_source(key: &str, dir: &Path) -> Result<()> {
 ///
 /// Propage [`validate_key`], refuse une carte vide (`E_EXPORTS_EMPTY_PACK`), un nom
 /// invalide (`E_EXPORTS_FILE_NAME`), un échec de compilation (`E_EXPORTS_HBS`,
-/// `E_EXPORTS_RHAI`), un JSON plus long que [`EXPORTS_MAX_DECOMPRESSED`]
-/// (`E_EXPORTS_MAX_DECOMPRESSED`) et un `content` plus long que [`EXPORTS_MAX_SIZE`]
-/// (`E_EXPORTS_MAX_SIZE`, donnant la taille et le plafond).
+/// `E_EXPORTS_RHAI`), un helper interdit dans un `*.hbs` (`E_EXPORTS_HELPER`,
+/// [`check_partial`](crate::exports_sandbox::check_partial)), un JSON plus long que
+/// [`EXPORTS_MAX_DECOMPRESSED`] (`E_EXPORTS_MAX_DECOMPRESSED`) et un `content` plus
+/// long que [`EXPORTS_MAX_SIZE`] (`E_EXPORTS_MAX_SIZE`, donnant la taille et le
+/// plafond).
 pub fn pack(key: &str, files: &BTreeMap<String, String>) -> Result<PublishedExports> {
     validate_key(key)?;
     if files.is_empty() {
@@ -455,6 +457,11 @@ pub fn pack(key: &str, files: &BTreeMap<String, String>) -> Result<PublishedExpo
     for (name, content) in files {
         validate_file_name(name)?;
         compile_file(name, false, content)?;
+        if is_hbs_name(name) {
+            // #361-T6 : le fournisseur apprend à l'installation qu'un helper est
+            // interdit.
+            crate::exports_sandbox::check_partial(name, content)?;
+        }
     }
     let json = serde_json::to_string(files)
         .map_err(|e| Error::Other(format!("E_EXPORTS_JSON: serializing the map of files: {e}")))?;
@@ -548,17 +555,30 @@ pub fn unpack(exports: &PublishedExports) -> Result<BTreeMap<String, String>> {
 ///
 /// `module.rhai` sous `<dir>/<clé>.rhai` et chaque `<nom>.hbs` sous
 /// `<dir>/<clé>/<nom>.hbs`, en créant les répertoires. Après un [`unpack`] réussi et
-/// avant d'écrire, retire `<dir>/<clé>.rhai` et `<dir>/<clé>` : un export supprimé
-/// par le fournisseur ne survit pas. Pose ensuite le témoin
+/// avant tout retrait ou écriture, refait le contrôle
+/// [`check_partial`](crate::exports_sandbox::check_partial) sur chaque `*.hbs` décodé,
+/// puis retire `<dir>/<clé>.rhai` et `<dir>/<clé>` : un export
+/// supprimé par le fournisseur ne survit pas. Pose ensuite le témoin
 /// `<dir>/.<clé>.imported`, avant tout fichier d'import : [`remove_imports`] ne
 /// retire que ce que [`write_imports`] a posé.
 ///
 /// # Errors
 ///
-/// Propage [`unpack`] — une entrée hostile n'écrit aucun fichier — et `E_EXPORTS_WRITE`
-/// pour un retrait, une création ou une écriture impossible.
+/// Propage [`unpack`] — une entrée hostile n'écrit aucun fichier —,
+/// [`check_partial`](crate::exports_sandbox::check_partial)
+/// — un partial publiant un helper interdit (`E_EXPORTS_HELPER`) lève avant tout
+/// retrait ni écriture — et `E_EXPORTS_WRITE` pour un retrait, une création ou une
+/// écriture impossible.
 pub fn write_imports(exports: &PublishedExports, dir: &Path) -> Result<()> {
     let files = unpack(exports)?;
+    // #361-T6 : le `status` peut avoir été écrit sans passer par `pack` — le
+    // contrôle des partials est refait sur chaque `*.hbs` décodé, avant de
+    // retirer ou d'écrire quoi que ce soit : un export forgé ne touche à rien.
+    for (name, content) in &files {
+        if is_hbs_name(name) {
+            crate::exports_sandbox::check_partial(name, content)?;
+        }
+    }
     remove_previous(&exports.key, dir)?;
     write_marker(&exports.key, dir)?;
     if let Some(module) = files.get("module.rhai") {
@@ -1179,6 +1199,24 @@ mod tests {
         );
     }
 
+    // ── Must: pack apprend au fournisseur qu'un helper est interdit ──────────
+
+    #[test]
+    fn pack_refuses_a_partial_using_a_host_helper() {
+        // Must « `pack` passe chaque `*.hbs` par `check_partial` (./exports_sandbox.sdd) :
+        // le fournisseur apprend à l'installation qu'un helper est interdit ».
+        let files = BTreeMap::from([("evil.hbs".to_string(), r#"{{env_var "HOME"}}"#.to_string())]);
+        let err = pack("auth", &files).unwrap_err().to_string();
+        assert!(
+            err.contains("E_EXPORTS_HELPER") && err.contains("env_var"),
+            "pack doit refuser le partial en nommant le helper : {err}"
+        );
+
+        // Un partial ordinaire passe toujours.
+        let ok = BTreeMap::from([("greeting.hbs".to_string(), "Hello {{ name }}".to_string())]);
+        pack("auth", &ok).unwrap();
+    }
+
     // ── Scenario: oversize or bomb status entry is refused ───────────────────
 
     #[test]
@@ -1265,6 +1303,63 @@ mod tests {
         assert!(
             dir.path().join("auth").join("new.hbs").is_file(),
             "le second export doit être écrit"
+        );
+    }
+
+    // ── Scenario: a forged partial is not written ────────────────────────────
+
+    #[test]
+    fn a_forged_partial_is_not_written() {
+        // Given un `status.exports` construit sans `pack`, dont un partial appelle
+        // `env_var`, Then `write_imports` lève et n'écrit ni ne retire rien.
+        let dir = tempfile::tempdir().unwrap();
+
+        // Des imports valides déjà posés pour `auth` : le contrôle forgé ne doit
+        // rien retirer ni réécrire.
+        let good = pack(
+            "auth",
+            &BTreeMap::from([
+                ("module.rhai".to_string(), "print(1);".to_string()),
+                ("keep.hbs".to_string(), "keep".to_string()),
+            ]),
+        )
+        .unwrap();
+        write_imports(&good, dir.path()).unwrap();
+        assert!(dir.path().join("auth.rhai").is_file());
+        assert!(dir.path().join("auth").join("keep.hbs").is_file());
+
+        // Un export forgé : fabriqué à la main, sans passer par `pack`, avec un
+        // partial qui appelle `env_var` (interdit).
+        let forged_files = BTreeMap::from([
+            ("module.rhai".to_string(), "print(2);".to_string()),
+            ("evil.hbs".to_string(), r#"{{env_var "PATH"}}"#.to_string()),
+        ]);
+        let forged = PublishedExports {
+            key: "auth".to_string(),
+            hash: "fabrique".to_string(),
+            content: encode_base64_gz(serde_json::to_string(&forged_files).unwrap()).unwrap(),
+        };
+
+        let err = write_imports(&forged, dir.path()).unwrap_err().to_string();
+        assert!(
+            err.contains("E_EXPORTS_HELPER") && err.contains("env_var"),
+            "write_imports doit refuser le partial forgé en nommant le helper : {err}"
+        );
+
+        // Rien n'a été écrit ni retiré : les imports valides précédents subsistent,
+        // le module forgé et le partial interdit n'ont pas été posés.
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("auth.rhai")).unwrap(),
+            "print(1);",
+            "l'import précédent ne doit pas être retiré ni réécrit"
+        );
+        assert!(
+            dir.path().join("auth").join("keep.hbs").is_file(),
+            "le partial précédent doit subsister"
+        );
+        assert!(
+            !dir.path().join("auth").join("evil.hbs").exists(),
+            "le partial forgé ne doit pas être écrit"
         );
     }
 
