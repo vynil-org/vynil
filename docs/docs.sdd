@@ -45,6 +45,9 @@ Tasks:
       sortent ; limites) ; les partials n'admettent que les helpers de la liste ; écrire un
       `status` d'instance revient à fournir du code, le droit a été retiré aux admins de
       namespace et les clusters existants doivent mettre à jour le paquet `vynil`.
+  [x] #361-T7 Mêmes pages : les imports sont en place à partir du hook `context_<type>`
+      (`context_tenant`, `context_service`, `context_system`) et pour les templates, pas dans
+      `context_pre` ; un échec de listage des instances fait échouer le Job.
   [x] #361-T6b Mêmes pages : `sleep` et `gen_private_key` indisponibles pour le code importé ;
       un nom de partial calculé est refusé ; le confinement protège les droits, pas la
       disponibilité ; ne promettre aucune borne de temps ni de pile.

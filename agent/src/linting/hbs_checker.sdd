@@ -204,6 +204,11 @@ Must:
     depuis `context.config_dir` et les noms de fichiers `render_named` qui suintent et les noms
     `register_template` (References, divergences gelées) : les templates qui référencent
     légitimement ceux-là déclenchent de faux `hbs/unknown-partial` @Error (Tasks `[?]`).
+  Imports (#361) : `{{> <clé>/<nom>}}` d'une clé déclarée en `system_service` ou
+    `tenant_service` est accepté quand `imports_dir()/<clé>` est absent, et refusé quand il
+    existe sans `<nom>.hbs`. Dans un fichier du répertoire `exports/` du paquet, et là
+    seulement, la clé propre (`exports.key`) est aussi admise : `{{> <clé propre>/<nom>}}`
+    est connu si `exports/<nom>.hbs` ou `exports/<nom>.hbs.hbs` existe, inconnu sinon.
   # RULES hbs/unknown-image et hbs/unknown-resource  @Error, chemin de code partagé
   Déclencheur dans @check_image_resource_helper sur @Name == `image_from_ctx` /
     `resources_from_ctx` avec `params.len() > 1` et `params[1]` @Literal chaîne JSON : la clé
@@ -365,6 +370,7 @@ Example:
     this, tenant, system, service, namespace`
 
 Tasks:
+  [x] #361-T7 Admettre les partials frères dans `exports/`.
   [x] #361-T5 Un partial `<clé>/<nom>` dont `<clé>` est déclarée en `system_service` ou
       `tenant_service` par le paquet n'est pas `hbs/unknown-partial`, sauf si
       `exports::imports_dir()/<clé>` existe et ne contient pas `<nom>.hbs`.
@@ -610,6 +616,12 @@ Scenario: object option leaf fields and prefix coverage
   Tests mappés @unused_option_field_produces_warning,
     @whole_object_used_suppresses_field_warnings,
     @rhai_access_suppresses_option_field_warning.
+
+Scenario: an export may reference its sibling partials
+  Given un paquet d'`exports.key: auth` avec `exports/a.hbs` contenant `{{> auth/b}}` et
+    `exports/b.hbs.hbs`
+  Then aucun `hbs/unknown-partial` ; il y en a un pour `{{> auth/absent}}`, et pour
+    `{{> auth/b}}` dans un fichier hors d'`exports/`
 
 Scenario: unused images and resources, package-side and Rhai-side usage
   Given images/resources {app} : jamais utilisés → @Warn `Image `app` defined but never used` /

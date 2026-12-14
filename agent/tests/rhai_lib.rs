@@ -1,4 +1,4 @@
-use common::rhaihandler::Script;
+use common::rhaihandler::{Module, Scope, Script};
 use rhai::Dynamic;
 use std::sync::{Arc, Mutex};
 
@@ -5537,5 +5537,125 @@ fn a_corrupt_provider_export_does_not_block_the_consumer() {
     assert!(
         !imports.path().join(format!(".{key}.imported")).exists(),
         "le témoin des imports retirés doit disparaître"
+    );
+}
+
+/// Faux module `k8s` pour le scenario « a partial instance list fails the
+/// load » : `resource("ServiceInstance")` liste le fournisseur publiant `key`
+/// (la clé du scenario), et le listage des `TenantInstance` lève sur le
+/// namespace `bad_ns` — comme un listage refusé par le cluster sur un seul
+/// namespace. Le reste des namespaces liste vide.
+fn k8s_module_failing_tenant_list(
+    key: &str,
+    published: &common::exports::PublishedExports,
+    bad_ns: &str,
+) -> String {
+    format!(
+        r#"
+fn resource(kind) {{ #{{
+    list: || #{{
+        items: [ #{{
+            apiVersion: "vynil.solidite.fr/v1",
+            kind: "ServiceInstance",
+            metadata: #{{ name: "provider-inst", namespace: "prov-ns" }},
+            spec: #{{ category: "test", "package": "provider", options: #{{}} }},
+            status: #{{
+                services: [ #{{ key: "{key}" }} ],
+                exports: #{{ key: "{key}", hash: "{hash}", content: "{content}" }}
+            }}
+        }} ]
+    }}
+}} }}
+fn resource(kind, ns) {{ #{{
+    list: || {{
+        if ns == "{bad_ns}" {{
+            throw `listing TenantInstance failed in namespace {bad_ns}`
+        }}
+        #{{ items: [] }}
+    }}
+}} }}
+"#,
+        key = key,
+        hash = published.hash,
+        content = published.content,
+        bad_ns = bad_ns,
+    )
+}
+
+/// Remplace le module statique `k8s` du moteur par le faux décrit par `code`
+/// (même motif que les faux `k8s` de `rhai_crd_ready.rs` et
+/// `rhai_restore_secret.rs` : le mock réel ne peut pas faire échouer un
+/// listage).
+fn replace_k8s_module(rhai: &mut Script, code: &str) {
+    let ast = rhai.engine.compile(code).unwrap();
+    let module = Module::eval_ast_as_new(Scope::new(), &ast, &rhai.engine).unwrap();
+    rhai.engine.register_static_module("k8s", module.into());
+}
+
+#[test]
+fn a_partial_instance_list_fails_the_load() {
+    // Scenario « a partial instance list fails the load » : un paquet
+    // déclarant `tenant_service: <clé>`, un `ServiceInstance` publiant la clé,
+    // et un listage des `TenantInstance` qui échoue sur un namespace du tenant
+    // → `load` lève et `dir` est inchangé : ni écriture, ni retrait. Le
+    // premier chargement (mock réel) pose les imports : le listage partielle
+    // suivant ne doit rien retirer.
+    let key = "e2opartial";
+    let imports = tempfile::tempdir().unwrap();
+    let pkg = tempfile::tempdir().unwrap();
+    let package_dir = write_tenant_consumer_package_yaml(pkg.path(), key);
+    let published = demo_exports(key);
+
+    let provider = tenant_provider_instance("ten-ns", key, &published);
+    let (mut rhai, _created) = make_lib_script_with_k8s(vec![provider]);
+    let _ = rhai
+        .eval(&format!(
+            r#"
+        import "exports" as exports_lib;
+        let context = #{{
+            package_dir: "{package_dir}",
+            tenant: #{{ name: "acme", namespaces: ["ten-ns"] }}
+        }};
+        exports_lib::load("tenant", context, "{}");
+        true
+    "#,
+            imports.path().display()
+        ))
+        .unwrap();
+    assert!(
+        imports.path().join(format!("{key}.rhai")).is_file(),
+        "le premier load doit déposer les imports"
+    );
+
+    // Le module `k8s` est remplacé par le faux : le listage des
+    // `TenantInstance` lève sur "bad-ns" ; le `ServiceInstance` fournisseur,
+    // lui, liste.
+    replace_k8s_module(
+        &mut rhai,
+        &k8s_module_failing_tenant_list(key, &published, "bad-ns"),
+    );
+    let res = rhai.eval(&format!(
+        r#"
+        import "exports" as exports_lib;
+        let context = #{{
+            package_dir: "{package_dir}",
+            tenant: #{{ name: "acme", namespaces: ["ten-ns", "bad-ns"] }}
+        }};
+        exports_lib::load("tenant", context, "{}");
+        true
+    "#,
+        imports.path().display()
+    ));
+    assert!(
+        res.is_err(),
+        "un échec de listage doit faire lever `load` : {res:?}"
+    );
+    assert!(
+        imports.path().join(format!("{key}.rhai")).is_file(),
+        "un échec de listage ne doit rien retirer"
+    );
+    assert!(
+        imports.path().join(key).join("x.hbs").is_file(),
+        "un échec de listage ne doit rien retirer"
     );
 }

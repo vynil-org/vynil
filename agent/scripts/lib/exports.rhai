@@ -83,26 +83,16 @@ fn load(consumer, context, imports_dir) {
     if consumer == "tenant" {
         tenant = `${context.tenant.name}`;
     }
-    let service_instances = [];
-    try {
-        service_instances = k8s::resource("ServiceInstance").list().items;
-    } catch (e) {
-        switch type_of(e) {
-            "string" => host::log_warn(e),
-            _ => host::log_warn(core::json_encode(e))
-        }
-    }
+    // Un échec de listage (`ServiceInstance`, ou `TenantInstance` d'un des
+    // namespaces) fait lever `load`, avant toute écriture ou tout retrait : sur
+    // une liste partielle, une clé fournie dans les deux portées se résoudrait
+    // vers le mauvais fournisseur, et le paquet s'installerait avec le code
+    // d'un autre sans être rejoué.
+    let service_instances = k8s::resource("ServiceInstance").list().items;
     let tenant_instances = [];
     if consumer == "tenant" {
         for ns in context.tenant.namespaces {
-            try {
-                tenant_instances += k8s::resource("TenantInstance", ns).list().items;
-            } catch (e) {
-                switch type_of(e) {
-                    "string" => host::log_warn(e),
-                    _ => host::log_warn(core::json_encode(e))
-                }
-            }
+            tenant_instances += k8s::resource("TenantInstance", ns).list().items;
         }
     }
     // Le choix du fournisseur revient à exports_resolve (/common/src/exports.sdd).

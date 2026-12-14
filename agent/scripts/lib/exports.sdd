@@ -44,7 +44,10 @@ Must:
     qu'`exports_resolve` ne résout pas, `load` appelle `exports_remove(clé, imports_dir)`
     (la clé d'export est le nom du service déclaré). `exports_remove` ne retire que ce qu'un
     `load` a écrit.
-  Un échec de listage est journalisé en warning, comme pour `cluster.services`.
+  Un échec de listage (`ServiceInstance`, ou `TenantInstance` d'un des namespaces) fait
+    lever `load`, avant toute écriture ou tout retrait : sur une liste partielle, une clé
+    fournie dans les deux portées se résoudrait vers le mauvais fournisseur, et le paquet
+    s'installerait avec le code d'un autre sans être rejoué.
 
 Must not:
   Publier pour une `SystemInstance`.
@@ -102,7 +105,14 @@ Scenario: a corrupt provider export does not block the consumer
   When `load` s'exécute
   Then il réussit, et ni `dir/auth.rhai` ni `dir/auth` n'existent
 
+Scenario: a partial instance list fails the load
+  Given un paquet déclarant `tenant_service: auth`, un `ServiceInstance` publiant `auth`, et un
+    listage des `TenantInstance` qui échoue sur un namespace du tenant
+  When `load("tenant", context, dir)` s'exécute
+  Then il lève et `dir` est inchangé
+
 Tasks:
+  [x] #361-T7 Lever sur un échec de listage.
   [x] #361-T3c Traiter un export illisible comme un fournisseur absent.
   [x] #361-T3b Retirer les imports des services déclarés non résolus ; couvrir
       recommandation seule et fournisseur `TenantInstance` ; le test du court-circuit sans

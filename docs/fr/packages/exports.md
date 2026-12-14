@@ -2,8 +2,8 @@
 
 Un paquet peut **publier** des fichiers pour d'autres paquets, et un autre paquet peut
 les **consommer**. Le fournisseur publie en fin d'installation, dans le `status` de sa
-propre instance ; les consommateurs reçoivent les fichiers sur disque, avant que leurs
-scripts et templates ne s'exécutent. Rien ne passe par le JukeBox : les fournisseurs
+propre instance ; les consommateurs reçoivent les fichiers sur disque, à partir de leur
+hook `context_<type>` (voir [Consommer](#consommer-déclaration-et-utilisation)). Rien ne passe par le JukeBox : les fournisseurs
 sont résolus exactement comme les services.
 
 ## Publier : le répertoire `exports/`
@@ -122,7 +122,9 @@ La clé déclarée est le nom de l'export. Déclarez aussi un `vynil_version` mi
 `"0.9.0"`, la version qui livre les exports : un agent antérieur ignore les exports et
 ne dépose aucun import — les scripts échoueraient sur `import "auth"`.
 
-Avant les hooks de contexte et les templates, l'agent :
+Les imports sont en place à partir du hook `context_<type>` (`context_tenant`,
+`context_service`, `context_system`) et pour les templates — **pas dans
+`context_pre`**, qui précède. L'agent :
 
 1. liste les `ServiceInstance` du cluster — plus les `TenantInstance` des namespaces du
    tenant, pour un paquet tenant,
@@ -173,9 +175,13 @@ prochaine réconciliation — le consommateur est donc rejoué à son passage su
 plus 15 minutes après le changement du fournisseur (l'opérateur requeue chaque
 consommateur toutes les 15 minutes).
 
-Si l'agent n'a pas pu lister les instances pendant l'installation du consommateur, il
-installe sans les imports, avec un warning ; le consommateur n'est alors rejoué qu'au
-prochain changement du fournisseur ou du paquet.
+Si l'agent ne peut pas lister les instances pendant l'installation du
+consommateur, le Job échoue : rien n'est installé à partir d'une liste partielle, où
+une clé fournie dans les deux portées se résoudrait vers le mauvais fournisseur. Une
+fois ses essais épuisés, le Job en échec ne repart pas de lui-même : posez l'annotation
+`vynil.solidite.fr/force-reinstall` sur l'instance consommatrice. Le même listage a
+lieu à la reconfiguration et à la suppression, qui échouent aussi tant qu'il ne
+réussit pas.
 
 ## Hors cluster : `VYNIL_IMPORTS_DIR`
 

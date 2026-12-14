@@ -2,7 +2,8 @@
 
 A package can **publish** files for other packages, and another package can **consume**
 them. The provider publishes at the end of its installation, in the `status` of its own
-instance; consumers receive the files on disk, before their scripts and templates run.
+instance; consumers receive the files on disk, from their `context_<type>` hook onwards
+(see [Consuming](#consuming-declaration-and-use)).
 Nothing goes through the JukeBox: the providers are resolved exactly like services.
 
 ## Publishing: the `exports/` directory
@@ -115,7 +116,9 @@ The declared key is the name of the export. Also declare a minimal `vynil_versio
 `"0.9.0"`, the version that ships exports: an earlier agent ignores the exports and
 places no imports, so the scripts would fail on `import "auth"`.
 
-Before the context hooks and the templates run, the agent:
+The imports are in place from the `context_<type>` hook (`context_tenant`,
+`context_service`, `context_system`) and for the templates — **not in
+`context_pre`**, which runs before them. The agent:
 
 1. lists the `ServiceInstance`s of the cluster — plus the `TenantInstance`s of the
    tenant namespaces, for a tenant package,
@@ -164,9 +167,12 @@ Providers are not watched: the change reaches the consumer at its next reconcile
 the consumer is re-run at its next pass — up to 15 minutes after the provider changed
 (the operator requeues every consumer every 15 minutes).
 
-If the agent could not list the instances during the consumer installation, it
-installs without the imports, with a warning; the consumer is then re-run only at the
-next change of the provider or of the package.
+If the agent cannot list the instances during the consumer installation, the Job
+fails: nothing is installed from a partial list, where a key provided in both scopes
+would resolve to the wrong provider. Once its retries are exhausted, the failed Job is
+not restarted by itself: set the `vynil.solidite.fr/force-reinstall` annotation on the
+consumer instance. The same listing happens at reconfiguration and deletion, which fail
+too until it succeeds.
 
 ## Outside the cluster: `VYNIL_IMPORTS_DIR`
 

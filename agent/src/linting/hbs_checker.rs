@@ -111,6 +111,7 @@ impl<'a> HbsChecker<'a> {
                         self.config.clone(),
                         inline_disables,
                         self.pkg,
+                        self.package_dir,
                         self.defined_helpers.clone(),
                         self.defined_partials.clone(),
                     );
@@ -657,6 +658,7 @@ struct HelperWalker<'a> {
     pub used_images: HashSet<String>,
     pub used_resources: HashSet<String>,
     pkg: &'a VynilPackageSource,
+    package_dir: &'a Path,
 }
 
 impl<'a> HelperWalker<'a> {
@@ -665,6 +667,7 @@ impl<'a> HelperWalker<'a> {
         config: LintConfig,
         inline_disables: HashMap<usize, HashSet<String>>,
         pkg: &'a VynilPackageSource,
+        package_dir: &'a Path,
         defined_helpers: HashSet<String>,
         defined_partials: HashSet<String>,
     ) -> Self {
@@ -682,6 +685,7 @@ impl<'a> HelperWalker<'a> {
             used_images: HashSet::new(),
             used_resources: HashSet::new(),
             pkg,
+            package_dir,
         }
     }
 
@@ -972,6 +976,7 @@ impl<'a> HelperWalker<'a> {
 
         if !self.defined_partials.contains(&partial_name)
             && !self.accept_imported_partial(&partial_name)
+            && !self.accept_own_export_partial(&partial_name)
             && let Some(level) = self.config.resolve_level(
                 "hbs/unknown-partial",
                 &self.file,
@@ -1009,6 +1014,30 @@ impl<'a> HelperWalker<'a> {
             return true;
         }
         key_dir.join(format!("{partial}.hbs")).exists()
+    }
+
+    /// Un fichier du répertoire `exports/` du paquet, et là seulement, peut
+    /// référencer les partials frères de sa clé propre d'exports (#361-T7) :
+    /// `{{> <clé propre>/<nom>}}` est connu si `exports/<nom>.hbs` ou
+    /// `exports/<nom>.hbs.hbs` existe sur le disque du paquet, inconnu sinon.
+    /// Hors d'`exports/`, la clé propre n'est qu'une clé comme une autre —
+    /// admise par [`Self::accept_imported_partial`] seulement si elle est
+    /// déclarée en `system_service` ou `tenant_service`.
+    fn accept_own_export_partial(&self, name: &str) -> bool {
+        if !self.file.starts_with("exports") {
+            return false;
+        }
+        let Some((key, partial)) = name.split_once('/') else {
+            return false;
+        };
+        let Some(exports) = &self.pkg.exports else {
+            return false;
+        };
+        if exports.key != key {
+            return false;
+        }
+        let dir = self.package_dir.join("exports");
+        dir.join(format!("{partial}.hbs")).exists() || dir.join(format!("{partial}.hbs.hbs")).exists()
     }
 }
 
@@ -2143,6 +2172,72 @@ mod tests {
                 .iter()
                 .any(|f| f.rule == "hbs/unknown-partial" && f.message.contains("other/x")),
             "un partial d'une clé non déclarée doit rester signalé"
+        );
+    }
+
+    /// Scenario: an export may reference its sibling partials (#361-T7)
+    ///
+    /// Un paquet d'`exports.key: auth` avec `exports/a.hbs` contenant
+    /// `{{> auth/b}}` et `exports/b.hbs.hbs` : aucun `hbs/unknown-partial`
+    /// pour `{{> auth/b}}` dans `exports/a.hbs` ; il y en a un pour
+    /// `{{> auth/absent}}`, et pour `{{> auth/b}}` dans un fichier hors
+    /// d'`exports/`. La clé n'est déclarée en aucun service : seule la clé
+    /// propre (via `exports.key`) entre en jeu.
+    #[test]
+    fn an_export_may_reference_its_sibling_partials() {
+        let dir = tempfile::tempdir().unwrap();
+        let exports_dir = dir.path().join("exports");
+        std::fs::create_dir_all(&exports_dir).unwrap();
+        std::fs::write(exports_dir.join("a.hbs"), "{{> auth/b}}").unwrap();
+        std::fs::write(exports_dir.join("b.hbs.hbs"), "b").unwrap();
+
+        let mut pkg = create_dummy_pkg();
+        pkg.exports = Some(common::vynilpackage::VynilPackageExports {
+            key: "auth".to_string(),
+        });
+        let pkg = Box::leak(Box::new(pkg));
+        let config = Box::leak(Box::new(LintConfig::default()));
+        let mut checker = HbsChecker {
+            package_dir: dir.path(),
+            pkg,
+            config,
+            defined_helpers: HashSet::new(),
+            used_helpers: HashSet::new(),
+            defined_partials: HashSet::new(),
+            used_partials: HashSet::new(),
+            used_values: HashSet::new(),
+            used_value_paths: HashSet::new(),
+            used_images: HashSet::new(),
+            used_resources: HashSet::new(),
+        };
+
+        // Dans `exports/a.hbs` : `{{> auth/b}}` est connu — `exports/b.hbs.hbs`
+        // existe (forme pré-templatée du partial frère).
+        let findings = checker.check_file(Path::new("exports/a.hbs"), "{{> auth/b}}");
+        assert!(
+            !findings.iter().any(|f| f.rule == "hbs/unknown-partial"),
+            "un partial frère de la clé propre doit être admis dans exports/ : {:?}",
+            findings.iter().map(|f| &f.message).collect::<Vec<_>>()
+        );
+
+        // `{{> auth/absent}}` : ni `exports/absent.hbs` ni
+        // `exports/absent.hbs.hbs` → inconnu, signalé.
+        let findings = checker.check_file(Path::new("exports/a.hbs"), "{{> auth/absent}}");
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.rule == "hbs/unknown-partial" && f.message.contains("auth/absent")),
+            "un partial frère absent de exports/ doit rester signalé"
+        );
+
+        // Hors d'`exports/` : la clé propre n'y vaut rien — `{{> auth/b}}`
+        // est signalé (la clé n'est déclarée en aucun service).
+        let findings = checker.check_file(Path::new("templates/x.hbs"), "{{> auth/b}}");
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.rule == "hbs/unknown-partial" && f.message.contains("auth/b")),
+            "hors d'exports/, la clé propre ne doit pas être admise"
         );
     }
 
