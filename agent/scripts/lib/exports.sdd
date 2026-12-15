@@ -1,0 +1,132 @@
+Spec: ExportsLib
+
+Platform: script Rhai (moteur vynil-core / rhai verrouillé)
+
+Purpose:
+  Les deux gestes d'agent des exports inter-packages (#361) : publier les exports d'une
+    instance fournisseur en fin d'installation, et déposer sur disque ceux des fournisseurs
+    d'un consommateur avant que ses scripts et templates ne s'exécutent.
+
+Owns:
+  ./exports.rhai
+
+Exposes:
+  `publish(instance, context)`
+  `load(consumer, context, imports_dir)` — `consumer` vaut `"tenant"`, `"service"` ou
+    `"system"` (`import` est un mot réservé Rhai, d'où `load`).
+
+Must:
+  `publish`, quand `<context.package_dir>/exports` est un répertoire, lit `package.yaml` du
+    paquet (et lève si `exports.key` est absent), puis les fichiers par `exports_read_dir`.
+  `publish` rend chaque entrée `templated` avec un `new_hbs()` chargé des `handlebars/partials`
+    et `handlebars/helpers` du paquet, sur le `context` d'installation ; les autres sont
+    reprises à l'octet.
+  `publish` termine par `instance.set_exports(exports_pack(key, fichiers))`.
+  `publish`, sans répertoire `exports`, appelle `instance.clear_exports()` seulement si
+    `instance.status.exports` existe (un paquet qui cesse d'exporter retire sa publication).
+  Toute erreur de rendu, d'empaquetage ou d'écriture du statut se propage : l'installation
+    du fournisseur échoue et les consommateurs gardent la version précédente.
+  `load` ne fait aucun appel au cluster quand le paquet ne déclare ni `system_service` ni
+    `tenant_service`.
+  `load` liste les `ServiceInstance` du cluster et, pour `"tenant"` seulement, les
+    `TenantInstance` de chaque namespace de `context.tenant.namespaces`, dans le même ordre
+    que les scripts de contexte, puis délègue le choix à `exports_resolve`
+    (/common/src/exports.sdd).
+  `load` écrit chaque résultat par `exports_write` dans `imports_dir` et journalise en info
+    la clé, le kind, le namespace et le nom du fournisseur.
+  Un fournisseur dont les exports ne peuvent être ni lus ni écrits (export corrompu) est
+    traité comme absent : warning portant la clé, `<kind> <namespace>/<name>` et la cause,
+    puis `exports_remove(clé, imports_dir)`. L'installation, la reconfiguration et la
+    suppression du consommateur ne sont pas bloquées ; un script ou un template qui a besoin
+    de l'export échoue de lui-même.
+  Un fournisseur absent n'est pas une erreur : rien n'est écrit, comme pour un service
+    absent. Aucune copie n'est conservée côté consommateur : pour chaque service déclaré
+    qu'`exports_resolve` ne résout pas, `load` appelle `exports_remove(clé, imports_dir)`
+    (la clé d'export est le nom du service déclaré). `exports_remove` ne retire que ce qu'un
+    `load` a écrit.
+  Un échec de listage (`ServiceInstance`, ou `TenantInstance` d'un des namespaces) fait
+    lever `load`, avant toute écriture ou tout retrait : sur une liste partielle, une clé
+    fournie dans les deux portées se résoudrait vers le mauvais fournisseur, et le paquet
+    s'installerait avec le code d'un autre sans être rejoué.
+
+Must not:
+  Publier pour une `SystemInstance`.
+  Modifier `context`.
+
+Depends on:
+  /common/src/exports.sdd
+
+Scenario: templated exports are rendered with the provider context
+  Given un `exports/a.hbs.hbs` contenant `ns={{instance.namespace}} keep=\{{name}}`
+  When `publish` s'exécute
+  Then l'export `a.hbs` publié contient le namespace du fournisseur et `{{name}}` intact
+
+Scenario: a failing pre-template keeps the previous publication
+  Given une instance avec `status.exports` et un `a.hbs.hbs` référençant un partial absent
+  When `publish` s'exécute
+  Then il lève et `status.exports` est inchangé
+
+Scenario: pre-templates see the package partials and helpers
+  Given un `a.hbs.hbs` utilisant un partial de `handlebars/partials` et un helper de
+    `handlebars/helpers`
+  Then l'export publié contient leur rendu
+
+Scenario: provider that drops exports clears its status
+  Given une instance avec `status.exports` et un paquet sans répertoire `exports`
+  Then `clear_exports` est appelé
+
+Scenario: package without exports never touches the status
+  Given ni répertoire `exports` ni `status.exports`
+  Then ni `set_exports` ni `clear_exports` n'est appelé
+
+Scenario: consumer receives the provider files
+  Given un paquet déclarant `system_service: auth` et un `ServiceInstance` mocké publiant
+    le service et les exports `auth`
+  When `load("tenant", context, dir)` s'exécute
+  Then `dir/auth.rhai` et `dir/auth/*.hbs` existent
+
+Scenario: missing provider writes nothing and does not raise
+  Given la même déclaration sans fournisseur
+  Then `load` réussit et `dir` reste vide
+
+Scenario: a vanished provider leaves no stale import
+  Given un `load` réussi avec un fournisseur, puis le même sans fournisseur
+  Then ni `dir/auth.rhai` ni `dir/auth` n'existent
+
+Scenario: recommendation and tenant providers are loaded
+  Given un paquet qui ne déclare le service qu'en recommandation, fourni par un
+    `TenantInstance` d'un namespace du tenant
+  When `load("tenant", context, dir)` s'exécute
+  Then `dir/auth.rhai` existe
+
+Scenario: a corrupt provider export does not block the consumer
+  Given un fournisseur dont `status.exports.content` est indécodable et un `dir/auth.rhai`
+    d'un chargement précédent
+  When `load` s'exécute
+  Then il réussit, et ni `dir/auth.rhai` ni `dir/auth` n'existent
+
+Scenario: a partial instance list fails the load
+  Given un paquet déclarant `tenant_service: auth`, un `ServiceInstance` publiant `auth`, et un
+    listage des `TenantInstance` qui échoue sur un namespace du tenant
+  When `load("tenant", context, dir)` s'exécute
+  Then il lève et `dir` est inchangé
+
+Tasks:
+  [x] #361-T7 Lever sur un échec de listage.
+  [x] #361-T3c Traiter un export illisible comme un fournisseur absent.
+  [x] #361-T3b Retirer les imports des services déclarés non résolus ; couvrir
+      recommandation seule et fournisseur `TenantInstance` ; le test du court-circuit sans
+      déclaration doit échouer quand le court-circuit est retiré.
+  [x] #361-T2b `publish` rend chaque entrée templatée avec un moteur échappant
+      (/common/src/handlebarshandler.sdd) : `escape_for_module()` pour `module.rhai`,
+      `escape_for_template()` pour les `.hbs`. L'auteur place une valeur substituée entre
+      guillemets dans le module ; hors d'une chaîne, ou avec `{{{x}}}`, il en est
+      responsable.
+  [x] #361-T2 Écrire `publish`.
+  [x] #361-T3 Écrire `load`.
+
+Scenario: provider option values cannot inject code into consumers
+  Given un `a.hbs.hbs` et un `module.rhai.hbs` substituant une option valant
+    `"; {{env_var "HOME"}} ${1+1}`
+  When `publish` s'exécute puis les exports sont rendus et évalués comme chez un consommateur
+  Then la valeur ressort à l'identique, sans évaluation

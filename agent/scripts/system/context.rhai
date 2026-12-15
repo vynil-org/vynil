@@ -1,4 +1,5 @@
 import "build_context" as build;
+import "exports" as exp;
 fn template(instance, args) {
     let context = build::template(instance, args);
     let ctx = import_template("context_pre", instance, context);
@@ -24,6 +25,10 @@ fn run(instance, args) {
     if type_of(ctx) == "map" {
         context = ctx;
     }
+    // #361-T3 : les imports des fournisseurs sont déposés avant le hook
+    // context_system — les hooks suivants et les templates du paquet en
+    // profitent.
+    exp::load("system", context, exports_imports_dir());
     ctx = import_run("context_system", instance, context);
     if type_of(ctx) == "map" {
         context = ctx;

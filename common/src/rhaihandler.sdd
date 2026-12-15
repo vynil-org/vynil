@@ -37,6 +37,11 @@ Must:
     au niveau hôte (`get_env`, lecture/écriture/copie/liste du système de fichiers,
     `shell_run`/`shell_output`, aides password et crypto, vrai client de registre OCI) — ce
     fichier n'en retire rien et n'en conditionne rien au constructeur choisi.
+  Le répertoire d'imports des exports inter-packages (`imports_dir`) n'est jamais un
+    @vynil_core::engine::FileModuleResolver : @Script::new_core remplace le résolveur posé par
+    `new_bare` par la collection des `FileModuleResolver` de `resolver_path`, dans l'ordre,
+    suivie d'un @crate::exports_sandbox::SandboxedImportsResolver sur `imports_dir` (#361-T6,
+    ./exports_sandbox.sdd). Les scripts du paquet gardent la priorité.
   Par-dessus la base, @Script::new_core ajoute exactement quatre enregistrements, dans exactement
     cet ordre : la registraire privée @vynil_owner_register (la globale `vynil_owner`), puis
     @yaml_ordered_rhai_register, puis @package_rhai_register, puis @handlebars_rhai_register.
@@ -254,6 +259,10 @@ Handles:
     couche mock (./k8smock.sdd), pas une absence de fonction.
 
 Tasks:
+  [x] #361-T1 `new_core` appelle `exports_rhai_register` (./exports.sdd).
+  [x] #361-T3 `new_core` ajoute `exports::imports_dir()` en dernière position de
+      `resolver_path`, pour les quatre constructeurs : `import "<clé>" as x;` trouve le module
+      importé, et les scripts du paquet, de config, d'action et de lib gardent la priorité.
   [ ] Couvrir la divergence de surface des constructeurs en sondant la présence des noms de script
       par moteur : @Script::new répond aux noms http/s3/instance/JukeBox/k8s ;
       @Script::new_file_scan répond http, s3 et le file JukeBox mais rate les noms cluster en
@@ -366,6 +375,10 @@ Scenario: Wrapper and Deref twin raise different error types for one snippet
     préfixe `Rhai script error: `
   And le même fragment via `script.0.eval` renvoie @vynil_core::Error directement
   Aucun test mappé n'existe.
+
+Scenario: imported module resolves after the script directories
+  Given `VYNIL_IMPORTS_DIR/auth.rhai` et aucun `auth.rhai` dans les répertoires passés
+  Then `import "auth" as a;` réussit
 
 Example:
   surface constructeur : new_core = base + module oci + owner + yaml-ordered + package + handlebars;

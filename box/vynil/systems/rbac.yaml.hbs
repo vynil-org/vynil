@@ -139,10 +139,6 @@ metadata:
   name: {{instance.namespace}}-{{instance.appslug}}:aggregate-to-admin
 rules:
 - apiGroups: ["vynil.solidite.fr"]
-  resources: ["tenantinstances/status"]
-  verbs:
-  - update
-- apiGroups: ["vynil.solidite.fr"]
   resources: ["tenantinstances"]
   verbs:
   - create

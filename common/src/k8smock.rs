@@ -45,6 +45,25 @@ impl K8sInstanceMock {
         self.persist();
     }
 
+    /// Removes a field from the mocked `status`, persisting like [`Self::set_status_field`].
+    fn remove_status_field(&mut self, key: &str) {
+        let mut top: Map = match self.obj.as_map_ref() {
+            Ok(map) => map.clone(),
+            Err(_) => return,
+        };
+        let status_map: Option<Map> = top
+            .get("status")
+            .and_then(|status| status.as_map_ref().ok().map(|m| m.clone()));
+        if let Some(mut status_map) = status_map {
+            status_map.remove(key);
+            if let Some(status) = top.get_mut("status") {
+                *status = Dynamic::from_map(status_map);
+            }
+        }
+        self.obj = Dynamic::from_map(top);
+        self.persist();
+    }
+
     fn persist(&self) {
         let Ok(map) = self.obj.as_map_ref() else {
             return;
@@ -417,6 +436,44 @@ impl K8sInstanceMock {
         Ok(self.clone())
     }
 
+    /// Stores the published exports in the mocked `status` (#361).
+    ///
+    /// # Errors
+    ///
+    /// Returns a Rhai error when `exports` is not a map `#{key, hash, content}` of
+    /// strings, like the real wrapper which deserializes to `PublishedExports`.
+    pub fn set_exports(&mut self, exports: Dynamic) -> RhaiRes<Self> {
+        {
+            let map = exports.as_map_ref()?;
+            for field in ["key", "hash", "content"] {
+                let value = map.get(field).ok_or_else(|| -> Box<rhai::EvalAltResult> {
+                    format!(
+                        "set_exports expects a map #{{key, hash, content}} of strings: missing field {field}"
+                    )
+                    .into()
+                })?;
+                let _: String = value.clone().into_string().map_err(|_| -> Box<rhai::EvalAltResult> {
+                    format!(
+                        "set_exports expects a map #{{key, hash, content}} of strings: field {field} is not a string"
+                    )
+                    .into()
+                })?;
+            }
+        }
+        self.set_status_field("exports", exports);
+        Ok(self.clone())
+    }
+
+    /// Removes the published exports from the mocked `status` (#361).
+    ///
+    /// # Errors
+    ///
+    /// Never fails; the mock always succeeds.
+    pub fn clear_exports(&mut self) -> RhaiRes<Self> {
+        self.remove_status_field("exports");
+        Ok(self.clone())
+    }
+
     pub fn get_services_string(&mut self) -> String {
         if let Ok(status) = self.get_sub("status")
             && let Ok(status_map) = status.as_map_ref()
@@ -752,6 +809,8 @@ fn register_instance_common(engine: &mut Engine) {
 fn register_instance_children(engine: &mut Engine) {
     engine
         .register_fn("set_services", K8sInstanceMock::set_services)
+        .register_fn("set_exports", K8sInstanceMock::set_exports)
+        .register_fn("clear_exports", K8sInstanceMock::clear_exports)
         .register_fn("get_services", K8sInstanceMock::get_services_string)
         .register_fn("set_status_befores", K8sInstanceMock::set_status_befores)
         .register_fn(
@@ -942,5 +1001,60 @@ mod tests {
             names(no_namespace.get_tenant_namespaces().expect("namespaces")),
             [""]
         );
+    }
+
+    // ── Scenario (k8smock.sdd): mocked instance keeps its published exports ──
+
+    #[test]
+    fn mocked_instance_keeps_its_published_exports() {
+        let base = json!({
+            "kind": "ServiceInstance",
+            "metadata": { "name": "web", "namespace": "app" },
+            "status": {},
+        });
+        // Le test passe par le moteur Rhai, pour verrouiller l'enregistrement
+        // des fonctions.
+        let mut engine = Engine::new();
+        k8smock_rhai_register(
+            &mut engine,
+            vec![to_dynamic(base).expect("base convertible")],
+            Arc::new(Mutex::new(vec![])),
+        );
+
+        // set, lecture de status.exports.key, clear, `== ()` — sur l'objet et sur
+        // le document de base persisté.
+        let outcome = engine
+            .eval::<bool>(
+                r#"
+                let inst = get_service_instance("app", "web");
+                inst.set_exports(#{"key": "auth", "hash": "h", "content": "c"});
+                let published = inst.status.exports.key;
+                let persisted = get_service_instance("app", "web").status.exports.hash;
+                inst.clear_exports();
+                let gone = inst.status.exports == ();
+                let persisted_gone = get_service_instance("app", "web").status.exports == ();
+                published == "auth" && persisted == "h" && gone && persisted_gone
+                "#,
+            )
+            .expect("script set/clear exports");
+        assert!(
+            outcome,
+            "status.exports doit porter la carte puis disparaître, objet et document persisté"
+        );
+
+        // set_exports refuse, comme le wrapper réel, toute valeur qui n'est pas
+        // une carte #{key, hash, content} de chaînes.
+        for bad in [
+            r#"get_service_instance("app", "web").set_exports("nope"); true"#,
+            r#"get_service_instance("app", "web").set_exports(#[a: 1]); true"#,
+            r#"get_service_instance("app", "web").set_exports(#{"key": "auth", "hash": "h"}); true"#,
+            r#"get_service_instance("app", "web").set_exports(#{"key": 1, "hash": "h", "content": "c"}); true"#,
+            r#"get_service_instance("app", "web").set_exports(#{"key": "auth", "hash": "h", "content": 2}); true"#,
+        ] {
+            assert!(
+                engine.eval::<Dynamic>(bad).is_err(),
+                "set_exports doit refuser toute valeur hors carte #{{key, hash, content}} de chaînes : {bad}"
+            );
+        }
     }
 }

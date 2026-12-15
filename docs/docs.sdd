@@ -37,3 +37,35 @@ Must not:
 
 Depends on:
   ../mkdocs.yml
+
+Tasks:
+  [x] #361-T6 Dans ./packages/exports.md et ./fr/packages/exports.md, section sécurité :
+      le module importé s'exécute dans un moteur confiné (liste de ce qui est disponible,
+      pas de `host::`, `k8s`, `http`, `s3`, `oci`, `import` ; seules des données entrent et
+      sortent ; limites) ; les partials n'admettent que les helpers de la liste ; écrire un
+      `status` d'instance revient à fournir du code, le droit a été retiré aux admins de
+      namespace et les clusters existants doivent mettre à jour le paquet `vynil`.
+  [x] #361-T7 Mêmes pages : les imports sont en place à partir du hook `context_<type>`
+      (`context_tenant`, `context_service`, `context_system`) et pour les templates, pas dans
+      `context_pre` ; un échec de listage des instances fait échouer le Job.
+  [x] #361-T6b Mêmes pages : `sleep` et `gen_private_key` indisponibles pour le code importé ;
+      un nom de partial calculé est refusé ; le confinement protège les droits, pas la
+      disponibilité ; ne promettre aucune borne de temps ni de pile.
+  [x] #361-T5 Écrire ./packages/exports.md et ./fr/packages/exports.md, liées depuis
+      mkdocs.yml : répertoire `exports/` et ses quatre formes de fichiers ; échappement
+      (`\{{…}}`, `{{{{raw}}}}`) dans les fichiers pré-templatés ; l'échappement automatique
+      des valeurs substituées et ses limites (guillemets obligatoires dans le module, `{{{x}}}`
+      et `{{&x}}` bruts, helpers de bloc non échappés,
+      valeur passée en paramètre chaîne d'une expression `\{{…}}` non protégée, pas de `\`
+      littéral juste avant une substitution (partials du paquet compris), et une valeur multiligne insérée dans un manifeste
+      YAML peut y ajouter des clés : l'auteur la quote) ; `exports.key` ;
+      les imports ne sont pas disponibles dans les hooks backup et restore (limite de la v1) ;
+      si l'agent ne peut pas lister les instances, il installe sans les imports avec un warning,
+      et le consommateur n'est rejoué qu'au prochain changement du fournisseur ou du paquet ;
+      consommation (`{{> clé/nom}}`, `import "clé"`) déclarée par les requirements ou
+      recommandations, avec un `vynil_version` minimal car un agent antérieur ignore les
+      exports ; fournisseur absent ; `VYNIL_IMPORTS_DIR` pour `package test` et
+      `package lint` hors cluster ; avertissements : `status` est lisible par qui lit
+      l'instance (aucun secret dans un export), et un rendu non déterministe
+      (`gen_password`, date) change le hash à chaque réinstallation du fournisseur et rejoue
+      tous ses consommateurs.

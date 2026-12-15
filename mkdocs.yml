@@ -48,6 +48,7 @@ plugins:
             Format: Format
             Lifecycle: Cycle de vie
             OCI package (audit, air-gap): Le paquet OCI (audit, air-gap)
+            Inter-package exports: Exports inter-packages
             Package generation: Génération
             Build & signing: Build & signature
             Sources: Sources
@@ -89,6 +90,7 @@ nav:
       - Format: packages/format.md
       - Lifecycle: packages/lifecycle.md
       - OCI package (audit, air-gap): packages/portability.md
+      - Inter-package exports: packages/exports.md
       - Package generation: gen-package.md
       - Build & signing: build-signing.md
   - JukeBox:

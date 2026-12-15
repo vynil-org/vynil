@@ -47,6 +47,9 @@ References:
   /common/src/rhaihandler.sdd — @Script dont le @ctx reçoit le binding d'instance.
 
 Must:
+  @InstanceKind::consumer_kind répond `ConsumerKind::Tenant`. @InstanceKind::exports_tenant
+    rend le nom du tenant et les `TenantInstance` de chacun de ses namespaces, dans l'ordre de
+    `get_tenant_namespaces`, comme l'agent ; une erreur propage (#361).
   Implémenter @InstanceKind pour @TenantInstance sous @async_trait, en surchargeant les deux défauts
     du moteur : @InstanceKind::init_from_version et @InstanceKind::set_missing_init_version sont de
     vraies méthodes de la voie tenant, pas les défauts @None/@Ok(self) (le kind service surcharge la

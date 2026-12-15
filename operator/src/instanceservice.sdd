@@ -40,6 +40,8 @@ References:
   /common/src/rhaihandler.sdd — @Script dont le @ctx reçoit le binding de l'instance.
 
 Must:
+  @InstanceKind::consumer_kind répond `ConsumerKind::Service` ; le défaut
+    @InstanceKind::exports_tenant (`Ok(None)`) est gardé (#361).
   Implémenter @InstanceKind pour @ServiceInstance sous @async_trait, en surchargeant les deux
     défauts du moteur : @InstanceKind::init_from_version et @InstanceKind::set_missing_init_version
     sont de vraies méthodes de la voie service, pas les défauts @None/@Ok(self).

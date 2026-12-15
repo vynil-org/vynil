@@ -220,7 +220,19 @@ impl<'a> RhaiChecker<'a> {
                 return true;
             }
         }
-        false
+        self.is_declared_export_key(module_name)
+    }
+
+    /// `import "<clé>"` d'une clé déclarée en `system_service` ou
+    /// `tenant_service` par le paquet (#361-T5) : résolu sans sonder
+    /// `exports::imports_dir()/<clé>.rhai`, présent ou non.
+    fn is_declared_export_key(&self, key: &str) -> bool {
+        common::exports::declared_services(
+            &self.pkg.requirements,
+            self.pkg.recommandations.as_deref().unwrap_or(&[]),
+        )
+        .iter()
+        .any(|d| d.key == key)
     }
 
     fn accumulate_functions(&mut self, ast: &AST, file: &Path) {
@@ -1174,6 +1186,149 @@ mod tests {
             .filter(|f| f.rule == "rhai/unresolved-import")
             .count();
         assert_eq!(count, 1, "Expected exactly 1 unresolved-import, got {count}");
+    }
+
+    // ── #361-T5 : imports des exports inter-packages ─────────────────────────
+
+    /// Scenario: import of a declared service key is accepted
+    ///
+    /// Un paquet déclarant `tenant_service: auth` et un script avec
+    /// `import "auth" as a;` : aucun diagnostic d'import introuvable (la clé
+    /// déclarée vaut import résolu, avec ou sans `imports_dir/<clé>.rhai`),
+    /// et un import d'une clé non déclarée reste signalé.
+    #[test]
+    fn import_of_a_declared_service_key_is_accepted() {
+        let dir = tempfile::tempdir().unwrap();
+        let yaml_path = dir.path().join("package.yaml");
+        std::fs::write(
+            &yaml_path,
+            "\
+apiVersion: v1
+kind: VynilPackage
+metadata:
+  name: test-imports
+  category: test
+  description: Test package for exports imports
+  type: tenant
+  features: []
+requirements:
+  - tenant_service: auth
+",
+        )
+        .unwrap();
+        let pkg = read_package_yaml(&yaml_path).expect("Failed to load package");
+        let config = LintConfig::default();
+        let mut checker = RhaiChecker::new(dir.path(), dir.path(), None, &pkg, &config);
+
+        let findings = checker.check_file(&PathBuf::from("test.rhai"), r#"import "auth" as a;"#);
+        assert!(
+            !findings.iter().any(|f| f.rule == "rhai/unresolved-import"),
+            "Expected no rhai/unresolved-import finding for the declared key"
+        );
+
+        let findings = checker.check_file(&PathBuf::from("other.rhai"), r#"import "notdeclared" as x;"#);
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.rule == "rhai/unresolved-import" && f.message.contains("notdeclared")),
+            "an import of a key that is not declared must stay flagged"
+        );
+    }
+
+    /// Scenario: import of a declared service key is accepted — clé déclarée en
+    /// `recommandations` seulement (jamais en `requirements`) : `import "auth"`
+    /// n'est pas signalé. Tombe si `is_declared_export_key` ignore
+    /// `recommandations`.
+    #[test]
+    fn import_of_a_recommanded_service_key_is_accepted() {
+        let dir = tempfile::tempdir().unwrap();
+        let yaml_path = dir.path().join("package.yaml");
+        std::fs::write(
+            &yaml_path,
+            "\
+apiVersion: v1
+kind: VynilPackage
+metadata:
+  name: test-imports
+  category: test
+  description: Test package for exports imports
+  type: tenant
+  features: []
+requirements: []
+recommandations:
+  - tenant_service: auth
+",
+        )
+        .unwrap();
+        let pkg = read_package_yaml(&yaml_path).expect("Failed to load package");
+        let config = LintConfig::default();
+        let mut checker = RhaiChecker::new(dir.path(), dir.path(), None, &pkg, &config);
+
+        let findings = checker.check_file(&PathBuf::from("test.rhai"), r#"import "auth" as a;"#);
+        assert!(
+            !findings.iter().any(|f| f.rule == "rhai/unresolved-import"),
+            "Expected no rhai/unresolved-import finding for the recommanded key"
+        );
+    }
+
+    /// Scenario: import of a declared service key is accepted — moitié « avec
+    /// `exports::imports_dir()/<clé>.rhai` » : la clé déclarée vaut import
+    /// résolu même quand le fichier du répertoire d'imports existe (relance en
+    /// sous-processus avec `VYNIL_IMPORTS_DIR` sur un répertoire contenant
+    /// `auth.rhai`, process-global, `set_var` unsafe en edition 2024).
+    #[test]
+    fn import_of_a_declared_service_key_is_accepted_with_the_import_file_present() {
+        if std::env::var_os("VYNIL_LINT_SUBPROCESS").is_none() {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join("auth.rhai"), "fn ping() { 1 }").unwrap();
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "linting::rhai_checker::tests::import_of_a_declared_service_key_is_accepted_with_the_import_file_present",
+                ])
+                .env("VYNIL_IMPORTS_DIR", dir.path())
+                .env("VYNIL_LINT_SUBPROCESS", "1")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                out.status.success(),
+                "le test en sous-processus (VYNIL_IMPORTS_DIR temporaire) doit réussir : {stdout}"
+            );
+            assert!(
+                stdout.contains("1 passed"),
+                "le sous-processus doit exécuter exactement ce test, pas 0 test : {stdout}"
+            );
+            return;
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let yaml_path = dir.path().join("package.yaml");
+        std::fs::write(
+            &yaml_path,
+            "\
+apiVersion: v1
+kind: VynilPackage
+metadata:
+  name: test-imports
+  category: test
+  description: Test package for exports imports
+  type: tenant
+  features: []
+requirements:
+  - tenant_service: auth
+",
+        )
+        .unwrap();
+        let pkg = read_package_yaml(&yaml_path).expect("Failed to load package");
+        let config = LintConfig::default();
+        let mut checker = RhaiChecker::new(dir.path(), dir.path(), None, &pkg, &config);
+
+        let findings = checker.check_file(&PathBuf::from("test.rhai"), r#"import "auth" as a;"#);
+        assert!(
+            !findings.iter().any(|f| f.rule == "rhai/unresolved-import"),
+            "la clé déclarée doit valoir import résolu même avec imports_dir/<clé>.rhai présent"
+        );
     }
 
     #[test]

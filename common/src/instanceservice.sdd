@@ -295,6 +295,9 @@ Handles:
     possédés par les expansions selon ./instance_macros.sdd.
 
 Tasks:
+  [x] #361-T1 Ajouter à la struct de statut `exports: Option<crate::exports::PublishedExports>`
+      (./exports.sdd), distinct de `services`. @have_child l'ignore : des exports publiés ne
+      bloquent pas la désinstallation. Aucun contexte de rendu ne reprend ce champ.
   [ ] Aucun module @tests in-file n'existe, donc aucun des Scenarios ci-dessous n'a encore de
       test de mapping ; les couvrir depuis ces blocs Scenario sous la règle TTD du projet quand
       le travail de test démarrera.
@@ -384,3 +387,7 @@ Scenario: initFrom wire shape requires a snapshot
     `version` @None
   But quand `snapshot` est absent, la désérialisation échoue en serde missing-field sur le
     @String requis, sans laisser de spec exploitable
+
+Scenario: published exports do not count as children
+  Given un statut dont seul `exports` est renseigné
+  Then @have_child répond `false`

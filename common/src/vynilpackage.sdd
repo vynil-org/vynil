@@ -308,6 +308,11 @@ Handles:
     chaîne d'erreur Rhai, perdant son identité de variante côté script.
 
 Tasks:
+  [x] #361-T1 Ajouter à @VynilPackageSource le champ `exports: Option<VynilPackageExports>`
+      (`VynilPackageExports { key: String }`), absent par défaut, et le getter Rhai
+      `get_exports_key()` rendant la clé ou `""`. Le champ reste hors de @VynilPackage et des
+      annotations OCI : l'opérateur déduit la consommation des requirements et
+      recommandations.
   [ ] Couvrir check_system/check_tenant/check_service par variante contre le mock cluster
       ./k8smock.rs : verdicts satisfaits et insatisfaits, les chaînes de message exactes, et la
       coupure de ttl `900` vs `300`.
@@ -483,6 +488,10 @@ Scenario: Running-version guard leniency and semver edges
     versions égales où seule la cible porte le `v`, et la branche de contrôle @Errs là où la
     méthode de garde retourne @true
   Aucun test mappé n'existe.
+
+Scenario: package source declares its exports key
+  Given un package.yaml avec `exports: {key: auth}`
+  Then `get_exports_key()` rend `auth`, et `""` pour un package.yaml sans `exports`
 
 Example:
   JSON de prérequis du statut JukeBox : `{"vynil_version":"0.5.0"}`,

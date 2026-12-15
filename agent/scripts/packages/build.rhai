@@ -25,6 +25,20 @@ fn build(args) {
     // use Rust package.yaml loading for final validation
     let valid = read_package_yaml(args.temp+"/package.yaml");
     valid.validate_options();
+    // Exports inter-packages (#361) : stage du répertoire plat exports/ du fournisseur
+    if host::is_dir(args.source+"/exports") {
+        if valid.metadata.type != "tenant" && valid.metadata.type != "service" {
+            throw `exports are only supported by tenant and service packages, got ${valid.metadata.type}`;
+        }
+        let key = valid.get_exports_key();
+        if key == "" {
+            throw `${args.source}/package.yaml declares an exports directory without exports.key`;
+        }
+        exports_validate_source(key, args.source+"/exports");
+        copy::dir_exts(args.source+"/exports", args.temp+"/exports", [".hbs", ".rhai"]);
+    } else if valid.get_exports_key() != "" {
+        throw `${args.source}/package.yaml declares exports.key ${valid.get_exports_key()} without an exports directory`;
+    }
     // Duplicate supported directory
     for item in host::read_dir(args.source) {
         let base = core::basename(item);

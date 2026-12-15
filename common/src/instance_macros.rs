@@ -1044,6 +1044,51 @@ macro_rules! impl_instance_befores {
                 Ok(result)
             }
 
+            /// Publishes the inter-package exports of this instance in `status.exports`
+            /// (#361).
+            ///
+            /// # Errors
+            ///
+            /// Returns `Error::KubeError` when the Kubernetes API call fails.
+            pub async fn set_exports(
+                &mut self,
+                exports: $crate::exports::PublishedExports,
+            ) -> $crate::Result<Self> {
+                let client = $crate::context::get_client_async().await;
+                self.set_exports_with_client(client, exports).await
+            }
+
+            /// Body of [`set_exports`] with an injected client, exercised by tests
+            /// against wiremock.
+            async fn set_exports_with_client(
+                &mut self,
+                client: ::kube::Client,
+                exports: $crate::exports::PublishedExports,
+            ) -> $crate::Result<Self> {
+                self.patch_status(client.clone(), serde_json::json!({ "exports": exports }))
+                    .await
+            }
+
+            /// Removes `status.exports` with an explicit null (#361).
+            ///
+            /// # Errors
+            ///
+            /// Returns `Error::KubeError` when the Kubernetes API call fails.
+            pub async fn clear_exports(&mut self) -> $crate::Result<Self> {
+                let client = $crate::context::get_client_async().await;
+                self.clear_exports_with_client(client).await
+            }
+
+            /// Body of [`clear_exports`] with an injected client, exercised by tests
+            /// against wiremock.
+            async fn clear_exports_with_client(
+                &mut self,
+                client: ::kube::Client,
+            ) -> $crate::Result<Self> {
+                self.patch_status(client.clone(), serde_json::json!({ "exports": null }))
+                    .await
+            }
+
             /// # Errors
             ///
             /// Returns `Error::KubeError` when the Kubernetes API call fails.
@@ -1498,6 +1543,34 @@ macro_rules! impl_instance_befores {
                         let lst =
                             serde_json::from_str(&v).map_err($crate::Error::SerializationError)?;
                         self.set_services(lst).await
+                    })
+                })
+                .map_err($crate::rhai_err)
+            }
+
+            /// # Errors
+            ///
+            /// Returns a Rhai error when the `Dynamic` argument cannot be converted to JSON or the underlying Kubernetes operation fails.
+            pub fn rhai_set_exports(&mut self, exports: ::rhai::Dynamic) -> $crate::RhaiRes<Self> {
+                ::tokio::task::block_in_place(|| {
+                    ::tokio::runtime::Handle::current().block_on(async move {
+                        let v = serde_json::to_string(&exports)
+                            .map_err($crate::Error::SerializationError)?;
+                        let exp =
+                            serde_json::from_str(&v).map_err($crate::Error::SerializationError)?;
+                        self.set_exports(exp).await
+                    })
+                })
+                .map_err($crate::rhai_err)
+            }
+
+            /// # Errors
+            ///
+            /// Returns a Rhai error when the underlying Kubernetes operation fails.
+            pub fn rhai_clear_exports(&mut self) -> $crate::RhaiRes<Self> {
+                ::tokio::task::block_in_place(|| {
+                    ::tokio::runtime::Handle::current().block_on(async move {
+                        self.clear_exports().await
                     })
                 })
                 .map_err($crate::rhai_err)

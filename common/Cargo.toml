@@ -47,6 +47,7 @@ openssl = "0.10.73"
 tower-test = "0.4.0"
 tempfile = "3"
 wiremock = "0.6"
+rustls = { version = "0.23", features = ["ring"] }
 
 [lib]
 name = "common"

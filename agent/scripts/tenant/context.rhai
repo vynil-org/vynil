@@ -1,4 +1,5 @@
 import "build_context" as build;
+import "exports" as exp;
 fn template(instance, args) {
     let context = build::template(instance, args);
     context["template_dir"] = args.template_dir;
@@ -70,6 +71,10 @@ fn run(instance, args) {
             }
         }
     }
+    // #361-T3 : les imports des fournisseurs sont déposés après la boucle qui
+    // remplit context.tenant.services et avant le hook context_tenant — les
+    // hooks suivants et les templates du paquet en profitent.
+    exp::load("tenant", context, exports_imports_dir());
     ctx = import_run("context_tenant", instance, context);
     if type_of(ctx) == "map" {
         context = ctx;

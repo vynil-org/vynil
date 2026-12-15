@@ -1,4 +1,5 @@
 import "build_context" as build;
+import "exports" as exp;
 fn template(instance, args) {
     let context = build::template(instance, args);
     context["template_dir"] = args.template_dir;
@@ -38,6 +39,10 @@ fn run(instance, args) {
         maintenance_start_hour: "0",
         maintenance_start_minut: "0",
     };
+    // #361-T3 : les imports des fournisseurs sont déposés avant le hook
+    // context_service — les hooks suivants et les templates du paquet en
+    // profitent.
+    exp::load("service", context, exports_imports_dir());
     ctx = import_run("context_service", instance, context);
     if type_of(ctx) == "map" {
         context = ctx;

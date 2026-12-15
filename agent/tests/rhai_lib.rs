@@ -1,4 +1,4 @@
-use common::rhaihandler::Script;
+use common::rhaihandler::{Module, Scope, Script};
 use rhai::Dynamic;
 use std::sync::{Arc, Mutex};
 
@@ -4664,5 +4664,998 @@ fn known_limits_of_the_definition_driven_merge() {
         run(r#"chain(#{ db: "oops" }, #{ db: #{ type: "object", "default": #{ host: "pg" } } })"#),
         serde_json::json!({"db": "oops"}),
         "aucune validation de type"
+    );
+}
+
+// ===== exports.rhai — publish (#361-T2) =====
+
+/// Écrit un `package.yaml` minimal (source de paquet) dans `dir` et rend son contenu.
+fn write_provider_package_yaml(dir: &std::path::Path, type_: &str, exports_key: Option<&str>) -> String {
+    let exports = exports_key.map_or_else(String::new, |key| format!("exports:\n  key: {key}\n"));
+    let yaml = format!(
+        "apiVersion: vinyl.solidite.fr/v1beta1\nkind: Package\nmetadata:\n  name: provider\n  category: test\n  description: provider package\n  type: {type_}\n  features: []\nrequirements: []\n{exports}"
+    );
+    std::fs::write(dir.join("package.yaml"), yaml).unwrap();
+    dir.to_string_lossy().into_owned()
+}
+
+/// Relit l'export publié dans le mock et le dépaquette côté Rust.
+fn unpack_published(
+    script: &mut Script,
+    ns: &str,
+    name: &str,
+) -> (
+    common::exports::PublishedExports,
+    std::collections::BTreeMap<String, String>,
+) {
+    let published = script
+        .eval(&format!(
+            "get_service_instance(\"{ns}\", \"{name}\").status.exports"
+        ))
+        .unwrap_or_else(|e| panic!("la publication doit exister dans le status: {e}"));
+    let value: serde_json::Value = rhai::serde::from_dynamic(&published).unwrap();
+    let published: common::exports::PublishedExports = serde_json::from_value(value).unwrap();
+    let files = common::exports::unpack(&published).unwrap();
+    (published, files)
+}
+
+#[test]
+fn templated_exports_are_rendered_with_the_provider_context() {
+    // Scenario "templated exports are rendered with the provider context" :
+    // un exports/a.hbs.hbs rendu sur le contexte d'installation voit instance.namespace
+    // du fournisseur et laisse {{name}} intact ; les autres fichiers sont repris à l'octet.
+    let pkg = tempfile::tempdir().unwrap();
+    let exports_dir = pkg.path().join("exports");
+    std::fs::create_dir(&exports_dir).unwrap();
+    std::fs::write(
+        exports_dir.join("a.hbs.hbs"),
+        r"ns={{instance.namespace}} keep=\{{name}}",
+    )
+    .unwrap();
+    std::fs::write(exports_dir.join("b.hbs"), "raw {{content}}").unwrap();
+    let package_dir = write_provider_package_yaml(pkg.path(), "service", Some("auth"));
+
+    let instance_val = dynamic_from_json(serde_json::json!({
+        "apiVersion": "vynil.solidite.fr/v1",
+        "kind": "ServiceInstance",
+        "metadata": { "name": "provider-inst", "namespace": "prov-ns" },
+        "spec": { "category": "test", "package": "provider", "options": {} },
+        "status": {}
+    }));
+    let (mut rhai, _created) = make_lib_script_with_k8s(vec![instance_val]);
+    let _ = rhai
+        .eval(&format!(
+            r#"
+        import "exports" as exports_lib;
+        let instance = get_service_instance("prov-ns", "provider-inst");
+        let context = #{{
+            package_dir: "{package_dir}",
+            instance: #{{ namespace: "prov-ns" }}
+        }};
+        exports_lib::publish(instance, context);
+        true
+    "#
+        ))
+        .unwrap();
+
+    let (published, files) = unpack_published(&mut rhai, "prov-ns", "provider-inst");
+    assert_eq!(published.key, "auth");
+    assert_eq!(
+        files.get("a.hbs").map(String::as_str),
+        Some("ns=prov-ns keep={{name}}"),
+        "l'entrée templatée est rendue sur le contexte fournisseur, {{name}} intact"
+    );
+    assert_eq!(
+        files.get("b.hbs").map(String::as_str),
+        Some("raw {{content}}"),
+        "l'entrée non templatée est reprise à l'octet"
+    );
+}
+
+#[test]
+fn provider_that_drops_exports_clears_its_status() {
+    // Scenario "provider that drops exports clears its status" : une instance avec
+    // status.exports et un paquet sans répertoire exports → clear_exports est appelé.
+    let pkg = tempfile::tempdir().unwrap();
+    let package_dir = write_provider_package_yaml(pkg.path(), "service", None);
+
+    let instance_val = dynamic_from_json(serde_json::json!({
+        "apiVersion": "vynil.solidite.fr/v1",
+        "kind": "ServiceInstance",
+        "metadata": { "name": "provider-inst", "namespace": "prov-ns" },
+        "spec": { "category": "test", "package": "provider", "options": {} },
+        "status": { "exports": { "key": "auth", "hash": "stale", "content": "stale" } }
+    }));
+    let (mut rhai, _created) = make_lib_script_with_k8s(vec![instance_val]);
+    let _ = rhai
+        .eval(&format!(
+            r#"
+        import "exports" as exports_lib;
+        let instance = get_service_instance("prov-ns", "provider-inst");
+        exports_lib::publish(instance, #{{ package_dir: "{package_dir}" }});
+        true
+    "#
+        ))
+        .unwrap();
+
+    let cleared = rhai
+        .eval(r#"get_service_instance("prov-ns", "provider-inst").status.exports == ()"#)
+        .unwrap();
+    assert!(
+        cleared.as_bool().unwrap(),
+        "un fournisseur qui cesse d'exporter retire sa publication (clear_exports)"
+    );
+}
+
+#[test]
+fn package_without_exports_never_touches_the_status() {
+    // Scenario "package without exports never touches the status" : ni répertoire
+    // exports ni status.exports → ni set_exports ni clear_exports n'est appelé.
+    // Une instance map nue (sans méthode d'instance) prouve qu'aucun des deux
+    // gestes n'est tenté : le moindre appel lèverait.
+    let pkg = tempfile::tempdir().unwrap();
+    let package_dir = write_provider_package_yaml(pkg.path(), "service", None);
+
+    let (mut rhai, _created) = make_lib_script_with_k8s(vec![]);
+    let _ = rhai
+        .eval(&format!(
+            r#"
+        import "exports" as exports_lib;
+        exports_lib::publish(#{{ status: #{{}} }}, #{{ package_dir: "{package_dir}" }});
+        // garde instance.status != () : un status absent ne lève pas non plus
+        exports_lib::publish(#{{ status: () }}, #{{ package_dir: "{package_dir}" }});
+        true
+    "#
+        ))
+        .unwrap();
+}
+
+#[test]
+fn pre_templates_see_the_package_partials_and_helpers() {
+    // Scenario "pre-templates see the package partials and helpers" : un
+    // exports/a.hbs.hbs qui consomme un partial de `handlebars/partials` et un
+    // script helper de `handlebars/helpers` du paquet voit les deux au rendu.
+    let pkg = tempfile::tempdir().unwrap();
+    let exports_dir = pkg.path().join("exports");
+    std::fs::create_dir(&exports_dir).unwrap();
+    std::fs::write(exports_dir.join("a.hbs.hbs"), r#"{{> greeting}}/{{shout "hi"}}"#).unwrap();
+    let partials = pkg.path().join("handlebars/partials");
+    std::fs::create_dir_all(&partials).unwrap();
+    std::fs::write(partials.join("greeting.hbs"), "Hello-{{instance.namespace}}").unwrap();
+    let helpers = pkg.path().join("handlebars/helpers");
+    std::fs::create_dir_all(&helpers).unwrap();
+    std::fs::write(helpers.join("shout.rhai"), r"params[0].to_upper()").unwrap();
+    let package_dir = write_provider_package_yaml(pkg.path(), "service", Some("auth"));
+
+    let instance_val = dynamic_from_json(serde_json::json!({
+        "apiVersion": "vynil.solidite.fr/v1",
+        "kind": "ServiceInstance",
+        "metadata": { "name": "provider-inst", "namespace": "prov-ns" },
+        "spec": { "category": "test", "package": "provider", "options": {} },
+        "status": {}
+    }));
+    let (mut rhai, _created) = make_lib_script_with_k8s(vec![instance_val]);
+    let _ = rhai
+        .eval(&format!(
+            r#"
+        import "exports" as exports_lib;
+        let instance = get_service_instance("prov-ns", "provider-inst");
+        let context = #{{
+            package_dir: "{package_dir}",
+            instance: #{{ namespace: "prov-ns" }}
+        }};
+        exports_lib::publish(instance, context);
+        true
+    "#
+        ))
+        .unwrap();
+
+    let (_published, files) = unpack_published(&mut rhai, "prov-ns", "provider-inst");
+    assert_eq!(
+        files.get("a.hbs").map(String::as_str),
+        Some("Hello-prov-ns/HI"),
+        "le pré-template voit le partial et le helper du paquet"
+    );
+}
+
+#[test]
+fn a_failing_pre_template_keeps_the_previous_publication() {
+    // Scenario "a failing pre-template keeps the previous publication" : quand
+    // `publish` lève, l'instance garde sa publication précédente intacte.
+    //
+    // (a) Le rendu lève : un partial absent du `handlebars/partials` du paquet échoue
+    //     au rendu (la compilation passe, la résolution non).
+    // (b) Le rendu passe mais rend un Handlebars invalide pour une export `.hbs` :
+    //     `exports_pack` lève (compile_file → E_EXPORTS_HBS). Ce cas verrouille la
+    //     propagation au niveau de `set_exports`/`exports_pack` : les avaler là
+    //     publierait silencieusement une publication absente.
+    let previous_key = |rhai: &mut Script| {
+        rhai.eval(r#"get_service_instance("prov-ns", "provider-inst").status.exports.key"#)
+            .unwrap()
+            .to_string()
+    };
+
+    // (a) rendu en échec → publish lève, publication précédente inchangée
+    {
+        let pkg = tempfile::tempdir().unwrap();
+        let exports_dir = pkg.path().join("exports");
+        std::fs::create_dir(&exports_dir).unwrap();
+        std::fs::write(exports_dir.join("a.hbs.hbs"), r"{{> absent_partial}}").unwrap();
+        let package_dir = write_provider_package_yaml(pkg.path(), "service", Some("auth"));
+
+        let instance_val = dynamic_from_json(serde_json::json!({
+            "apiVersion": "vynil.solidite.fr/v1",
+            "kind": "ServiceInstance",
+            "metadata": { "name": "provider-inst", "namespace": "prov-ns" },
+            "spec": { "category": "test", "package": "provider", "options": {} },
+            "status": { "exports": { "key": "old", "hash": "old-hash", "content": "old-content" } }
+        }));
+        let (mut rhai, _created) = make_lib_script_with_k8s(vec![instance_val]);
+        let result = rhai.eval(&format!(
+            r#"
+        import "exports" as exports_lib;
+        let instance = get_service_instance("prov-ns", "provider-inst");
+        let context = #{{
+            package_dir: "{package_dir}",
+            instance: #{{ namespace: "prov-ns" }}
+        }};
+        exports_lib::publish(instance, context);
+        true
+    "#
+        ));
+        assert!(
+            result.is_err(),
+            "un pré-template dont le rendu lève doit faire lever publish, got: {result:?}"
+        );
+        assert_eq!(
+            previous_key(&mut rhai),
+            "old",
+            "status.exports doit rester la publication précédente"
+        );
+    }
+
+    // (b) rendu valide produisant un `.hbs` invalide → exports_pack lève aussi
+    {
+        let pkg = tempfile::tempdir().unwrap();
+        let exports_dir = pkg.path().join("exports");
+        std::fs::create_dir(&exports_dir).unwrap();
+        // `\{{` rend le literal `{{` : le rendu du pré-template est un Handlebars
+        // non fermé, que compile_file refuse à l'empaquetage.
+        std::fs::write(exports_dir.join("a.hbs.hbs"), r"\{{ cassé").unwrap();
+        let package_dir = write_provider_package_yaml(pkg.path(), "service", Some("auth"));
+
+        let instance_val = dynamic_from_json(serde_json::json!({
+            "apiVersion": "vynil.solidite.fr/v1",
+            "kind": "ServiceInstance",
+            "metadata": { "name": "provider-inst", "namespace": "prov-ns" },
+            "spec": { "category": "test", "package": "provider", "options": {} },
+            "status": { "exports": { "key": "old", "hash": "old-hash", "content": "old-content" } }
+        }));
+        let (mut rhai, _created) = make_lib_script_with_k8s(vec![instance_val]);
+        let result = rhai.eval(&format!(
+            r#"
+        import "exports" as exports_lib;
+        let instance = get_service_instance("prov-ns", "provider-inst");
+        let context = #{{
+            package_dir: "{package_dir}",
+            instance: #{{ namespace: "prov-ns" }}
+        }};
+        exports_lib::publish(instance, context);
+        true
+    "#
+        ));
+        let err = result.expect_err("un export .hbs rendu invalide doit faire lever publish");
+        assert!(
+            err.to_string().contains("E_EXPORTS_HBS"),
+            "la levée doit venir de l'empaquetage (compile_file), got: {err}"
+        );
+        assert_eq!(
+            previous_key(&mut rhai),
+            "old",
+            "status.exports doit rester la publication précédente"
+        );
+    }
+}
+
+// ===== exports.rhai — échappement des pré-templates (#361-T2b) =====
+
+/// Monte un script mocké avec une instance fournisseur `provider-inst` et publie
+/// les exports du paquet `package_dir` avec le contexte
+/// `#{ package_dir, <extra> }` (`extra` en syntaxe Rhai, champs en plus).
+fn publish_provider_exports(package_dir: &str, extra: &str) -> Script {
+    let instance_val = dynamic_from_json(serde_json::json!({
+        "apiVersion": "vynil.solidite.fr/v1",
+        "kind": "ServiceInstance",
+        "metadata": { "name": "provider-inst", "namespace": "prov-ns" },
+        "spec": { "category": "test", "package": "provider", "options": {} },
+        "status": {}
+    }));
+    let (mut rhai, _created) = make_lib_script_with_k8s(vec![instance_val]);
+    let _ = rhai
+        .eval(&format!(
+            r#"
+        import "exports" as exports_lib;
+        let instance = get_service_instance("prov-ns", "provider-inst");
+        let context = #{{
+            package_dir: "{package_dir}",
+            {extra}
+        }};
+        exports_lib::publish(instance, context);
+        true
+    "#
+        ))
+        .expect("publish doit réussir");
+    rhai
+}
+
+/// Côté consommateur : re-rend un export `.hbs` publié sur un moteur vierge.
+fn consumer_render(script: &mut Script, content: &str) -> String {
+    script
+        .eval(&format!(
+            "new_hbs().render_from({}, #{{}})",
+            serde_json::to_string(content).unwrap()
+        ))
+        .expect("le re-rendu consommateur doit réussir")
+        .to_string()
+}
+
+#[test]
+fn provider_option_values_cannot_inject_code_into_consumers() {
+    // Scenario "provider option values cannot inject code into consumers" :
+    // un `a.hbs.hbs` et un `module.rhai.hbs` substituant une option valant
+    // `"; {{env_var "HOME"}} ${1+1}` ; publiés puis re-rendus / évalués comme
+    // chez un consommateur, la valeur doit ressortir à l'octet, sans évaluation.
+    let value = r#""; {{env_var "HOME"}} ${1+1}"#;
+    let pkg = tempfile::tempdir().unwrap();
+    let exports_dir = pkg.path().join("exports");
+    std::fs::create_dir(&exports_dir).unwrap();
+    std::fs::write(exports_dir.join("a.hbs.hbs"), "v={{option}}").unwrap();
+    std::fs::write(
+        exports_dir.join("module.rhai.hbs"),
+        "let secret = \"{{option}}\";\nsecret",
+    )
+    .unwrap();
+    let package_dir = write_provider_package_yaml(pkg.path(), "service", Some("auth"));
+
+    let option = serde_json::to_string(value).unwrap();
+    let mut rhai = publish_provider_exports(&package_dir, &format!("option: {option}"));
+    let (_published, files) = unpack_published(&mut rhai, "prov-ns", "provider-inst");
+
+    let rendered_a = files.get("a.hbs").expect("a.hbs publié");
+    let out = consumer_render(&mut rhai, rendered_a);
+    assert_eq!(
+        out,
+        format!("v={value}"),
+        "la valeur substituée doit ressortir à l'octet côté consommateur, sans évaluation"
+    );
+    if let Ok(home) = std::env::var("HOME") {
+        assert!(
+            !out.contains(&home),
+            "env_var s'est évalué côté consommateur : {out}"
+        );
+    }
+
+    let module = files.get("module.rhai").expect("module.rhai publié");
+    let secret = rhai
+        .eval(module)
+        .expect("le module publié doit s'évaluer chez le consommateur");
+    assert_eq!(
+        secret.to_string(),
+        value,
+        "la valeur dans le module doit ressortir à l'octet, sans évaluation"
+    );
+}
+
+#[test]
+fn escaped_values_round_trip_byte_for_byte_through_the_consumer() {
+    // Cas limites de #361-T2b sur la famille template : valeur finissant par `\`
+    // ou `{`, `}}`, unicode, chaîne vide, valeur dans un `{{#each}}` — l'aller-
+    // retour fournisseur → consommateur doit être égal à l'octet.
+    let values = [
+        r"fin-backslash\",
+        "fin-accolade{",
+        "double-fermeture}}",
+        "unicode é汉字🎧",
+        "",
+        r#"mixte " \ { } ' `"#,
+        r#"attaque{{env_var "HOME"}}x"#,
+    ];
+    let pkg = tempfile::tempdir().unwrap();
+    let exports_dir = pkg.path().join("exports");
+    std::fs::create_dir(&exports_dir).unwrap();
+    std::fs::write(
+        exports_dir.join("a.hbs.hbs"),
+        "{{#each vals}}[{{this}}]{{/each}}|direct={{option}}",
+    )
+    .unwrap();
+    let package_dir = write_provider_package_yaml(pkg.path(), "service", Some("auth"));
+
+    let vals = serde_json::to_string(&values).unwrap();
+    let option = serde_json::to_string(values.last().unwrap()).unwrap();
+    let mut rhai = publish_provider_exports(&package_dir, &format!("vals: {vals}, option: {option}"));
+    let (_published, files) = unpack_published(&mut rhai, "prov-ns", "provider-inst");
+
+    let rendered_a = files.get("a.hbs").expect("a.hbs publié");
+    let out = consumer_render(&mut rhai, rendered_a);
+    let mut expected = String::new();
+    for value in &values {
+        expected.push('[');
+        expected.push_str(value);
+        expected.push(']');
+    }
+    expected.push('|');
+    expected.push_str("direct=");
+    expected.push_str(values.last().unwrap());
+    assert_eq!(out, expected, "l'aller-retour doit être égal à l'octet");
+}
+
+#[test]
+fn escaped_module_values_round_trip_byte_for_byte() {
+    // Cas limites de #361-T2b sur la famille module : guillemets doubles et
+    // simples, backtick, `${`, antislash et saut de ligne dans `module.rhai.hbs`.
+    // Contrat d'auteur : la valeur entre guillemets doubles, où l'échappement
+    // ressort à l'octet. Les chaînes backtick de Rhai étant brutes (aucune
+    // séquence d'échappement), une valeur y est neutralisée (ni fermeture de
+    // chaîne ni interpolation) mais pas restaurée à l'octet — ici les deux
+    // substitutions sont dans des guillemets doubles.
+    let one = "a\"b'c\\d${e}f\ng";
+    let two = "h`i${1+1}j\\k";
+    let pkg = tempfile::tempdir().unwrap();
+    let exports_dir = pkg.path().join("exports");
+    std::fs::create_dir(&exports_dir).unwrap();
+    std::fs::write(
+        exports_dir.join("module.rhai.hbs"),
+        "let a = \"{{one}}\";\nlet b = \"{{two}}\";\n`${a}|${b}`",
+    )
+    .unwrap();
+    let package_dir = write_provider_package_yaml(pkg.path(), "service", Some("auth"));
+
+    let one_json = serde_json::to_string(one).unwrap();
+    let two_json = serde_json::to_string(two).unwrap();
+    let mut rhai = publish_provider_exports(&package_dir, &format!("one: {one_json}, two: {two_json}"));
+    let (_published, files) = unpack_published(&mut rhai, "prov-ns", "provider-inst");
+
+    let module = files.get("module.rhai").expect("module.rhai publié");
+    let out = rhai
+        .eval(module)
+        .expect("le module publié doit s'évaluer chez le consommateur");
+    assert_eq!(
+        out.to_string(),
+        format!("{one}|{two}"),
+        "les deux chaînes doivent ressortir à l'octet, sans interpolation"
+    );
+}
+
+// ===== exports.rhai — load côté consommateur (#361-T3) =====
+
+/// Écrit un `package.yaml` consommateur déclarant `key` en `system_service`.
+fn write_consumer_package_yaml(dir: &std::path::Path, key: &str) -> String {
+    let yaml = format!(
+        "apiVersion: vinyl.solidite.fr/v1beta1\nkind: Package\nmetadata:\n  name: consumer\n  category: test\n  description: consumer package\n  type: service\n  features: []\nrequirements:\n  - system_service: {key}\n"
+    );
+    std::fs::write(dir.join("package.yaml"), yaml).unwrap();
+    dir.to_string_lossy().into_owned()
+}
+
+/// Mock d'un `ServiceInstance` publiant le service `key` et les exports `published`.
+fn provider_instance(key: &str, published: &common::exports::PublishedExports) -> Dynamic {
+    dynamic_from_json(serde_json::json!({
+        "apiVersion": "vynil.solidite.fr/v1",
+        "kind": "ServiceInstance",
+        "metadata": { "name": "provider-inst", "namespace": "prov-ns" },
+        "spec": { "category": "test", "package": "provider", "options": {} },
+        "status": {
+            "services": [{ "key": key }],
+            "exports": {
+                "key": published.key,
+                "hash": published.hash,
+                "content": published.content
+            }
+        }
+    }))
+}
+
+/// Exports de démonstration : un module Rhai et un partial.
+fn demo_exports(key: &str) -> common::exports::PublishedExports {
+    common::exports::pack(
+        key,
+        &std::collections::BTreeMap::from([
+            (
+                "module.rhai".to_string(),
+                "fn hello() { \"hi-from-import\" }".to_string(),
+            ),
+            ("x.hbs".to_string(), "hello-{{name}}".to_string()),
+        ]),
+    )
+    .unwrap()
+}
+
+#[test]
+fn consumer_receives_the_provider_files() {
+    // Scenario "consumer receives the provider files" : un paquet déclarant
+    // `system_service: <clé>` et un ServiceInstance mocké publiant le service et
+    // les exports → `load` dépose `<dir>/<clé>.rhai` et `<dir>/<clé>/*.hbs`.
+    let imports = tempfile::tempdir().unwrap();
+    let pkg = tempfile::tempdir().unwrap();
+    let package_dir = write_consumer_package_yaml(pkg.path(), "e2eload");
+    let published = demo_exports("e2eload");
+    let (mut rhai, _created) = make_lib_script_with_k8s(vec![provider_instance("e2eload", &published)]);
+    let _ = rhai
+        .eval(&format!(
+            r#"
+        import "exports" as exports_lib;
+        let context = #{{ package_dir: "{package_dir}" }};
+        exports_lib::load("service", context, "{}");
+        true
+    "#,
+            imports.path().display()
+        ))
+        .unwrap();
+    assert!(
+        imports.path().join("e2eload.rhai").is_file(),
+        "dir/e2eload.rhai doit exister après load"
+    );
+    assert!(
+        imports.path().join("e2eload").join("x.hbs").is_file(),
+        "dir/e2eload/*.hbs doit exister après load"
+    );
+}
+
+#[test]
+fn missing_provider_writes_nothing_and_does_not_raise() {
+    // Scenario "missing provider writes nothing and does not raise" : la même
+    // déclaration sans fournisseur → `load` réussit et le répertoire reste vide.
+    let imports = tempfile::tempdir().unwrap();
+    let pkg = tempfile::tempdir().unwrap();
+    let package_dir = write_consumer_package_yaml(pkg.path(), "e2eload");
+    let (mut rhai, _created) = make_lib_script_with_k8s(vec![]);
+    let _ = rhai
+        .eval(&format!(
+            r#"
+        import "exports" as exports_lib;
+        let context = #{{ package_dir: "{package_dir}" }};
+        exports_lib::load("service", context, "{}");
+        true
+    "#,
+            imports.path().display()
+        ))
+        .unwrap();
+    assert_eq!(
+        std::fs::read_dir(imports.path()).unwrap().count(),
+        0,
+        "un fournisseur absent n'écrit rien"
+    );
+}
+
+/// Écrit un `package.yaml` consommateur qui ne déclare `key` qu'en
+/// `recommandations` (`system_service`).
+fn write_reco_consumer_package_yaml(dir: &std::path::Path, key: &str) -> String {
+    let yaml = format!(
+        "apiVersion: vinyl.solidite.fr/v1beta1\nkind: Package\nmetadata:\n  name: consumer\n  category: test\n  description: consumer package\n  type: service\n  features: []\nrequirements: []\nrecommandations:\n  - system_service: {key}\n"
+    );
+    std::fs::write(dir.join("package.yaml"), yaml).unwrap();
+    dir.to_string_lossy().into_owned()
+}
+
+/// Écrit un `package.yaml` consommateur déclarant `key` en `tenant_service`.
+fn write_tenant_consumer_package_yaml(dir: &std::path::Path, key: &str) -> String {
+    let yaml = format!(
+        "apiVersion: vinyl.solidite.fr/v1beta1\nkind: Package\nmetadata:\n  name: consumer\n  category: test\n  description: consumer package\n  type: tenant\n  features: []\nrequirements:\n  - tenant_service: {key}\n"
+    );
+    std::fs::write(dir.join("package.yaml"), yaml).unwrap();
+    dir.to_string_lossy().into_owned()
+}
+
+/// Mock d'un `TenantInstance` du namespace `ns` publiant le service `key` et les
+/// exports `published`.
+fn tenant_provider_instance(ns: &str, key: &str, published: &common::exports::PublishedExports) -> Dynamic {
+    dynamic_from_json(serde_json::json!({
+        "apiVersion": "vynil.solidite.fr/v1",
+        "kind": "TenantInstance",
+        "metadata": { "name": "tenant-inst", "namespace": ns },
+        "spec": { "category": "test", "package": "provider", "options": {} },
+        "status": {
+            "services": [{ "key": key }],
+            "exports": {
+                "key": published.key,
+                "hash": published.hash,
+                "content": published.content
+            }
+        }
+    }))
+}
+
+#[test]
+fn load_without_declarations_never_touches_the_cluster() {
+    // Must "load ne fait aucun appel au cluster quand le paquet ne déclare ni
+    // system_service ni tenant_service" : même avec un fournisseur publiant des
+    // exports dans le mock, un paquet sans déclaration ne dépose rien.
+    //
+    // Le court-circuit est observable : avec un consommateur `"tenant"` et un
+    // contexte sans `tenant`, retirer le garde-fou ferait échouer `load` sur
+    // `${context.tenant.name}` — l'eval lève au lieu de courts-circuiter avant
+    // tout accès au cluster et au contexte.
+    let imports = tempfile::tempdir().unwrap();
+    let pkg = tempfile::tempdir().unwrap();
+    let package_dir = write_provider_package_yaml(pkg.path(), "service", None);
+    let published = demo_exports("e2oload");
+    let (mut rhai, _created) = make_lib_script_with_k8s(vec![provider_instance("e2oload", &published)]);
+    let _ = rhai
+        .eval(&format!(
+            r#"
+        import "exports" as exports_lib;
+        let context = #{{ package_dir: "{package_dir}" }};
+        exports_lib::load("service", context, "{}");
+        true
+    "#,
+            imports.path().display()
+        ))
+        .unwrap();
+    assert_eq!(
+        std::fs::read_dir(imports.path()).unwrap().count(),
+        0,
+        "un paquet sans déclaration n'écrit aucun import"
+    );
+    // Consommateur `"tenant"`, contexte sans `tenant` : le court-circuit doit
+    // précéder tout accès — sans lui, `${context.tenant.name}` fait lever l'eval.
+    let res = rhai.eval(&format!(
+        r#"
+        import "exports" as exports_lib;
+        let context = #{{ package_dir: "{package_dir}" }};
+        exports_lib::load("tenant", context, "{}");
+        true
+    "#,
+        imports.path().display()
+    ));
+    assert!(
+        res.is_ok(),
+        "le court-circuit sans déclaration doit précéder tout accès au contexte \
+         et au cluster : {res:?}"
+    );
+    assert_eq!(
+        std::fs::read_dir(imports.path()).unwrap().count(),
+        0,
+        "un paquet sans déclaration n'écrit aucun import"
+    );
+}
+
+#[test]
+fn a_recommendation_only_declaration_gets_the_files() {
+    // Le service déclaré uniquement en `recommandations` est un service déclaré :
+    // `load` doit le résoudre comme une requirement — ignorer les recommandations
+    // ferait rester le répertoire vide.
+    let imports = tempfile::tempdir().unwrap();
+    let pkg = tempfile::tempdir().unwrap();
+    let package_dir = write_reco_consumer_package_yaml(pkg.path(), "e2oreco");
+    let published = demo_exports("e2oreco");
+    let (mut rhai, _created) = make_lib_script_with_k8s(vec![provider_instance("e2oreco", &published)]);
+    let _ = rhai
+        .eval(&format!(
+            r#"
+        import "exports" as exports_lib;
+        let context = #{{ package_dir: "{package_dir}" }};
+        exports_lib::load("service", context, "{}");
+        true
+    "#,
+            imports.path().display()
+        ))
+        .unwrap();
+    assert!(
+        imports.path().join("e2oreco.rhai").is_file(),
+        "un service déclaré en recommandation seule doit recevoir les fichiers"
+    );
+}
+
+#[test]
+fn a_tenant_instance_provider_is_loaded() {
+    // Fournisseur `TenantInstance` d'un namespace du tenant : retirer le
+    // listage des `TenantInstance` ou le nom du tenant ferait rester le
+    // répertoire vide.
+    let imports = tempfile::tempdir().unwrap();
+    let pkg = tempfile::tempdir().unwrap();
+    let package_dir = write_tenant_consumer_package_yaml(pkg.path(), "e2otenant");
+    let published = demo_exports("e2otenant");
+    let provider = tenant_provider_instance("ten-ns", "e2otenant", &published);
+    let (mut rhai, _created) = make_lib_script_with_k8s(vec![provider]);
+    let _ = rhai
+        .eval(&format!(
+            r#"
+        import "exports" as exports_lib;
+        let context = #{{
+            package_dir: "{package_dir}",
+            tenant: #{{ name: "acme", namespaces: ["ten-ns"] }}
+        }};
+        exports_lib::load("tenant", context, "{}");
+        true
+    "#,
+            imports.path().display()
+        ))
+        .unwrap();
+    assert!(
+        imports.path().join("e2otenant.rhai").is_file(),
+        "un `TenantInstance` fournisseur doit déposer ses imports"
+    );
+}
+
+#[test]
+fn a_vanished_provider_leaves_no_stale_import() {
+    // Scenario "a vanished provider leaves no stale import" : un `load` réussi
+    // avec un fournisseur, puis le même sans fournisseur — ni `<dir>/<clé>.rhai`
+    // ni `<dir>/<clé>` ne doit subsister.
+    let imports = tempfile::tempdir().unwrap();
+    let pkg = tempfile::tempdir().unwrap();
+    let package_dir = write_consumer_package_yaml(pkg.path(), "e2ovalue");
+    let published = demo_exports("e2ovalue");
+
+    let (mut rhai, _created) = make_lib_script_with_k8s(vec![provider_instance("e2ovalue", &published)]);
+    let _ = rhai
+        .eval(&format!(
+            r#"
+        import "exports" as exports_lib;
+        let context = #{{ package_dir: "{package_dir}" }};
+        exports_lib::load("service", context, "{}");
+        true
+    "#,
+            imports.path().display()
+        ))
+        .unwrap();
+    assert!(
+        imports.path().join("e2ovalue.rhai").is_file(),
+        "le premier load doit déposer les imports"
+    );
+
+    // Le fournisseur a disparu : le même load, sans mock.
+    let (mut rhai, _created) = make_lib_script_with_k8s(vec![]);
+    let _ = rhai
+        .eval(&format!(
+            r#"
+        import "exports" as exports_lib;
+        let context = #{{ package_dir: "{package_dir}" }};
+        exports_lib::load("service", context, "{}");
+        true
+    "#,
+            imports.path().display()
+        ))
+        .unwrap();
+    assert!(
+        !imports.path().join("e2ovalue.rhai").exists(),
+        "un fournisseur disparu ne doit pas laisser <dir>/<clé>.rhai"
+    );
+    assert!(
+        !imports.path().join("e2ovalue").exists(),
+        "un fournisseur disparu ne doit pas laisser <dir>/<clé>"
+    );
+}
+
+#[test]
+fn loaded_imports_work_in_a_fresh_engine() {
+    // Bout en bout : fournisseur mocké publiant des exports fabriqués par
+    // `common::exports::pack` → `load` dans le vrai imports_dir → `import "<clé>"`
+    // et `{{> <clé>/x}}` fonctionnent dans un moteur neuf. Une clé unique évite
+    // toute collision avec les autres tests du répertoire partagé.
+    let key = "e2eimp";
+    let pkg = tempfile::tempdir().unwrap();
+    let package_dir = write_consumer_package_yaml(pkg.path(), key);
+    let published = demo_exports(key);
+    let (mut rhai, _created) = make_lib_script_with_k8s(vec![provider_instance(key, &published)]);
+    let _ = rhai
+        .eval(&format!(
+            r#"
+        import "exports" as exports_lib;
+        let context = #{{ package_dir: "{package_dir}" }};
+        exports_lib::load("service", context, exports_imports_dir());
+        true
+    "#
+        ))
+        .unwrap();
+
+    let dir = common::exports::imports_dir();
+    assert!(
+        dir.join(format!("{key}.rhai")).is_file(),
+        "<imports_dir>/{key}.rhai doit exister"
+    );
+    assert!(dir.join(key).join("x.hbs").is_file());
+
+    // Moteur neuf : le module importé et le partial importé sont disponibles.
+    let (mut fresh, _created) = make_lib_script_with_k8s(vec![]);
+    let out = fresh
+        .eval(&format!("import \"{key}\" as m; m::hello()"))
+        .expect("import \"<clé>\" doit résoudre le module écrit par load");
+    assert_eq!(out.to_string(), "hi-from-import");
+    let out = fresh
+        .eval(&format!(
+            r#"new_hbs().render_from("{{{{> {key}/x name=\"world\"}}}}", #{{}})"#
+        ))
+        .expect("le partial importé doit se rendre");
+    assert_eq!(out.to_string(), "hello-world");
+
+    std::fs::remove_file(dir.join(format!("{key}.rhai"))).ok();
+    std::fs::remove_dir_all(dir.join(key)).ok();
+    std::fs::remove_file(dir.join(format!(".{key}.imported"))).ok();
+}
+
+#[test]
+fn a_corrupt_provider_export_does_not_block_the_consumer() {
+    // Scenario "a corrupt provider export does not block the consumer" : un
+    // chargement précédent valide (les imports portent le témoin
+    // `.e2ocorrupt.imported`), puis le même chargement avec un fournisseur
+    // dont `status.exports.content` est indécodable → `load` réussit, et ni
+    // `<dir>/<clé>.rhai` ni `<dir>/<clé>` n'existent. Les imports à retirer
+    // sont ceux écrits par `load`, pas posés à la main.
+    let key = "e2ocorrupt";
+    let imports = tempfile::tempdir().unwrap();
+    let pkg = tempfile::tempdir().unwrap();
+    let package_dir = write_consumer_package_yaml(pkg.path(), key);
+
+    // Imports d'un chargement précédent écrits par `load` (témoin compris).
+    let published = demo_exports(key);
+    let (mut rhai, _created) = make_lib_script_with_k8s(vec![provider_instance(key, &published)]);
+    let _ = rhai
+        .eval(&format!(
+            r#"
+        import "exports" as exports_lib;
+        let context = #{{ package_dir: "{package_dir}" }};
+        exports_lib::load("service", context, "{}");
+        true
+    "#,
+            imports.path().display()
+        ))
+        .unwrap();
+    assert!(
+        imports.path().join(format!("{key}.rhai")).is_file(),
+        "le premier load doit déposer les imports"
+    );
+
+    // Export corrompu : un `content` qui ne se décode pas.
+    let corrupt = common::exports::PublishedExports {
+        key: key.to_string(),
+        hash: "stale-hash".to_string(),
+        content: "not-a-valid-content!!!".to_string(),
+    };
+    let (mut rhai, _created) = make_lib_script_with_k8s(vec![provider_instance(key, &corrupt)]);
+    let res = rhai.eval(&format!(
+        r#"
+        import "exports" as exports_lib;
+        let context = #{{ package_dir: "{package_dir}" }};
+        exports_lib::load("service", context, "{}");
+        true
+    "#,
+        imports.path().display()
+    ));
+    assert!(
+        res.is_ok(),
+        "un export corrompu ne doit pas bloquer le consommateur : {res:?}"
+    );
+    assert!(
+        !imports.path().join(format!("{key}.rhai")).exists(),
+        "un export corrompu ne doit pas laisser <dir>/<clé>.rhai"
+    );
+    assert!(
+        !imports.path().join(key).exists(),
+        "un export corrompu ne doit pas laisser <dir>/<clé>"
+    );
+    assert!(
+        !imports.path().join(format!(".{key}.imported")).exists(),
+        "le témoin des imports retirés doit disparaître"
+    );
+}
+
+/// Faux module `k8s` pour le scenario « a partial instance list fails the
+/// load » : `resource("ServiceInstance")` liste le fournisseur publiant `key`
+/// (la clé du scenario), et le listage des `TenantInstance` lève sur le
+/// namespace `bad_ns` — comme un listage refusé par le cluster sur un seul
+/// namespace. Le reste des namespaces liste vide.
+fn k8s_module_failing_tenant_list(
+    key: &str,
+    published: &common::exports::PublishedExports,
+    bad_ns: &str,
+) -> String {
+    format!(
+        r#"
+fn resource(kind) {{ #{{
+    list: || #{{
+        items: [ #{{
+            apiVersion: "vynil.solidite.fr/v1",
+            kind: "ServiceInstance",
+            metadata: #{{ name: "provider-inst", namespace: "prov-ns" }},
+            spec: #{{ category: "test", "package": "provider", options: #{{}} }},
+            status: #{{
+                services: [ #{{ key: "{key}" }} ],
+                exports: #{{ key: "{key}", hash: "{hash}", content: "{content}" }}
+            }}
+        }} ]
+    }}
+}} }}
+fn resource(kind, ns) {{ #{{
+    list: || {{
+        if ns == "{bad_ns}" {{
+            throw `listing TenantInstance failed in namespace {bad_ns}`
+        }}
+        #{{ items: [] }}
+    }}
+}} }}
+"#,
+        key = key,
+        hash = published.hash,
+        content = published.content,
+        bad_ns = bad_ns,
+    )
+}
+
+/// Remplace le module statique `k8s` du moteur par le faux décrit par `code`
+/// (même motif que les faux `k8s` de `rhai_crd_ready.rs` et
+/// `rhai_restore_secret.rs` : le mock réel ne peut pas faire échouer un
+/// listage).
+fn replace_k8s_module(rhai: &mut Script, code: &str) {
+    let ast = rhai.engine.compile(code).unwrap();
+    let module = Module::eval_ast_as_new(Scope::new(), &ast, &rhai.engine).unwrap();
+    rhai.engine.register_static_module("k8s", module.into());
+}
+
+#[test]
+fn a_partial_instance_list_fails_the_load() {
+    // Scenario « a partial instance list fails the load » : un paquet
+    // déclarant `tenant_service: <clé>`, un `ServiceInstance` publiant la clé,
+    // et un listage des `TenantInstance` qui échoue sur un namespace du tenant
+    // → `load` lève et `dir` est inchangé : ni écriture, ni retrait. Le
+    // premier chargement (mock réel) pose les imports : le listage partielle
+    // suivant ne doit rien retirer.
+    let key = "e2opartial";
+    let imports = tempfile::tempdir().unwrap();
+    let pkg = tempfile::tempdir().unwrap();
+    let package_dir = write_tenant_consumer_package_yaml(pkg.path(), key);
+    let published = demo_exports(key);
+
+    let provider = tenant_provider_instance("ten-ns", key, &published);
+    let (mut rhai, _created) = make_lib_script_with_k8s(vec![provider]);
+    let _ = rhai
+        .eval(&format!(
+            r#"
+        import "exports" as exports_lib;
+        let context = #{{
+            package_dir: "{package_dir}",
+            tenant: #{{ name: "acme", namespaces: ["ten-ns"] }}
+        }};
+        exports_lib::load("tenant", context, "{}");
+        true
+    "#,
+            imports.path().display()
+        ))
+        .unwrap();
+    assert!(
+        imports.path().join(format!("{key}.rhai")).is_file(),
+        "le premier load doit déposer les imports"
+    );
+
+    // Le module `k8s` est remplacé par le faux : le listage des
+    // `TenantInstance` lève sur "bad-ns" ; le `ServiceInstance` fournisseur,
+    // lui, liste.
+    replace_k8s_module(
+        &mut rhai,
+        &k8s_module_failing_tenant_list(key, &published, "bad-ns"),
+    );
+    let res = rhai.eval(&format!(
+        r#"
+        import "exports" as exports_lib;
+        let context = #{{
+            package_dir: "{package_dir}",
+            tenant: #{{ name: "acme", namespaces: ["ten-ns", "bad-ns"] }}
+        }};
+        exports_lib::load("tenant", context, "{}");
+        true
+    "#,
+        imports.path().display()
+    ));
+    assert!(
+        res.is_err(),
+        "un échec de listage doit faire lever `load` : {res:?}"
+    );
+    assert!(
+        imports.path().join(format!("{key}.rhai")).is_file(),
+        "un échec de listage ne doit rien retirer"
+    );
+    assert!(
+        imports.path().join(key).join("x.hbs").is_file(),
+        "un échec de listage ne doit rien retirer"
     );
 }
