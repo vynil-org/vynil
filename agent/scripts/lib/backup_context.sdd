@@ -101,6 +101,12 @@ Handles:
     restaure `-` ; le résultat vide sélectionne un nom de volume/suffixe par défaut selon le
     kind — `data` (PVC), `secret`, `postgres` (Cluster), `mariadb`, `ndb`, `mongodb`,
     `dragonfly`, `redis` (RedisCluster et RedisSentinel confondues).
+  Pour les quatre moteurs de base de données (Cluster, MariaDB, NdbCluster, MongoDBCommunity), le `${name}`
+    obtenu remplace ensuite chaque `-` et chaque `.` par `_` : il préfixe des variables que les scripts de
+    backup/restore expansent par le shell (`${my_db_host}` ; avec un tiret, `${my-db_host}` se lit « `my`,
+    ou `db_host` à défaut », issue vynil-org/vynil#368). La même forme sert aux entrées de `PG_LIST`,
+    `MYSQL_LIST` et `MONGO_LIST`, donc aux noms des fichiers de dump. Les volumes, mounts, `secret_*_target`,
+    `SECRET_LIST` et les moteurs Redis (lus par @get_env, jamais par le shell) gardent leur `${name}`.
   Les vitals Secret contribuent toujours l'env `secret_${name}_target` (valeur = nom brut
     du vital) et l'entrée `SECRET_LIST` ; leur volume+mount `/secrets/${name}` n'est écrit
     que quand @use_init_from est false (les pods init-from reçoivent les valeurs des
@@ -288,6 +294,16 @@ Scenario: engine pick and skip-by-absence
   But un vital mariadb dont le @get du CR lève (ou n'ayant aucune des deux jambes de credentials)
     est seulement @log_warn'é/ignoré et reste hors de `MYSQL_LIST`
 
+Scenario: noms de base de données à tiret utilisables par le shell
+  Given des vitals `Cluster`, `MariaDB`, `NdbCluster` et `MongoDBCommunity` dont le nom garde un tiret ou un
+    point une fois l'appslug retiré (p. ex. `acme-my-db` pour l'appslug `acme`), et un vital Secret dans le
+    même cas
+  When @run tourne
+  Then les envs de base s'appellent `my_db_host`, `my_db_username`, etc., `PG_LIST`, `MYSQL_LIST` et
+    `MONGO_LIST` citent la forme à `_`, et aucun nom d'env de base ne contient `-` ni `.`
+  And les valeurs (hôte, nom de Secret, `_replicaset`) gardent le nom brut du vital
+  And le Secret garde `secret_my-db_target`, son volume et son mount
+
 Scenario: scripts scan feeds the configMap pair
   Given `${package_dir}/scripts` contenant `backup.sh`, `maintenance_stop.sh` et
     `other.sh`
@@ -311,6 +327,8 @@ Example:
     `" --insecure-tls"` ou `""`
 
 Tasks:
+  [x] Rendre les noms d'env de base de données utilisables par le shell (issue vynil-org/vynil#368) :
+    test d'abord depuis le Scenario « noms de base de données à tiret », puis @run.
   [ ] Appeler @from_args directement depuis /agent/tests/rhai_lib.rs : aucun test n'appelle
       l'une ni l'autre fn.
       Les cinq tests existants `backup_context_*` @eval des extraits de patterns recopiés à la
