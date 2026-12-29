@@ -128,6 +128,39 @@ hooks savent défaire ce que l'installation a provoqué indirectement.
 | `restore` | `restore.rhai` + `restore_run.rhai` + `restore_*` | Restauration depuis un snapshot. |
 | `maintenance_start` / `maintenance_stop` | — | Met l'application en pause (scale down) pour les opérations de données. |
 
+## Contenu et rétention des sauvegardes
+
+### Ce qui va dans `vitals/`
+
+La sauvegarde prend les vitals de ces kinds : `PersistentVolumeClaim`, `Secret`, `Cluster`
+(CloudNativePG), `MariaDB`, `NdbCluster`, `MongoDBCommunity`, `Dragonfly`, `RedisCluster`
+et `RedisSentinel`. Tout autre kind n'est **pas** sauvegardé : le backup écrit un warning
+qui nomme le kind et l'objet.
+
+Ne mettez dans `vitals/` que les Secrets liés aux données, comme les clés de chiffrement ou
+de signature : sans eux, les données restaurées sont illisibles. Les credentials
+régénérés à l'installation vont dans `befores/` ou `others/`. La restauration réécrit les
+valeurs sauvegardées par-dessus les nouvelles : un ancien credential remplacerait celui
+qu'utilise l'application fraîchement installée.
+
+### Rétention
+
+Une fois le backup écrit et vérifié, `restic forget … --prune` supprime les snapshots qui
+sortent de la politique de rétention. Elle est **active par défaut** et la suppression est
+définitive. Elle se règle dans le Secret `backup-settings` :
+
+| Clé | Défaut | Rôle |
+|---|---|---|
+| `RESTIC_MAX_DAYLY` | `7` | snapshots quotidiens conservés (notez l'orthographe) |
+| `RESTIC_MAX_WEEKLY` | `5` | snapshots hebdomadaires conservés |
+| `RESTIC_MAX_MONTHLY` | `12` | snapshots mensuels conservés |
+| `RESTIC_MAX_YEARLY` | `4` | snapshots annuels conservés |
+| `RESTIC_PRUNE` | activée | `"false"` désactive la rétention |
+
+Un échec du prune écrit un warning et ne fait pas échouer le Job de backup. Un paquet qui
+remplace tout le backup par son propre `backup.sh` n'est pas purgé : la rétention est alors
+à la charge de ce script.
+
 ## Bibliothèque réutilisable
 
 `agent/scripts/lib/` fournit des fonctions partagées :

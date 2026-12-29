@@ -93,8 +93,8 @@ Handles:
     décrites dans `Exposes` ; aucune des deux fns n'appelle l'autre.
   Le dispatch d'engine se fait sur la chaîne @v.kind dans `instance.status.vitals` :
     `PersistentVolumeClaim`, `Secret`, `Cluster`, `MariaDB`, `NdbCluster`,
-    `MongoDBCommunity`, `Dragonfly`, `RedisCluster`, `RedisSentinel` ; tout autre kind est
-    ignoré. Les noms `Deployment`/`StatefulSet` de `instance.status.scalables` alimentent
+    `MongoDBCommunity`, `Dragonfly`, `RedisCluster`, `RedisSentinel` ; tout autre kind n'est
+    pas sauvegardé et fait l'objet d'un warning. Les noms `Deployment`/`StatefulSet` de `instance.status.scalables` alimentent
     `DEPLOYMENT_LIST`/`STATEFULSET_LIST`.
   Sanitiz du nom par vital (en place — en rhai @replace/@trim mutent leur récepteur
     @ImmutableString) : retire toute occurrence d'`appslug`, échange `-`/espace, @trim,
@@ -189,6 +189,10 @@ Must:
   Garder les défauts de rétention en TANT QUE STRINGS `"7"`, `"5"`, `"12"`, `"4"` pour
     `max_dayly`/`max_weekly`/`max_monthly`/`max_yearly` (seulement quand l'env est vide ;
     la faute `dayly` correspond au nom d'env `RESTIC_MAX_DAYLY`).
+  Poser `prune` (bool) dans @from_args : false seulement si l'env `RESTIC_PRUNE` vaut
+    `"false"` (posé par le Secret `backup-settings`), true sinon, absence comprise (#349).
+  Signaler par un @log_warn, depuis @run, chaque vital dont le kind n'est pas sauvegardé, en
+    nommant le kind et le nom du vital : il n'est pas dans le backup (#339).
 
 Depends on:
   Les registrars Wynil-core 0.8.0 derrière le moteur live @Script::new
@@ -326,7 +330,18 @@ Example:
   Types clé/valeur de from_args : les listes `Array<String>`, `scale_target` int, `restic_args`
     `" --insecure-tls"` ou `""`
 
+Scenario: prune activé sauf refus explicite
+  Given l'env `RESTIC_PRUNE` absent, puis `"false"`
+  When @from_args tourne
+  Then `prune` vaut true dans le premier cas et false dans le second
+
+Scenario: vital non sauvegardé signalé
+  Given des vitals contenant un `StringSecret` nommé `acme-keys`
+  When @run tourne
+  Then un warning nomme `StringSecret` et `acme-keys`, et le reste du contexte est produit
+
 Tasks:
+  [x] `RESTIC_PRUNE` et le warning des vitals non sauvegardés (#349, #339).
   [x] Rendre les noms d'env de base de données utilisables par le shell (issue vynil-org/vynil#368) :
     test d'abord depuis le Scenario « noms de base de données à tiret », puis @run.
   [ ] Appeler @from_args directement depuis /agent/tests/rhai_lib.rs : aucun test n'appelle

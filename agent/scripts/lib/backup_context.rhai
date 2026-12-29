@@ -17,6 +17,8 @@ fn from_args(context) {
     if context["max_monthly"] == "" {context["max_monthly"] = "12";}
     context["max_yearly"] = host::get_env("RESTIC_MAX_YEARLY");
     if context["max_yearly"] == "" {context["max_yearly"] = "4";}
+    // Retention runs unless the backup-settings Secret explicitly refuses it (#349).
+    context["prune"] = host::get_env("RESTIC_PRUNE") != "false";
     context["namespace"] = host::get_env("NAMESPACE");
     try {
         context["scale_target"] = parse_int(host::get_env("SCALE_TARGET"));
@@ -526,6 +528,8 @@ fn run(instance, context, use_init_from) {
                     _ => host::log_warn(core::json_encode(e))
                 }
             }
+        } else {
+            host::log_warn(`vital ${v.kind} "${v.name}" is not backed up: unsupported kind`);
         }
     }
     let deploy = [];

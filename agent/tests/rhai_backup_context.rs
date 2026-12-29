@@ -14,6 +14,20 @@ const EVICT: &str = "cluster-autoscaler.kubernetes.io/safe-to-evict-local-volume
 /// vaut `backup` et `extra` vaut `extra` (expressions rhai). Rend
 /// `[pod_annotations, pod_labels]` ou l'erreur levée, et les warns enregistrés.
 fn run(backup: Option<&str>, extra: &str, tenant: Option<&str>) -> (Result<Value, String>, Vec<String>) {
+    run_context("[]", backup, extra, tenant)
+}
+
+/// Comme [`run`] sans configuration, avec les vitals rhai `vitals`.
+fn run_with_vitals(vitals: &str) -> (Result<Value, String>, Vec<String>) {
+    run_context(vitals, None, "()", None)
+}
+
+fn run_context(
+    vitals: &str,
+    backup: Option<&str>,
+    extra: &str,
+    tenant: Option<&str>,
+) -> (Result<Value, String>, Vec<String>) {
     let mut rhai = Script::new_mock(
         vec![format!("{}/scripts/lib", env!("CARGO_MANIFEST_DIR"))],
         vec![],
@@ -36,7 +50,7 @@ fn run(backup: Option<&str>, extra: &str, tenant: Option<&str>) -> (Result<Value
     let tenant = tenant.map_or_else(String::new, |t| format!("context.tenant = {t};"));
     let code = format!(
         r#"import "backup_context" as bctx;
-        let instance = #{{ status: #{{ vitals: [] }} }};
+        let instance = #{{ status: #{{ vitals: {vitals} }} }};
         let context = #{{
             instance: #{{
                 name: "demo", namespace: "ns", appslug: "acme", requested: "1.0.0",
@@ -148,6 +162,18 @@ fn une_section_qui_n_est_pas_une_carte_est_ignoree_avec_un_warn() {
         assert_eq!(result.unwrap(), json!([{}, {}]), "backup: {backup}");
         assert_eq!(warns.len(), 1, "backup: {backup}, warns: {warns:?}");
     }
+}
+
+// Scenario: vital non sauvegardé signalé (backup_context.sdd)
+#[test]
+fn un_vital_non_sauvegarde_est_signale() {
+    let (result, warns) = run_with_vitals(r#"[ #{ name: "acme-keys", kind: "StringSecret" } ]"#);
+    result.unwrap();
+    assert_eq!(warns.len(), 1, "warns: {warns:?}");
+    assert!(
+        warns[0].contains("StringSecret") && warns[0].contains("acme-keys"),
+        "warn inattendu : {warns:?}"
+    );
 }
 
 // ── Scenario: noms de base de données à tiret utilisables par le shell (#368) ──────────────

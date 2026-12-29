@@ -1,0 +1,57 @@
+Spec: AgentTermination
+
+Platform: Rust
+
+Purpose:
+  Relayer SIGTERM/SIGINT aux processus lancés par l'agent pendant les lanes backup et
+    restore, pour que restic relâche son lock avant la mort du pod (#347). L'agent est PID 1
+    du conteneur : sans handler, le noyau ignore SIGTERM et les enfants ne reçoivent que le
+    SIGKILL final.
+
+Owns:
+  ./termination.rs
+
+Exposes:
+  @forward_on_termination() — installe les handlers dans le runtime tokio courant et retourne
+    aussitôt ; @Err si l'installation échoue.
+  @hold_if_terminating() — ne rend pas la main si une terminaison est en cours.
+
+Raises:
+  L'erreur d'installation du handler, avec un identifiant stable propre.
+
+Handles:
+  Au premier SIGTERM ou SIGINT : envoyer SIGTERM, une seule fois par processus, à tous les
+    descendants de l'agent, petits-enfants compris (lus dans `/proc`, zombies ignorés), y
+    compris ceux apparus ensuite ; attendre qu'il n'en reste aucun de vivant, y compris ceux
+    déjà signalés devenus orphelins ; puis @std::process::exit(143).
+  Aucun délai propre : la borne est le `terminationGracePeriodSeconds` du pod.
+
+Must:
+  Faire que la mort du script Rhai causée par le signal ne termine pas l'agent avant ses
+    descendants : ./tenant/mod.rs et ./service/mod.rs appellent @hold_if_terminating après la
+    lane et avant tout `process::exit`.
+  Ne s'installer que pour les sous-commandes backup et restore (tenant et service).
+
+Must not:
+  Utiliser `unsafe`, `unwrap()` ou `expect()`.
+
+Depends on:
+  crate `tokio` (feature `signal`), crate `rustix` (envoi du signal).
+
+Scenario: les petits-enfants sont terminés
+  Given un `sh` qui a lancé un processus fils long et l'attend
+  When les descendants sont signalés puis attendus
+  Then le petit-enfant reçoit SIGTERM et plus aucun descendant n'est vivant
+
+Scenario: un processus qui nettoie est attendu
+  Given un descendant qui piège SIGTERM et écrit un fichier après un court délai
+  When la terminaison est relayée
+  Then le fichier existe quand l'attente rend la main
+
+Scenario: sans terminaison
+  Given aucun signal reçu
+  When @hold_if_terminating est appelé
+  Then il rend la main immédiatement
+
+Tasks:
+  [x] Implémenter le module et son câblage (#347).

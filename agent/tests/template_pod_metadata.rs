@@ -86,3 +86,13 @@ fn le_pod_de_restore_porte_les_metadonnees_supplementaires() {
     let host = "{{> init_job.yaml }}";
     check_extra_metadata(host, "restore", &pod_template(host));
 }
+
+// Scenario: setgid conservé à la restauration (restore.yaml.hbs.sdd)
+#[test]
+fn le_conteneur_de_restore_conserve_le_setgid() {
+    let pod = pod_template("{{> init_job.yaml }}");
+    let add = pod["spec"]["containers"][0]["securityContext"]["capabilities"]["add"]
+        .as_sequence()
+        .expect("capabilities.add");
+    assert!(add.iter().any(|c| c.as_str() == Some("FSETID")), "{add:?}");
+}

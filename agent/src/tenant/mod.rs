@@ -3,6 +3,7 @@ mod delete;
 mod install;
 //mod reconfigure;
 mod restore;
+use crate::termination;
 use clap::{Parser, Subcommand};
 use std::process;
 
@@ -26,6 +27,16 @@ pub enum Commands {
     //    Reconfigure(reconfigure::Parameters),
 }
 
+/// Runs a backup or restore lane, relaying a termination signal to its child processes (#347).
+fn relaying_termination(lane: impl FnOnce() -> common::Result<()>) -> common::Result<()> {
+    if let Err(e) = termination::forward_on_termination() {
+        tracing::error!("{e}");
+    }
+    let result = lane();
+    termination::hold_if_terminating();
+    result
+}
+
 pub async fn run(cmd: &Parameters) {
     common::context::init_k8s();
     match &cmd.command {
@@ -37,11 +48,11 @@ pub async fn run(cmd: &Parameters) {
             tracing::error!("Deleting a package failed with: {e:}");
             process::exit(3)
         }),
-        Commands::Backup(args) => backup::run(args).unwrap_or_else(|e| {
+        Commands::Backup(args) => relaying_termination(|| backup::run(args)).unwrap_or_else(|e| {
             tracing::error!("Backup of a package failed with: {e:}");
             process::exit(4)
         }),
-        Commands::Restore(args) => restore::run(args).unwrap_or_else(|e| {
+        Commands::Restore(args) => relaying_termination(|| restore::run(args)).unwrap_or_else(|e| {
             tracing::error!("Restore of a package failed with: {e:}");
             process::exit(5)
         }),

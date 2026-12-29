@@ -43,6 +43,9 @@ Must:
     de façon synchrone (leurs feuilles sont non-async selon ./backup.sdd, ./restore.sdd).
   Conserver la bizarrerie de code figée : les documents @Backup et @Restore sont de simples commentaires `//`,
     pas des commentaires de doc `///`, si bien que clap les liste sans texte d’aide.
+  Pour Backup et Restore seulement : appeler @termination::forward_on_termination avant la
+    feuille (échec journalisé, non bloquant) et @termination::hold_if_terminating après elle,
+    avant tout `process::exit` (./../termination.sdd, #347).
 
 Depends on:
   ./install.sdd, ./delete.sdd, ./backup.sdd, ./restore.sdd, ./reconfigure.sdd (frère
