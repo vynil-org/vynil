@@ -47,6 +47,10 @@ Le répertoire `tests/` doit exister, sinon l'agent renvoie `MissingTestDirector
 - exécuter un flow (`context → install`, `context → delete`, …) ;
 - **asserter** sur les objets créés, le statut, ou le rendu des templates.
 
+Une clé inconnue dans un `Test` ou un `TestSet` est refusée : le run échoue en nommant le
+fichier et la clé. Une clé mal orthographiée (`assertions` au lieu de `asserts`) réussirait
+sinon sans rien vérifier. Le contenu des mocks Kubernetes reste libre.
+
 ### Variables des assertions
 
 Les champs `selector` et `value` des assertions sont des templates Handlebars rendus après

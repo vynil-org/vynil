@@ -83,10 +83,10 @@ Must:
     des mots minuscules simples (`kind`, `metadata`, `variables`, `mocks`, `asserts`, `name`,
     `description`, `default`, `selector`, `matcher`, `value`, `http`, `kubernetes`,
     `passed`, `message`).
-  Autoriser les champs inconnus à chaque profondeur : aucun `#[serde(deny_unknown_fields)]` n'existe,
-    donc une clé non reconnue dans tout mapping (racine, metadata, variable, selector, mocks,
-    assert, result) est silencieusement éliminée ; les variantes d'enum inconnues restent rejetées
-    (tagging d'enum, pas de tolérance aux champs).
+  Refuser les clés inconnues au chargement (#384) : `#[serde(deny_unknown_fields)]` sur
+    chaque struct désérialisée depuis un `Test` ou un `TestSet` (racine, metadata, variable,
+    selector, mocks, assert). @VynilAssertResult n'est pas concerné. Le contenu des mocks
+    Kubernetes reste libre.
   Exiger exactement `apiVersion`, `kind`, `metadata` à la racine, `name` dans metadata,
     `name`/`selector`/`matcher` sur chaque assert, `type` sur chaque variable, et
     `name`/`passed`/`message` sur @VynilAssertResult ; toute autre clé est @Option et
@@ -144,7 +144,7 @@ Tasks:
   [ ] Couvrir le schéma par des tests — aucun module #[cfg(test)] n'existe dans ce fichier et aucun
       test in-tree ne désérialise un TestSet ; les seules constructions @VynilAssertResult
       voisines sont les fns utilitaires dans les tests de ./result.rs. Mapper chaque scénario vers un test du même nom :
-      minimal-testset-parses, matcher-wire-forms, unknown-keys-ignored,
+      minimal-testset-parses, matcher-wire-forms, unknown-keys-rejected,
       asserts-null-vs-empty-list, count-payload-out-of-uint64, required-keys-enforced.
   [?] `type` est requis sur le fil mais jamais lu — @build_var_context ne consulte que
       @default. Décider s'il faut le valider contre un vocabulaire déclaré ou retirer le
@@ -156,6 +156,7 @@ Tasks:
       le reconstruit ; le préfixe `TestSet` dans le nom est trompeur. Décider d'un renommage ou garder.
   [?] @VynilAssertResult derive @Deserialize bien que rien ne le désérialise (les résultats
       ne circulent que dans un sens). Décider s'il faut garder le derive aller-retour.
+  [x] Refuser les clés inconnues (#384), test d'abord.
 
 Done when:
   Chaque scénario correspond à un test qui passe, les décisions `[?]` ci-dessus sont consignées, et
@@ -178,12 +179,11 @@ Scenario: matcher keeps its wire forms
   Then erreur à la désérialisation (variante inconnue / champ manquant)
   Aucun test associé n'existe.
 
-Scenario: unknown keys pass silently
-  Given une racine TestSet portant un `foo: 1` supplémentaire et un assert portant une clé
-    `operator` inconnue
-  When les documents se désérialisent
-  Then les deux réussissent avec les clés inconnues écartées et rien ne prévient
-  Aucun test associé n'existe.
+Scenario: clés inconnues refusées
+  Given un `Test` écrivant `assertions:`, un `TestSet` portant une clé racine inconnue, ou un
+    assert écrivant `valeur:` au lieu de `value`
+  When le document est chargé par `agent package test`
+  Then le run échoue avec le fichier et la clé fautive dans le message
 
 Scenario: asserts null differs from asserts empty
   Given deux documents TestSet, un avec `asserts: null`, un avec `asserts: []`

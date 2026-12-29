@@ -22,6 +22,7 @@ pub fn appslug(pkg: &str, inst: &str) -> String {
 /// Vynil Test
 #[allow(non_snake_case)]
 #[derive(Deserialize, Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
 pub struct VynilTest {
     pub apiVersion: String,
     pub kind: String,
@@ -38,12 +39,14 @@ pub struct VynilTest {
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
 pub struct VynilTestMeta {
     pub name: String,
     pub description: Option<String>,
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
 pub struct VynilTestInstance {
     pub name: String,
     pub namespace: String,
@@ -58,6 +61,7 @@ pub struct VynilTestInstance {
 
 #[allow(non_snake_case)]
 #[derive(Deserialize, Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
 pub struct VynilTestSetRef {
     pub testSet: String,
     pub variables: Option<BTreeMap<String, serde_json::Value>>,

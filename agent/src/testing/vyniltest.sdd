@@ -100,10 +100,11 @@ Accepts:
     ici). Clés wire obligatoires : `apiVersion`, `kind`, `metadata` avec `name`, et
     `instance` avec `name` et `namespace` tous deux requis ; optionnelles : `description`,
     `testSets`, `mocks`, `asserts`, `instance.options`, `instance.nodes`,
-    `instance.config_dir`, `instance.jukebox`. Pas de rename de conteneur ni de
-    `deny_unknown_fields`, donc les clés sont exactement l'orthographe des champs (le
-    camelCase `apiVersion`/`testSets` survit via `#[allow(non_snake_case)]`) et les clés
-    inconnues sont droppées ; pas de `#[serde(default)]` — l'optionnalité est @Option-only,
+    `instance.config_dir`, `instance.jukebox`. Pas de rename de conteneur, donc les clés sont exactement l'orthographe des champs (le
+    camelCase `apiVersion`/`testSets` survit via `#[allow(non_snake_case)]`). Toute clé
+    inconnue est refusée (`#[serde(deny_unknown_fields)]` sur chaque struct, #384) : une clé
+    mal orthographiée (`assertions`) donnerait sinon un test réussi qui ne vérifie rien ;
+    pas de `#[serde(default)]` — l'optionnalité est @Option-only,
     absent et `null` confondus. @apiVersion/@kind ne portent aucune contrainte : le clone
     templatisé de ./handler.rs garde exactement les chaînes arrivées.
   @run_asserts accepte toute tranche @Dynamic empruntée : le pool d'objets remis par
