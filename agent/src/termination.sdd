@@ -21,9 +21,14 @@ Raises:
 
 Handles:
   Au premier SIGTERM ou SIGINT : envoyer SIGTERM, une seule fois par processus, à tous les
-    descendants de l'agent, petits-enfants compris (lus dans `/proc`, zombies ignorés), y
-    compris ceux apparus ensuite ; attendre qu'il n'en reste aucun de vivant, y compris ceux
-    déjà signalés devenus orphelins ; puis @std::process::exit(143).
+    descendants présents (petits-enfants compris, lus dans `/proc`, zombies ignorés), les
+    parents avant les enfants : un parent dont l'enfant meurt avant qu'il soit signalé
+    finirait son script sans passer par son `trap`. Ensuite,
+    un processus nouveau n'est signalé que s'il ne descend d'aucun processus déjà connu : c'est
+    une commande que l'agent vient de lancer. Un processus né sous un processus connu fait
+    partie de son nettoyage (`trap`) : il est attendu, jamais signalé, même devenu orphelin.
+    Attendre qu'il ne reste aucun processus connu ni descendant vivant, puis
+    @std::process::exit(143).
   Aucun délai propre : la borne est le `terminationGracePeriodSeconds` du pod.
 
 Must:
@@ -47,6 +52,22 @@ Scenario: un processus qui nettoie est attendu
   Given un descendant qui piège SIGTERM et écrit un fichier après un court délai
   When la terminaison est relayée
   Then le fichier existe quand l'attente rend la main
+
+Scenario: le nettoyage n'est pas interrompu
+  Given un descendant dont le `trap` SIGTERM lance une commande puis, si elle réussit, écrit
+    un fichier
+  When la terminaison est relayée
+  Then la commande du `trap` n'est pas signalée et le fichier existe
+
+Scenario: une commande lancée après le signal est terminée
+  Given un processus racine qui lance une seconde commande longue quand la première meurt
+  When la terminaison est relayée
+  Then la seconde commande reçoit SIGTERM aussi
+
+Scenario: les parents sont signalés avant les enfants
+  Given une table de processus où un descendant a lui-même un fils et un petit-fils
+  When les processus à signaler sont ordonnés
+  Then chaque parent précède ses enfants
 
 Scenario: sans terminaison
   Given aucun signal reçu

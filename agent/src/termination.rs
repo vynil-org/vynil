@@ -89,14 +89,10 @@ fn process_table() -> HashMap<u32, Process> {
         .collect()
 }
 
-/// Live processes among the descendants of `root` and of the already signalled ones, those
+/// Live processes among the descendants of `root` and of the already known ones, those
 /// included: an orphan is no longer below `root` when it is not PID 1.
-fn live_targets(
-    table: &HashMap<u32, Process>,
-    root: u32,
-    signalled: &HashMap<u32, u64>,
-) -> HashMap<u32, u64> {
-    let mut targets: HashMap<u32, u64> = signalled
+fn live_targets(table: &HashMap<u32, Process>, root: u32, known: &HashMap<u32, u64>) -> HashMap<u32, u64> {
+    let mut targets: HashMap<u32, u64> = known
         .iter()
         .filter(|(pid, started)| {
             table
@@ -116,23 +112,58 @@ fn live_targets(
     targets
 }
 
-/// Sends SIGTERM once to every descendant of `root`, including those appearing later, and
-/// returns when none is left alive. No timeout: the pod grace period is the bound.
+/// Orders `pids` so that a parent comes before its children: a shell whose child dies before
+/// it is signalled would end its script without running its `trap`.
+fn parents_first(table: &HashMap<u32, Process>, pids: &mut [u32]) {
+    pids.sort_by_key(|pid| {
+        std::iter::successors(table.get(pid), |p| table.get(&p.ppid))
+            .take(table.len())
+            .count()
+    });
+}
+
+/// Whether `pid` was spawned below an already known process: part of its cleanup (a `trap`).
+fn below_known(table: &HashMap<u32, Process>, known: &HashMap<u32, u64>, pid: u32) -> bool {
+    let mut current = table.get(&pid);
+    while let Some(process) = current {
+        let parent = process.ppid;
+        current = table.get(&parent);
+        if current.is_some_and(|p| known.get(&parent) == Some(&p.started)) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Sends SIGTERM once to every descendant of `root`, then to the commands the lane starts
+/// afterwards, but never to what a signalled process spawns to clean up. Returns when none
+/// is left alive. No timeout: the pod grace period is the bound.
 fn relay(root: u32) {
-    let mut signalled: HashMap<u32, u64> = HashMap::new();
+    let mut known: HashMap<u32, u64> = HashMap::new();
+    let mut first_sweep = true;
     loop {
-        let targets = live_targets(&process_table(), root, &signalled);
+        let table = process_table();
+        let targets = live_targets(&table, root, &known);
         if targets.is_empty() {
             return;
         }
-        for (pid, started) in targets {
-            if signalled.insert(pid, started) != Some(started)
-                && let Some(target) = i32::try_from(pid).ok().and_then(Pid::from_raw)
+        let mut to_signal: Vec<u32> = targets
+            .iter()
+            .filter(|(pid, started)| {
+                known.get(pid) != Some(started) && (first_sweep || !below_known(&table, &known, **pid))
+            })
+            .map(|(pid, _)| *pid)
+            .collect();
+        parents_first(&table, &mut to_signal);
+        for pid in to_signal {
+            if let Some(target) = i32::try_from(pid).ok().and_then(Pid::from_raw)
                 && let Err(error) = kill_process(target, Signal::TERM)
             {
                 tracing::debug!("SIGTERM to process {pid} failed: {error}");
             }
         }
+        known.extend(targets);
+        first_sweep = false;
         std::thread::sleep(POLL);
     }
 }
@@ -206,6 +237,59 @@ mod tests {
 
         assert!(dir.path().join("cleaned").exists());
         root.wait().unwrap();
+    }
+
+    // Scenario: le nettoyage n'est pas interrompu (termination.sdd)
+    #[test]
+    fn le_nettoyage_n_est_pas_interrompu() {
+        let dir = tempfile::tempdir().unwrap();
+        // The trap's own command lasts long enough to be seen by several sweeps.
+        let mut root = sh(
+            dir.path(),
+            r#"sh -c 'trap "sleep 1 && touch $DIR/cleaned; exit 0" TERM; sleep 30 & touch $DIR/ready; wait' & wait"#,
+        );
+        wait_for(&dir.path().join("ready"));
+
+        relay(root.id());
+
+        assert!(dir.path().join("cleaned").exists());
+        root.wait().unwrap();
+    }
+
+    // Scenario: une commande lancée après le signal est terminée (termination.sdd)
+    #[test]
+    fn une_commande_lancee_apres_le_signal_est_terminee() {
+        let dir = tempfile::tempdir().unwrap();
+        // The root is not signalled and goes on to a second command, while a slow cleaner
+        // keeps the relay running.
+        let mut root = sh(
+            dir.path(),
+            r#"sh -c 'trap "sleep 2; exit 0" TERM; sleep 30 & touch $DIR/cleaner; wait' & sleep 30; sh -c 'sleep 30'; touch $DIR/second_done"#,
+        );
+        wait_for(&dir.path().join("cleaner"));
+        let start = Instant::now();
+
+        relay(root.id());
+
+        root.wait().unwrap();
+        assert!(dir.path().join("second_done").exists());
+        assert!(start.elapsed() < Duration::from_secs(20));
+    }
+
+    // Scenario: les parents sont signalés avant les enfants (termination.sdd)
+    #[test]
+    fn les_parents_sont_signales_avant_les_enfants() {
+        let process = |ppid| Process {
+            ppid,
+            zombie: false,
+            started: 0,
+        };
+        let table = HashMap::from([(10, process(1)), (11, process(10)), (12, process(11))]);
+        let mut pids = vec![12, 10, 11];
+
+        parents_first(&table, &mut pids);
+
+        assert_eq!(pids, [10, 11, 12]);
     }
 
     // Scenario: sans terminaison (termination.sdd)
