@@ -208,6 +208,7 @@ dependencies = [
  "kube",
  "regex",
  "rhai",
+ "rustix",
  "rustls",
  "serde",
  "serde_json",

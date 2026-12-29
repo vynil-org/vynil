@@ -40,6 +40,9 @@ Must:
   Appeler @common::context::init_k8s() une fois avant le match.
   Attendre @install::run/@delete::run ; appeler @backup::run/@restore::run de façon synchrone.
   Conserver le même quirk d’aide en commentaires `//` sur @Backup/@Restore que son jumeau service.
+  Pour Backup et Restore seulement : appeler @termination::forward_on_termination avant la
+    feuille (échec journalisé, non bloquant) et @termination::hold_if_terminating après elle,
+    avant tout `process::exit` (./../termination.sdd, #347).
 
 Depends on:
   ./install.sdd, ./delete.sdd, ./backup.sdd, ./restore.sdd, ./reconfigure.sdd (frère

@@ -10,6 +10,7 @@ mod service;
 mod system;
 mod template;
 mod tenant;
+mod termination;
 mod version;
 use clap::{Parser, Subcommand};
 use std::process;

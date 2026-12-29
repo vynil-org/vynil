@@ -129,7 +129,9 @@ Must:
     mémoire `512Mi`.
   Garder la sécurité figée aux deux niveaux : conteneur `runAsUser`/`runAsGroup` `0`,
     `privileged` `false`, `allowPrivilegeEscalation` `false`, capabilities drop `ALL` puis add
-    `CHOWN`/`FOWNER`/`DAC_OVERRIDE`/`DAC_READ_SEARCH` ; pod `runAsUser`/`runAsGroup` `0`,
+    `CHOWN`/`FOWNER`/`FSETID`/`DAC_OVERRIDE`/`DAC_READ_SEARCH` — sans `FSETID`, le `chmod`
+    de restic sur un répertoire dont le groupe n'est pas le sien perd le setgid, et le kubelet
+    refait alors un `chown` récursif du volume (#340) ; pod `runAsUser`/`runAsGroup` `0`,
     `runAsNonRoot` `false` (le restore de fichiers backup-és en root s'exécute en root).
   Écrire `serviceAccountName` = la clue `service_account` (nommée `{appslug}-backup` par le
     producteur, liée au RoleBinding posé par ./init_job.yaml.hbs), `priorityClassName` en dur
@@ -148,7 +150,13 @@ Must not:
     est appliquée comme affinity au pod backup (./backup.yaml.hbs, ligne 46) et jamais ici —
     l'asymétrie est une tâche [?] ci-dessous, pas une lecture implicite.
 
+Scenario: setgid conservé à la restauration
+  Given le gabarit rendu
+  When on lit les capabilities du conteneur `restore`
+  Then `add` contient `FSETID`
+
 Tasks:
+  [x] Ajouter `FSETID` et son test de rendu (#340).
   [?] Annotation externe `mayfly.cloud.namecheap.com/expire: 120h` en dur sur chaque pod
     init-restore : décision ouverte depuis ./init_job.yaml.hbs.sdd, ce fichier en est le
     porteur réel — retirer, rendre configurable ou assumer, décider plus tard.

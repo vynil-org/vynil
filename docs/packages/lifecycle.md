@@ -127,6 +127,37 @@ how to undo what the installation caused indirectly.
 | `restore` | `restore.rhai` + `restore_run.rhai` + `restore_*` | Restore from a snapshot. |
 | `maintenance_start` / `maintenance_stop` | — | Puts the application on pause (scale down) for data operations. |
 
+## Backup content and retention
+
+### What belongs in `vitals/`
+
+The backup saves the vitals of these kinds: `PersistentVolumeClaim`, `Secret`, `Cluster`
+(CloudNativePG), `MariaDB`, `NdbCluster`, `MongoDBCommunity`, `Dragonfly`, `RedisCluster`
+and `RedisSentinel`. Any other kind is **not** saved: the backup logs a warning naming the
+kind and the object.
+
+Only put in `vitals/` the Secrets tied to the data, such as encryption or signing keys:
+without them the restored data cannot be read. Credentials that are regenerated at install
+time belong in `befores/` or `others/`. A restore writes the saved values back over the new
+ones, so an old credential would replace the one the freshly installed application uses.
+
+### Retention
+
+Once a backup is written and checked, `restic forget … --prune` removes the snapshots that
+fall outside the retention policy. It is **enabled by default** and deletes them
+permanently. The `backup-settings` Secret configures it:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `RESTIC_MAX_DAYLY` | `7` | daily snapshots kept (note the spelling) |
+| `RESTIC_MAX_WEEKLY` | `5` | weekly snapshots kept |
+| `RESTIC_MAX_MONTHLY` | `12` | monthly snapshots kept |
+| `RESTIC_MAX_YEARLY` | `4` | yearly snapshots kept |
+| `RESTIC_PRUNE` | enabled | `"false"` disables the retention |
+
+A failed prune logs a warning and does not fail the backup Job. A package that replaces the
+whole backup with its own `backup.sh` is not pruned: retention is then up to that script.
+
 ## Reusable library
 
 `agent/scripts/lib/` provides shared functions:

@@ -43,7 +43,7 @@ Accepts:
     `pg_list` / `mysql_list` / `mongo_list` / `redis_list` (les cinq étapes prepare — à la
     différence du jumeau service, toute liste de moteur décodée a un consommateur ici),
     `namespace` (le sélecteur kubectl `-n` de ./backup_prepare_redis.rhai), `retention max_*`
-    (backup_prune uniquement — son appel est commenté), `scale_target` (TO-DO de
+    (backup_prune), `scale_target` (TO-DO de
     maintenance_stop — code non écrit), tandis que `snapshot`, `sub_path`, `base_path`
     n'ont aucun lecteur dans la lane backup tenant (`deployment_list`/`statefulset_list`
     vivent uniquement dans les commentaires TO-DO de maintenance et `snapshot` appartient à
@@ -121,9 +121,8 @@ Handles:
   Noms de hooks non livrés : `backup_pre` et `backup_post` ne sont livrés dans aucun
     répertoire d'engine (./, ./../service, ./../lib) — sur une image stock ils prennent tous
     deux le skip en log debug ; ils existent comme slots `scripts/` de package.
-    `backup_prune` est livré dans ./ mais son UNIQUE call site est le commentaire
-    `//import_run("backup_prune", context);` entre backup_check et backup_post — les envs
-    de rétention n'ont aucun exécuteur dans cette lane. `backup_before` de même n'est livré
+    `backup_prune` est appelé entre backup_check et backup_post (#349) : un check en échec
+    interdit donc le prune. `backup_before` de même n'est livré
     dans aucun répertoire : son gate est le script `backup_before.sh` ou rien.
   Gestion de l'environnement RESTIC — ce fichier export UNIQUEMENT
     `RESTIC_REPOSITORY="${context.s3_url}"` (prefix `export ...;` inline avant chacun des
@@ -161,9 +160,9 @@ Must:
   Garder la surface d'import-time réduite au seul `import "backup_context" as ctx;` —
     ./../lib/backup_context.rhai n'exécute rien au chargement, donc le chargement du module
     ne touche ni env, ni filesystem, ni cluster.
-  Garder l'appel prune commenté exactement à `//import_run("backup_prune", context);` —
-    comportement enregistré : le ./backup_prune.rhai livré (restic forget avec les quatre
-    flags de rétention keep-* plus --prune) est du dead code tel que câblé.
+  Appeler `import_run("backup_prune", context);` après backup_check et avant backup_post
+    (#349). Le remplacement `backup.sh` sort avant : la rétention est alors à la charge du
+    package.
   Garder le flow partagé octet pour octet avec ./../service/backup.rhai hormis les deux
     legs prepare additionnels : un réordonnancement, un ajout de leg ou un changement de
     texte de throw sur un jumeau doit atterrir sur les deux dans la même edit, avec la
@@ -194,7 +193,7 @@ Depends on:
     entrée `mongo_list`, oplog-d'abord avec retry no-oplog), ./backup_prepare_redis.rhai
     (redis-cli SAVE + kubectl cp de `dump.rdb` par entrée `redis_list`), ./backup_run.rhai
     (restic backup /backup avec --tag ${context.restic_tags}), ./maintenance_stop.rhai,
-    ./backup_check.rhai (+ ./backup_prune.rhai, livré et non câblé).
+    ./backup_check.rhai et ./backup_prune.rhai.
   API du moteur vynil-core — le shim @import_run avec ses deux marqueurs skip,
     @is_file, @shell_run (code de retour int), @log_info (registrars selon
     /common/src/rhaihandler.sdd).
@@ -265,12 +264,10 @@ Scenario: stage throw after backup_run aborts the tail
     backup_check et le hook backup_post ne tournent jamais et la lane Rust sort 4 derrière
     `Rhai script error: `
 
-Scenario: retention envs decide nothing
-  Given RESTIC_MAX_DAYLY / WEEKLY / MONTHLY / YEARLY posés et aucun script custom
-    remplaçant quoi que ce soit
-  Then `restic forget` ne s'exécute jamais — l'unique appelant prune est le commenté
-    `//import_run("backup_prune", context);` — et les quatre clés `max_*` décodées restent
-    non lues
+Scenario: le prune suit le check
+  Given une lane sans `backup.sh`
+  When un backup complet s'exécute
+  Then `backup_prune` est import_run après `backup_check` et avant `backup_post`
 
 Tasks:
   [ ] Mapper les sept Scenarios vers des tests via un mock engine sur scripts/lib +
@@ -290,10 +287,6 @@ Tasks:
       de scale, donc les dumps tenant tournent contre des workloads vivants — décider s'il
       faut implémenter le scaling deployment/statefulset ou supprimer la fenêtre (même
       décision que ./../service/backup.sdd ; garder les jumeaux en lockstep).
-  [?] Prune est commenté alors que `from_args` décode les quatre envs de rétention —
-      raviver l'appel `backup_prune` (après backup_check est la position livrée) ou retirer
-      le call site et ses envs du contrat du Job de backup tenant (même décision que le
-      jumeau).
   [?] `backup_pre`/`backup_post` ne sont livrés dans aucun répertoire d'engine — slots de
       hooks côté package seulement, même posture que les hooks non livrés de
       ./install.sdd ; confirmer que c'est intentionnel.
