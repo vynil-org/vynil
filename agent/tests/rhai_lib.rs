@@ -956,6 +956,177 @@ fn install_from_dir_job_applied_to_instance_namespace() {
     }
 }
 
+/// Les `log_warn` capturés par le module `host` simulé des tests ci-dessous.
+type CapturedWarns = Arc<Mutex<Vec<String>>>;
+
+/// `Script` mocké k8s dont le module `host` capture les `log_warn` et fournit toutes les
+/// fonctions host que `install_from_dir.rhai` appelle : `read_dir`/`file_read` sur le disque
+/// réel, les autres niveaux de log en no-op.
+#[must_use]
+fn make_lib_script_with_captured_warns(
+    k8s_mocks: Vec<Dynamic>,
+) -> (Script, Arc<Mutex<Vec<Dynamic>>>, CapturedWarns) {
+    let (mut script, created) = make_lib_script_with_k8s(k8s_mocks);
+    let warns = Arc::new(Mutex::new(Vec::new()));
+    let mut host = Module::new();
+    let captured = warns.clone();
+    host.set_native_fn("log_warn", move |msg: &str| {
+        captured.lock().unwrap().push(msg.to_string());
+        Ok(())
+    });
+    host.set_native_fn("log_info", |_msg: &str| Ok(()));
+    host.set_native_fn("log_debug", |_msg: &str| Ok(()));
+    host.set_native_fn("log_error", |_msg: &str| Ok(()));
+    host.set_native_fn("read_dir", |path: String| {
+        let mut paths = vec![];
+        for entry in
+            std::fs::read_dir(&path).map_err(|e| -> Box<rhai::EvalAltResult> { e.to_string().into() })?
+        {
+            let entry = entry.map_err(|e| -> Box<rhai::EvalAltResult> { e.to_string().into() })?;
+            paths.push(Dynamic::from(entry.path().to_string_lossy().to_string()));
+        }
+        Ok(Dynamic::from_array(paths))
+    });
+    host.set_native_fn("file_read", |path: String| {
+        std::fs::read_to_string(&path)
+            .map(Dynamic::from)
+            .map_err(|e| -> Box<rhai::EvalAltResult> { e.to_string().into() })
+    });
+    script.engine.register_static_module("host", host.into());
+    (script, created, warns)
+}
+
+// Scenario: add-item gate accepts the entries dir::install returns
+#[test]
+fn add_item_gate_accepts_entries_returned_by_install() {
+    // install_from_dir.sdd (issue vynil-org/vynil#377) : les entrées de @install portent
+    // api_version/apiVersion — le gate doit les accepter toutes, sans aucun warn.
+    let base = env!("CARGO_MANIFEST_DIR");
+    let fixture_dir = format!("{base}/tests/fixtures/install_from_dir/add_item_gate");
+
+    let (mut rhai, _created, warns) = make_lib_script_with_captured_warns(vec![]);
+
+    let result = rhai
+        .eval(&format!(
+            r#"
+        import "install_from_dir" as install;
+
+        let instance = #{{
+            metadata: #{{ namespace: "test-ns" }}
+        }};
+
+        let context = #{{
+            config_dir: "",
+            package_dir: ""
+        }};
+
+        // Un objet namespaced (ConfigMap) et un objet cluster-scoped (ClusterRole),
+        // allow_cluster=true.
+        let applied = install::install(instance, context, "{fixture_dir}", true, false);
+
+        // La forme d'entrée d'un apply cluster (sans clé `namespace`) est la seconde forme
+        // rendue par @install_obj ; le mock k8s rend toujours le scope "namespace", donc
+        // @install ne peut pas l'émettre — on fige cette forme sur la carte littérale.
+        let cluster_entry = #{{
+            api_version: "rbac.authorization.k8s.io/v1",
+            apiVersion: "rbac.authorization.k8s.io/v1",
+            kind: "ClusterRole",
+            name: "gate-role"
+        }};
+
+        [
+            applied.len(),
+            applied.all(|entry| install::validate_add_item(entry)),
+            install::validate_add_item(cluster_entry)
+        ]
+    "#
+        ))
+        .unwrap();
+
+    let values: Vec<Dynamic> = result.into_array().expect("tableau");
+    assert_eq!(values[0].as_int().unwrap(), 2, "les deux objets sont appliqués");
+    assert!(
+        values[1].as_bool().unwrap(),
+        "chaque entrée rendue par @install doit passer le gate"
+    );
+    assert!(
+        values[2].as_bool().unwrap(),
+        "l'entrée cluster-scoped (sans `namespace`) doit passer le gate"
+    );
+
+    let warns = warns.lock().unwrap();
+    assert!(warns.is_empty(), "aucun warn attendu, reçu : {warns:?}");
+    drop(warns);
+}
+
+// Scenario: add-item gate rejects loudly
+#[test]
+fn add_item_gate_rejects_loudly() {
+    // install_from_dir.sdd : seules #{kind, name} et #{kind, name, namespace} passent ;
+    // chaque rejet logge un warn qui ne contient jamais les valeurs des autres clés.
+    let (mut rhai, _created, warns) = make_lib_script_with_captured_warns(vec![]);
+
+    let result = rhai
+        .eval(
+            r#"
+        import "install_from_dir" as install;
+
+        [
+            install::validate_add_item(#{ kind: "ConfigMap", name: "cm" }),
+            install::validate_add_item(#{ kind: "ConfigMap", name: "cm", namespace: "ns" }),
+            install::validate_add_item(#{ kind: "ConfigMap", name: "cm", secret: "s3cr3t-value" }),
+            install::validate_add_item(#{ kind: "ConfigMap", name: "cm", replicas: 3 }),
+            install::validate_add_item(#{ kind: "ConfigMap" }),
+            install::validate_add_item("a bare string")
+        ]
+    "#,
+        )
+        .unwrap();
+
+    let values: Vec<Dynamic> = result.into_array().expect("tableau");
+    assert!(values[0].as_bool().unwrap(), "#{{kind, name}} est accepté");
+    assert!(
+        values[1].as_bool().unwrap(),
+        "#{{kind, name, namespace}} est accepté"
+    );
+    for (index, reason) in [
+        (2, "carte avec une clé hors liste"),
+        (3, "carte à valeur non-chaîne"),
+        (4, "carte sans name"),
+        (5, "chaîne nue"),
+    ] {
+        assert!(!values[index].as_bool().unwrap(), "rejet attendu : {reason}");
+    }
+
+    let warns = warns.lock().unwrap();
+    assert_eq!(warns.len(), 4, "un warn par rejet, jamais en silence : {warns:?}");
+    assert!(
+        warns.iter().any(|w| w.contains("(type: string)")),
+        "le rejet d'une non-carte nomme son type : {warns:?}"
+    );
+    assert!(
+        warns
+            .iter()
+            .any(|w| w.contains("kind: ConfigMap") && w.contains("keys:")),
+        "le rejet d'une carte nomme kind et les clés : {warns:?}"
+    );
+    for warn in warns.iter() {
+        assert!(
+            warn.starts_with("Ignoring an item returned by an add script, it will not be tracked"),
+            "préfixe du warn de rejet : {warn}"
+        );
+        assert!(
+            !warn.contains("s3cr3t-value"),
+            "la valeur de la clé hors liste ne doit jamais fuiter : {warn}"
+        );
+        assert!(
+            !warn.contains('3'),
+            "la valeur non-chaîne ne doit pas fuiter : {warn}"
+        );
+    }
+    drop(warns);
+}
+
 // ===== gen_package.rhai tests =====
 
 #[test]

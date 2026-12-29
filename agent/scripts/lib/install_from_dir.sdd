@@ -77,9 +77,12 @@ Returns:
     appliqué, pas ce qui a été tenté.
   @get_objects — tableau de cartes de manifests qualifiées dans l'ordre d'itération des fichiers sources.
   @get_first/@get_last — les tableaux figés de kinds @String, réévalués à chaque appel.
-  @validate_add_item — @bool : true seulement pour une carte dont les keys() sont exactement `["kind", "name"]`
-    ou `["kind", "name", "namespace"]` (le @Map rhai verrouillé est à fond BTreeMap, donc ce sont les
-    seuls ordres d'itération) avec chaque valeur en @String.
+  @validate_add_item — @bool : true seulement pour une carte qui porte `kind` et `name`, dont toutes les clés
+    sont prises dans `kind`, `name`, `namespace`, `api_version`, `apiVersion`, et dont chaque valeur est une
+    @String. Les entrées que rendent @install et @install_allowed sont donc acceptées telles quelles (issue
+    vynil-org/vynil#377). Tout rejet est signalé par un `log_warn` `Ignoring an item returned by an add
+    script, it will not be tracked (kind: <kind>, name: <name>, keys: <clés>)` — pour un élément non-carte,
+    `(type: <type>)` ; jamais les valeurs des autres clés, un manifest complet pouvant porter un secret.
   @remove/@template — pas de valeur ; la sortie de @template sort par le flux @print enregistré :
     une ligne `---` avant CHAQUE document (premier inclus) suivie du texte @yaml_encode.
 
@@ -164,8 +167,9 @@ Must:
     via `@api.get_obj(name)`-puis-@delete, et collecter les handles K8sObject pour la boucle d'attente,
     en loggant `Waiting for <d.original_kind> <d.metadata.name> to be deleted` — le getter enregistré
     @original_kind du K8sObject, pas la clé `kind` de l'entrée de statut.
-  Valider les add items exactement selon Returns — tout le reste (clés en plus comme `api_version`,
-    valeurs non-chaînes, éléments non-cartes des tableaux) est filtré par les importers, pas coercé.
+  Valider les add items exactement selon Returns — une clé hors liste, une valeur non-chaîne, l'absence de
+    `kind` ou de `name`, un élément non-carte sont filtrés par les importers, pas coercés, et jamais en
+    silence.
 
 Depends on:
   L'API moteur de vynil-core — @k8s_resource/@exist/@scope/@apply/@get_obj et la moitié K8sObject
@@ -268,12 +272,20 @@ Scenario: remove prunes only stale previous entries
     est avalée alors que les autres erreurs warnnent seulement
   Aucun test mappé n'existe.
 
-Scenario: add-item gate accepts exactly the two key shapes
-  Given `#{kind, name}`, `#{kind, name, namespace}` (toutes les valeurs en chaînes) versus les mêmes
-    cartes plus une clé en plus ou une valeur non-chaîne
+Scenario: add-item gate accepts the entries dir::install returns
+  Given la liste rendue par @install sur un répertoire tenant un objet namespaced et un objet
+    cluster-scoped, avec @allow_cluster `true`
+  When @validate_add_item s'exécute sur chaque entrée
+  Then chacune répond `true`, sans warn
+  Mappé sur les tests de /agent/tests/rhai_lib.rs.
+
+Scenario: add-item gate rejects loudly
+  Given `#{kind, name}` et `#{kind, name, namespace}` contre une carte avec une clé hors liste, une carte à
+    valeur non-chaîne, une carte sans `name` et une chaîne nue
   When @validate_add_item s'exécute sur chacune
-  Then seules les deux premières répondent `true`
-  Aucun test mappé n'existe.
+  Then seules les deux premières répondent `true`, et chaque rejet produit un `log_warn` qui ne contient
+    pas la valeur de la clé hors liste
+  Mappé sur les tests de /agent/tests/rhai_lib.rs.
 
 Scenario: template prints the ordered stream only
   Given le répertoire de catégorie de base
@@ -291,6 +303,8 @@ Tasks:
     /agent/scripts/lib/gen_package.sdd existante ; cette spec ne doit pas le re-stater.
   [ ] Réconcilier le `import "install_from_dir"` mort dans ./../service/delete_backup.rhai et
     ./../tenant/delete_backup.rhai — aucun site d'appel n'existe ; retirer ou documenter là-bas.
+  [x] Accepter les clés `api_version`/`apiVersion` dans @validate_add_item et signaler les rejets (issue
+    vynil-org/vynil#377) : tests d'abord, depuis les deux Scenario « add-item gate ».
   [?] Décider si le texte du warn de rejet doit distinguer un `kind` manquant d'un `metadata`
     manquant/non-cartes — aujourd'hui les deux rapportent `No kind for an object in file <file>`.
   [?] Décider la double orthographe `api_version`/`apiVersion` sur les entrées appliquées — @remove lit
