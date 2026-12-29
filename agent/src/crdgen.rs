@@ -3,10 +3,40 @@ use common::{
     Error, instanceservice::ServiceInstance, instancesystem::SystemInstance, instancetenant::TenantInstance,
     jukebox::JukeBox,
 };
+use k8s_openapi::apiextensions_apiserver::pkg::apis::apiextensions::v1::{
+    CustomResourceDefinition, ValidationRule,
+};
 use kube::CustomResourceExt;
 
 #[derive(Args, Debug)]
 pub struct Parameters {}
+
+/// Rend `spec.category` et `spec.package` immuables sur un CRD d'instance (#276) :
+/// une règle CEL `self == oldSelf` rejette toute modification en place — changer de
+/// paquet sur place installerait un autre paquet sur les données du précédent.
+/// `spec.jukebox` reste modifiable (changement de source). La chaîne est traitée
+/// comme conditionnelle partout : un maillon absent saute le patch en silence, comme
+/// les autres patchs de ce fichier. Le document `JukeBox` n'est pas concerné.
+fn patch_instance_immutability(crd: &mut CustomResourceDefinition) {
+    if let Some(v0) = crd.spec.versions.first_mut()
+        && let Some(schema) = v0.schema.as_mut()
+        && let Some(api) = schema.open_api_v3_schema.as_mut()
+        && let Some(props) = api.properties.as_mut()
+        && let Some(spec_props) = props.get_mut("spec").and_then(|spec| spec.properties.as_mut())
+    {
+        for field in ["category", "package"] {
+            if let Some(node) = spec_props.get_mut(field) {
+                node.x_kubernetes_validations = Some(vec![ValidationRule {
+                    rule: "self == oldSelf".to_string(),
+                    message: Some(format!(
+                        "spec.{field} is immutable: delete the instance and create a new one"
+                    )),
+                    ..ValidationRule::default()
+                }]);
+            }
+        }
+    }
+}
 
 pub fn run(_args: &Parameters) -> std::result::Result<(), Error> {
     println!("---");
@@ -70,6 +100,7 @@ pub fn run(_args: &Parameters) -> std::result::Result<(), Error> {
             }
         });
     }
+    patch_instance_immutability(&mut crd);
     print!("{}", common::yamlhandler::yaml_serialize_to_string(&crd)?);
     println!("---");
     let mut crd = ServiceInstance::crd();
@@ -88,6 +119,7 @@ pub fn run(_args: &Parameters) -> std::result::Result<(), Error> {
             }
         });
     }
+    patch_instance_immutability(&mut crd);
     print!("{}", common::yamlhandler::yaml_serialize_to_string(&crd)?);
     println!("---");
     let mut crd = SystemInstance::crd();
@@ -106,6 +138,7 @@ pub fn run(_args: &Parameters) -> std::result::Result<(), Error> {
             }
         });
     }
+    patch_instance_immutability(&mut crd);
     print!("{}", common::yamlhandler::yaml_serialize_to_string(&crd)?);
     Ok(())
 }

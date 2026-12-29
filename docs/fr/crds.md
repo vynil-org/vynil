@@ -35,6 +35,8 @@ status:
 ## SystemInstance (namespaced)
 
 Installation d'un paquet **système** (composant cluster). Pas de sauvegarde, pas d'`initFrom`.
+Comme `TenantInstance`/`ServiceInstance`, `spec.category` et `spec.package` sont immuables
+(voir [Champs immuables](#champs-immuables)).
 
 ```yaml
 apiVersion: vynil.solidite.fr/v1
@@ -105,6 +107,16 @@ status:
 | `spec.initFrom.subPath` | string | Préfixe dans le bucket (défaut `<ns>/<app-slug>`). |
 | `spec.initFrom.snapshot` | string | Identifiant de snapshot Restic à restaurer. |
 | `spec.initFrom.version` | string | Version de paquet exacte pour la restauration. |
+
+### Champs immuables
+
+`spec.category` et `spec.package` sont immuables sur les trois kinds d'instance
+(`TenantInstance`, `ServiceInstance`, `SystemInstance`) : les CRD générés portent une
+règle de validation CEL (`self == oldSelf`) qui rejette toute modification, avec le
+message `spec.<champ> is immutable: delete the instance and create a new one`.
+Changer de paquet en place installerait un autre paquet sur les données du précédent :
+supprime l'instance puis crée-en une nouvelle. `spec.jukebox` reste modifiable
+(changement de source), et la ressource `JukeBox` n'est pas concernée.
 
 ### Conditions de statut
 

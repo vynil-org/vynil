@@ -457,6 +457,9 @@ spec:
               category:
                 description: The category name
                 type: string
+                x-kubernetes-validations:
+                - message: 'spec.category is immutable: delete the instance and create a new one'
+                  rule: self == oldSelf
               initFrom:
                 description: Init from a previous backup
                 nullable: true
@@ -490,6 +493,9 @@ spec:
               package:
                 description: The package name
                 type: string
+                x-kubernetes-validations:
+                - message: 'spec.package is immutable: delete the instance and create a new one'
+                  rule: self == oldSelf
             required:
             - category
             - jukebox
@@ -828,6 +834,9 @@ spec:
               category:
                 description: The category name
                 type: string
+                x-kubernetes-validations:
+                - message: 'spec.category is immutable: delete the instance and create a new one'
+                  rule: self == oldSelf
               initFrom:
                 description: Init from a previous backup
                 nullable: true
@@ -861,6 +870,9 @@ spec:
               package:
                 description: The package name
                 type: string
+                x-kubernetes-validations:
+                - message: 'spec.package is immutable: delete the instance and create a new one'
+                  rule: self == oldSelf
             required:
             - category
             - jukebox
@@ -1206,6 +1218,9 @@ spec:
               category:
                 description: The category name
                 type: string
+                x-kubernetes-validations:
+                - message: 'spec.category is immutable: delete the instance and create a new one'
+                  rule: self == oldSelf
               jukebox:
                 description: The jukebox source name
                 type: string
@@ -1217,6 +1232,9 @@ spec:
               package:
                 description: The package name
                 type: string
+                x-kubernetes-validations:
+                - message: 'spec.package is immutable: delete the instance and create a new one'
+                  rule: self == oldSelf
             required:
             - category
             - jukebox
