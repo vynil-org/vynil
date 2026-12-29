@@ -236,7 +236,12 @@ fn run(instance, context, use_init_from) {
             if name.is_empty() {
                 name = "postgres";
             }
-            pgs += name;
+            // Nom d'env des moteurs de base : sans `-` ni `.`, pour être expansé par le shell
+            // (#368). Les valeurs, elles, gardent le nom brut du vital.
+            let env_name = `${name}`;
+            env_name.replace("-", "_");
+            env_name.replace(".", "_");
+            pgs += env_name;
             let lst = k8s::resource("Secret", context.instance.namespace).list_meta().items;
             let secret = `${v.name}-app`;
             if lst.filter(|s| s.metadata.name == `${v.name}-superuser`).len() > 0 {
@@ -244,7 +249,7 @@ fn run(instance, context, use_init_from) {
             }
             for i in ["host", "username", "password", "dbname"] {
                 context["envs"] += #{
-                    name: `${name}_${i}`,
+                    name: `${env_name}_${i}`,
                     valueFrom: #{
                         secretKeyRef: #{
                             name: secret,
@@ -257,6 +262,9 @@ fn run(instance, context, use_init_from) {
             if name.is_empty() {
                 name = "mariadb";
             }
+            let env_name = `${name}`;
+            env_name.replace("-", "_");
+            env_name.replace(".", "_");
             try {
                 let mariadb = k8s::resource("MariaDB", context.instance.namespace).get(v.name);
                 let sname = mariadb.spec?.rootPasswordSecretKeyRef?.name;
@@ -264,13 +272,13 @@ fn run(instance, context, use_init_from) {
                 let upass = mariadb.spec?.passwordSecretKeyRef?.name;
                 let dbname = mariadb.spec?.database;
                 if sname != () {
-                    mysqls += name;
+                    mysqls += env_name;
                     context["envs"] += #{
-                        name: `${name}_username`,
+                        name: `${env_name}_username`,
                         value: "root"
                     };
                     context["envs"] += #{
-                        name: `${name}_password`,
+                        name: `${env_name}_password`,
                         valueFrom: #{
                             secretKeyRef: #{
                                 name: sname,
@@ -279,21 +287,21 @@ fn run(instance, context, use_init_from) {
                         }
                     };
                     context["envs"] += #{
-                        name: `${name}_host`,
+                        name: `${env_name}_host`,
                         value: `${v.name}.${context.instance.namespace}.svc`
                     };
                     context["envs"] += #{
-                        name: `${name}_dbname`,
+                        name: `${env_name}_dbname`,
                         value: dbname ?? "*"
                     };
                 } else if upass != () && username != () && dbname != () {
-                    mysqls += name;
+                    mysqls += env_name;
                     context["envs"] += #{
-                        name: `${name}_username`,
+                        name: `${env_name}_username`,
                         value: username
                     };
                     context["envs"] += #{
-                        name: `${name}_password`,
+                        name: `${env_name}_password`,
                         valueFrom: #{
                             secretKeyRef: #{
                                 name: upass,
@@ -302,11 +310,11 @@ fn run(instance, context, use_init_from) {
                         }
                     };
                     context["envs"] += #{
-                        name: `${name}_host`,
+                        name: `${env_name}_host`,
                         value: `${v.name}.${context.instance.namespace}.svc`
                     };
                     context["envs"] += #{
-                        name: `${name}_dbname`,
+                        name: `${env_name}_dbname`,
                         value: dbname
                     };
                 }
@@ -320,14 +328,17 @@ fn run(instance, context, use_init_from) {
             if name.is_empty() {
                 name = "ndb";
             }
+            let env_name = `${name}`;
+            env_name.replace("-", "_");
+            env_name.replace(".", "_");
             try {
                 let ndb = k8s::resource("NdbCluster", context.instance.namespace).get(v.name);
                 let sname = ndb.spec?.mysqlNode?.rootPasswordSecretName;
                 if sname != () {
-                    mysqls += name;
+                    mysqls += env_name;
                     for i in ["username", "password"] {
                         context["envs"] += #{
-                            name: `${name}_${i}`,
+                            name: `${env_name}_${i}`,
                             valueFrom: #{
                                 secretKeyRef: #{
                                     name: sname,
@@ -337,11 +348,11 @@ fn run(instance, context, use_init_from) {
                         };
                     }
                     context["envs"] += #{
-                        name: `${name}_host`,
+                        name: `${env_name}_host`,
                         value: `${v.name}-mysqld.${context.instance.namespace}.svc`
                     };
                     context["envs"] += #{
-                        name: `${name}_dbname`,
+                        name: `${env_name}_dbname`,
                         value: "*"
                     };
                 }
@@ -355,14 +366,17 @@ fn run(instance, context, use_init_from) {
             if name.is_empty() {
                 name = "mongodb";
             }
+            let env_name = `${name}`;
+            env_name.replace("-", "_");
+            env_name.replace(".", "_");
             try {
                 let mongodb = k8s::resource("MongoDBCommunity", context.instance.namespace).get(v.name);
                 let users = mongodb.spec?.users;
                 if users != () && users.len() > 0 {
                     let conn_secret = users[0].connectionStringSecretName;
-                    mongos += name;
+                    mongos += env_name;
                     context["envs"] += #{
-                        name: `${name}_username`,
+                        name: `${env_name}_username`,
                         valueFrom: #{
                             secretKeyRef: #{
                                 name: conn_secret,
@@ -371,7 +385,7 @@ fn run(instance, context, use_init_from) {
                         }
                     };
                     context["envs"] += #{
-                        name: `${name}_password`,
+                        name: `${env_name}_password`,
                         valueFrom: #{
                             secretKeyRef: #{
                                 name: conn_secret,
@@ -380,15 +394,15 @@ fn run(instance, context, use_init_from) {
                         }
                     };
                     context["envs"] += #{
-                        name: `${name}_host`,
+                        name: `${env_name}_host`,
                         value: `${v.name}-svc.${context.instance.namespace}.svc`
                     };
                     context["envs"] += #{
-                        name: `${name}_replicaset`,
+                        name: `${env_name}_replicaset`,
                         value: v.name
                     };
                     context["envs"] += #{
-                        name: `${name}_dbname`,
+                        name: `${env_name}_dbname`,
                         value: "*"
                     };
                 }
