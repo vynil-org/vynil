@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 /// Vynil `TestSet`
 #[allow(non_snake_case)]
 #[derive(Deserialize, Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
 pub struct VynilTestSet {
     pub apiVersion: String,
     pub kind: String,
@@ -19,6 +20,7 @@ pub struct VynilTestSet {
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
 pub struct VynilTestSetMeta {
     pub name: String,
     pub description: Option<String>,
@@ -28,6 +30,7 @@ pub struct VynilTestSetMeta {
 pub type VynilTestSetVariablesSet = BTreeMap<String, VynilTestSetVariable>;
 
 #[derive(Deserialize, Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
 pub struct VynilTestSetVariable {
     #[serde(rename = "type")]
     pub var_type: String,
@@ -53,6 +56,7 @@ pub enum VynilAssertMatch {
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
 pub struct VynilAssertSelector {
     /// Select by kind
     pub kind: Option<String>,
@@ -63,6 +67,7 @@ pub struct VynilAssertSelector {
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
 pub struct VynilAssert {
     /// Assert name
     pub name: String,
@@ -85,6 +90,7 @@ pub struct VynilAssertResult {
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
 pub struct VynilTestSetMocks {
     /// HTTP endpoint mocks
     pub http: Option<Vec<HttpMockItem>>,

@@ -47,6 +47,10 @@ The `tests/` directory must exist, otherwise the agent returns `MissingTestDirec
 - execute a flow (`context → install`, `context → delete`, …);
 - **assert** on created objects, status, or template rendering.
 
+Unknown keys in a `Test` or a `TestSet` are rejected: the run fails and names the file and
+the key. A misspelled key (`assertions` for `asserts`) would otherwise pass without checking
+anything. Kubernetes mock objects stay free-form.
+
 ### Assertion variables
 
 Assertion `selector` and `value` fields are Handlebars templates rendered after the
