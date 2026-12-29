@@ -4,7 +4,7 @@ kind: Kustomization
 
 images:
 - name: ghcr.io/vynil-org/vynil-agent
-  newTag: 0.8.0
+  newTag: 0.8.1
 
 namespace: "vynil-system"
 

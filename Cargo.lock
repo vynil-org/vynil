@@ -195,7 +195,7 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
 name = "agent"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "base64 0.23.1",
  "clap",
@@ -837,7 +837,7 @@ dependencies = [
 
 [[package]]
 name = "common"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "actix-web",
  "argon2",
@@ -2691,7 +2691,7 @@ dependencies = [
 
 [[package]]
 name = "kubectl-vynil"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -3344,7 +3344,7 @@ dependencies = [
 
 [[package]]
 name = "operator"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "actix-web",
  "async-trait",
@@ -4415,7 +4415,7 @@ dependencies = [
 
 [[package]]
 name = "server"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "axum",
  "axum-server",
@@ -5402,7 +5402,7 @@ checksum = "5c3082ca00d5a5ef149bb8b555a72ae84c9c59f7250f013ac822ac2e49b19c64"
 
 [[package]]
 name = "vynil"
-version = "0.8.0"
+version = "0.8.1"
 
 [[package]]
 name = "vynil-core"
@@ -5451,7 +5451,7 @@ dependencies = [
 
 [[package]]
 name = "vynil-mcp"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "anyhow",
  "axum",

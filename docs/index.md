@@ -92,7 +92,7 @@ Markdown, directly consumable.
 
 ## License, status, and credits
 
-BSD-3-Clause. Project under active development (workspace version `0.8.0`). Repository:
+BSD-3-Clause. Project under active development (workspace version `0.8.1`). Repository:
 `vynil-org/vynil`.
 
 Documentation written and maintained by the maintainers, based on the code and

@@ -119,7 +119,7 @@ requirements:
 ```
 
 La clé déclarée est le nom de l'export. Déclarez aussi un `vynil_version` minimal —
-`"0.9.0"`, la version qui livre les exports : un agent antérieur ignore les exports et
+`"0.8.1"`, la version qui livre les exports : un agent antérieur ignore les exports et
 ne dépose aucun import — les scripts échoueraient sur `import "auth"`.
 
 Les imports sont en place à partir du hook `context_<type>` (`context_tenant`,
@@ -360,7 +360,7 @@ metadata:
   features: []
 requirements:
   - system_service: auth
-  - vynil_version: "0.9.0"
+  - vynil_version: "0.8.1"
 ```
 
 `scripts/install_post.rhai` :
