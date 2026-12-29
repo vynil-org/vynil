@@ -126,6 +126,14 @@ Must:
   Écrire chaque octet observable de succès via @print/@println vers stdout et seulement stdout : pas de
     logging, pas de texte stderr, pas de lecture d'env, pas de config, et aucun appel @std::process::@exit ici.
 
+  Rendre `spec.category` et `spec.package` immuables sur les trois documents d'instance (#276) :
+    poser sur chacun de ces deux nœuds `x-kubernetes-validations` avec la seule règle
+    `self == oldSelf` et le message verbatim
+    `spec.<champ> is immutable: delete the instance and create a new one` (`<champ>` valant
+    `category` ou `package`). Changer de paquet en place installerait un autre paquet sur les
+    données du précédent. `spec.jukebox` reste modifiable (changement de source). Le document
+    JukeBox n'est pas concerné.
+
 Must not:
   Dépendre de l'état d'un cluster : rien ne construit de @kube::Client bien que `kube` soit importé —
     kube ne fournit que le @crd() généré par derive, et `agent crdgen` doit répondre identiquement
@@ -155,6 +163,7 @@ Tasks:
       explicite que les CRD multi-versions ne sont pas supportés tant que l'un n'est pas conçu.
   [?] Les corps de patch par instance sont trois copies littérales l'une de l'autre (celle de JukeBox
       diffère) ; décider de factoriser un helper ou de garder les copies.
+  [x] Immutabilité de `spec.category` / `spec.package` et manifests régénérés (#276).
 
 Done when:
   La couverture au niveau processus fige le cadrage du flux, l'ordre des documents et les quatre
@@ -186,6 +195,15 @@ Scenario: les documents d'instance reçoivent un patch d'options chacun
     `x-kubernetes-preserve-unknown-fields: true` avec `additionalProperties` retiré
   But aucun autre nœud de ce document n'a été réécrit
   Aucun test mappé n'existe.
+
+Scenario: category et package immuables
+  Given la sortie de `agent crdgen`
+  Then dans les trois CRD d'instance, `spec.category` et `spec.package` portent la règle
+    `self == oldSelf` avec leur message, et `spec.jukebox` n'en porte aucune
+
+Scenario: le manifest livré suit le générateur
+  Given `box/vynil/crds/crd.yaml` et `deploy/crd/crd.yaml`
+  Then chacun est identique à la sortie de `agent crdgen`
 
 Scenario: des maillons de schéma manquants sautent le patching en silence
   Given la chaîne de patchs sur un document rencontrant un @versions vide, un @None @schema,

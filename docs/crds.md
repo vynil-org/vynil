@@ -34,6 +34,8 @@ status:
 ## SystemInstance (namespaced)
 
 System package installation (cluster component). No backup, no `initFrom`.
+Like `TenantInstance`/`ServiceInstance`, `spec.category` and `spec.package` are
+immutable (see [Immutable fields](#immutable-fields)).
 
 ```yaml
 apiVersion: vynil.solidite.fr/v1
@@ -104,6 +106,16 @@ status:
 | `spec.initFrom.subPath` | string | Prefix in the bucket (default `<ns>/<app-slug>`). |
 | `spec.initFrom.snapshot` | string | Restic snapshot identifier to restore. |
 | `spec.initFrom.version` | string | Exact package version for the restore. |
+
+### Immutable fields
+
+`spec.category` and `spec.package` are immutable on all three instance kinds
+(`TenantInstance`, `ServiceInstance`, `SystemInstance`): the generated CRDs carry a
+CEL validation rule (`self == oldSelf`) that rejects any change, with the message
+`spec.<field> is immutable: delete the instance and create a new one`. Changing a
+package in place would install a different package over the previous one's data, so
+delete the instance and create a new one instead. `spec.jukebox` remains mutable
+(switching source), and the `JukeBox` resource is not concerned.
 
 ### Status conditions
 
