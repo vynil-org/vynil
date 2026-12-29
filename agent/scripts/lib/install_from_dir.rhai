@@ -205,14 +205,18 @@ fn remove(applied, previous, default_ns) {
 }
 
 fn validate_add_item(item) {
-    switch type_of(item) {
-        "map" => {
-            let cp = item;
-            [["kind", "name", "namespace"],["kind", "name"]].contains(item.keys()) &&
-            item.keys().reduce(|acc, k| (type_of(cp[k])=="string") && acc, true)
-        },
-        _ => false
+    if type_of(item) != "map" {
+        host::log_warn(`Ignoring an item returned by an add script, it will not be tracked (type: ${type_of(item)})`);
+        return false;
     }
+    let keys = item.keys();
+    let ok = keys.contains("kind") && keys.contains("name") &&
+        keys.all(|k| ["kind", "name", "namespace", "api_version", "apiVersion"].contains(k)) &&
+        keys.all(|k| type_of(item[k]) == "string");
+    if ! ok {
+        host::log_warn(`Ignoring an item returned by an add script, it will not be tracked (kind: ${item.kind}, name: ${item.name}, keys: ${keys})`);
+    }
+    ok
 }
 
 fn template(instance, context, dir) {
