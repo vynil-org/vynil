@@ -69,9 +69,10 @@ Must:
   Invoquer verbatim, avec les `${...}` déployés par sh depuis l'env du Pod :
     `export PGPASSWORD="${<pg>_password}";psql -h "${<pg>_host}" -U "${<pg>_username}"`
     (+ ` -d "${<pg>_dbname}"` ajouté aux args quand le gate Rhai `dbname != "*"` passe)
-    suivi de ` < /backup/postgresql_<pg>.sql 2>/tmp/psql_<pg>.log`, puis, dans le même
-    `sh -c`, `rc=$?; cat /tmp/psql_<pg>.log >&2; exit $rc` : stderr reste visible dans le
-    log du Job et le rc est celui de psql — aucun flag TLS exporté ni interdit (delta
+    suivi de ` < /backup/postgresql_<pg>.sql`, stderr relayé au fil de l'eau vers le log du
+    Job et copié dans `/tmp/psql_<pg>.log`, le rc restant celui de psql malgré le pipe :
+    `{ { <psql ...> 2>&1 1>&3; echo $? > /tmp/psql_<pg>.rc; } | tee /tmp/psql_<pg>.log >&2; } 3>&1; exit "$(cat /tmp/psql_<pg>.rc)"`
+    — aucun flag TLS exporté ni interdit (delta
     avec le `--skip-ssl` constant de ./restore_mysql.rhai).
   Transit du mot de passe uniquement par `export PGPASSWORD` dans le sous-shell lancé :
     aucune valeur de mot de passe n'entre dans l'argv de psql.
@@ -80,11 +81,14 @@ Must:
     premier échec, les targets suivantes ne sont pas jouées, aucune liste de codes tolérés.
 
   Compter les erreurs SQL (#369) : psql rend `0` même quand des instructions échouent. Après
-    un rc nul, lire `/tmp/psql_<pg>.log` par @host::file_read et, s'il contient des lignes
-    avec `ERROR:`, émettre un @log_warn verbatim
+    un rc nul, compter les lignes `ERROR:` du log dans le shell, par @host::shell_output de
+    `grep -a -c 'ERROR:' /tmp/psql_<pg>.log || true`, et, si le compte est non nul, émettre un
+    @log_warn verbatim
     `psql restore of ${pg} reported ${n} SQL error(s), the restore may be partial`. Jamais de
     throw pour ces erreurs ni de `ON_ERROR_STOP` : un dump `--clean` en produit de bénignes
     qui feraient échouer des restaurations aujourd'hui acceptées.
+  Ne jamais lire le log depuis Rhai (@host::file_read est UTF-8 strict) : psql recopie des
+    données dans ses erreurs, et un octet non UTF-8 ferait échouer un restore réussi.
 
 Depends on:
   ./../lib/backup_context.sdd — producteur de `pg_list` et des env par base.
@@ -139,14 +143,19 @@ Scenario: rc non nul, texte sans rc
     suivantes de la liste ne sont pas tentées
 
 Scenario: erreurs SQL signalées
-  Given un log psql contenant deux lignes `ERROR:` et @shell_run rendant `0`
+  Given un comptage `grep` rendant `2` et @shell_run rendant `0`
   When @run s'exécute
   Then un warning annonce `2 SQL error(s)` pour la cible, et les cibles suivantes sont jouées
 
 Scenario: restauration sans erreur
-  Given un log psql sans ligne `ERROR:`
+  Given un comptage `grep` rendant `0`
   When @run s'exécute
   Then aucun warning
+
+Scenario: log non UTF-8
+  Given un log psql contenant des octets latin-1 sur une ligne `ERROR:`
+  When le comptage s'exécute
+  Then la ligne est comptée et aucune erreur n'est levée
 
 Scenario: variante cleaned
   Given `/backup/postgresql_app_cleaned.sql` existant à côté du dump brut

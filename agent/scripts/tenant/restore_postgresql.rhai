@@ -12,17 +12,14 @@ fn run(context) {
             file = `/backup/postgresql_${pg}_cleaned.sql`;
         }
         let log = `/tmp/psql_${pg}.log`;
-        let rc = host::shell_run("export PGPASSWORD=\"${"+pg+"_password}\";psql "+args+" < "+file+" 2>"+log+"; rc=$?; cat "+log+" >&2; exit $rc");
+        let rcfile = `/tmp/psql_${pg}.rc`;
+        let rc = host::shell_run("export PGPASSWORD=\"${"+pg+"_password}\";{ { psql "+args+" < "+file+" 2>&1 1>&3; echo $? > "+rcfile+"; } | tee "+log+" >&2; } 3>&1; exit \"$(cat "+rcfile+")\"");
         if rc != 0 {
             throw `psql failed for ${pg}`;
         }
-        let n = 0;
-        let out = host::file_read(log);
-        for line in out.split("\n") {
-            if line.contains("ERROR:") {
-                n += 1;
-            }
-        }
+        let count = host::shell_output(`grep -a -c 'ERROR:' ${log} || true`);
+        count.trim(); // in place: Rhai's trim returns nothing
+        let n = parse_int(count);
         if n > 0 {
             host::log_warn(`psql restore of ${pg} reported ${n} SQL error(s), the restore may be partial`);
         }

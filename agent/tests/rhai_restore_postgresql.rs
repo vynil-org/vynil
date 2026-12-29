@@ -23,7 +23,7 @@ type Recorded = Arc<Mutex<Vec<String>>>;
 /// Ce que la jambe a produit face au mock : l'erreur éventuelle (brute du moteur),
 /// les commandes `shell_run`, les `log_info`, les `log_warn`, les `log_debug` (les
 /// skip-markers des hooks `import_run`), les noms interrogés via `get_env` et les
-/// chemins lus via `file_read`.
+/// commandes passées à `shell_output`.
 #[derive(Debug)]
 struct Leg {
     err: Option<Box<EvalAltResult>>,
@@ -38,7 +38,7 @@ struct Leg {
 /// Exécute la jambe `restore_postgresql` sur la lane `lane` (`service` ou `tenant`)
 /// avec le `host` mocké : `get_env` répond depuis `envs` (nom inconnu → `""`, comme
 /// le vrai), `shell_run` rend 1 seulement aux commandes contenant `fail_on`,
-/// `file_read` répond depuis `logs` (chemin inconnu → `""`).
+/// `shell_output` compte dans `logs` (chemin inconnu → `0`).
 fn run_leg(
     lane: &str,
     envs: &[(&str, &str)],
@@ -89,9 +89,15 @@ fn run_leg(
     });
 
     let reads_cloned = reads.clone();
-    host.set_native_fn("file_read", move |path: &str| {
-        reads_cloned.lock().unwrap().push(path.to_string());
-        Ok(log_map.get(path).cloned().unwrap_or_default())
+    host.set_native_fn("shell_output", move |cmd: &str| {
+        reads_cloned.lock().unwrap().push(cmd.to_string());
+        let count = log_map
+            .iter()
+            .find(|(path, _)| cmd.contains(path.as_str()))
+            .map_or(0, |(_, content)| {
+                content.lines().filter(|l| l.contains("ERROR:")).count()
+            });
+        Ok(format!("{count}\n"))
     });
 
     let infos_cloned = infos.clone();
@@ -149,10 +155,34 @@ fn run_leg(
 
 // Commande verbatim attendue par la spec (Must) pour la cible `app` : les `${...}`
 // restent déployés par le `sh` du Pod, seule la cible est interpolée par Rhai. Le
-// stderr de psql est capturé dans `/tmp/psql_<pg>.log`, recopié sur stderr du Job
-// puis le rc de psql est restitué tel quel (#369).
-const CMD_NAMED_DB: &str = r#"export PGPASSWORD="${app_password}";psql -h "${app_host}" -U "${app_username}" -d "${app_dbname}" < /backup/postgresql_app.sql 2>/tmp/psql_app.log; rc=$?; cat /tmp/psql_app.log >&2; exit $rc"#;
-const CMD_WILDCARD: &str = r#"export PGPASSWORD="${app_password}";psql -h "${app_host}" -U "${app_username}" < /backup/postgresql_app.sql 2>/tmp/psql_app.log; rc=$?; cat /tmp/psql_app.log >&2; exit $rc"#;
+// stderr de psql est relayé au fil de l'eau et copié dans `/tmp/psql_<pg>.log`, le rc
+// restant celui de psql (#369).
+const CMD_NAMED_DB: &str = r#"export PGPASSWORD="${app_password}";{ { psql -h "${app_host}" -U "${app_username}" -d "${app_dbname}" < /backup/postgresql_app.sql 2>&1 1>&3; echo $? > /tmp/psql_app.rc; } | tee /tmp/psql_app.log >&2; } 3>&1; exit "$(cat /tmp/psql_app.rc)""#;
+const CMD_WILDCARD: &str = r#"export PGPASSWORD="${app_password}";{ { psql -h "${app_host}" -U "${app_username}" < /backup/postgresql_app.sql 2>&1 1>&3; echo $? > /tmp/psql_app.rc; } | tee /tmp/psql_app.log >&2; } 3>&1; exit "$(cat /tmp/psql_app.rc)""#;
+
+fn count_cmd(pg: &str) -> String {
+    format!("grep -a -c 'ERROR:' /tmp/psql_{pg}.log || true")
+}
+
+// Scenario: log non UTF-8 — la vraie commande de comptage sur des octets latin-1.
+#[test]
+fn a_non_utf8_log_is_still_counted() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("psql.log");
+    std::fs::write(
+        &log,
+        b"ERROR:  duplicate key\nDETAIL:  Key (k)=(caf\xe9) already exists.\nERROR:  caf\xe9\n",
+    )
+    .unwrap();
+    let cmd = count_cmd("app").replace("/tmp/psql_app.log", &log.display().to_string());
+    let out = std::process::Command::new("sh")
+        .arg("-c")
+        .arg(cmd)
+        .output()
+        .unwrap();
+    assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+    assert_eq!(out.stdout, b"2\n");
+}
 
 const PRE_MARKER: &str = "No restore_postgresql_pre module, skipping.";
 const POST_MARKER: &str = "No restore_postgresql_post module, skipping.";
@@ -209,8 +239,8 @@ fn sql_errors_are_warned_and_the_loop_continues(lane: &str) {
     );
     assert_eq!(
         leg.reads,
-        ["/tmp/psql_app.log", "/tmp/psql_other.log"],
-        "each target reads its own psql log through host::file_read"
+        [count_cmd("app"), count_cmd("other")],
+        "each target counts its own psql log in the shell"
     );
     assert_eq!(leg.infos, [
         "Starting postgreSQL restore for app",
@@ -233,7 +263,7 @@ fn clean_restore_emits_no_warning(lane: &str) {
         "a clean psql log must not warn, got {:?}",
         leg.warns
     );
-    assert_eq!(leg.reads, ["/tmp/psql_app.log"]);
+    assert_eq!(leg.reads, [count_cmd("app")]);
     // Le hook post s'exécute : son slot `import_run` est atteint (skip-marker).
     assert!(
         leg.debugs.iter().any(|m| m == PRE_MARKER) && leg.debugs.iter().any(|m| m == POST_MARKER),
