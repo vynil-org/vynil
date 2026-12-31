@@ -10,8 +10,11 @@ pub use config::{LintConfig, parse_inline_disables};
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Copy, Serialize, Deserialize)]
 pub enum LintLevel {
+    #[serde(alias = "info")]
     Info,
+    #[serde(alias = "warn")]
     Warn,
+    #[serde(alias = "error")]
     Error,
 }
 
@@ -63,6 +66,30 @@ impl LintResultCollector {
 
     pub fn extend(&mut self, findings: Vec<LintFinding>) {
         self.findings.extend(findings);
+    }
+
+    /// Retire du collecteur les findings qu'une directive `vynil-lint-disable` désigne,
+    /// quelle que soit la règle et que le checker producteur ait ou non consulté la carte
+    /// des directives. `source_of` reçoit le fichier tel que stocké (avant `prefix_files`)
+    /// et rend le texte dans lequel chercher ; `None` garde le finding. Un finding à ligne
+    /// est retiré si la ligne porte sa règle ; un finding sans ligne (il vise le fichier
+    /// entier) est retiré si au moins une ligne du fichier porte sa règle. Les niveaux ne
+    /// sont pas modifiés et l'ordre des findings restants est conservé.
+    pub fn apply_inline_disables(&mut self, source_of: impl Fn(&std::path::Path) -> Option<String>) {
+        let mut parsed: std::collections::HashMap<
+            PathBuf,
+            Option<std::collections::HashMap<usize, std::collections::HashSet<String>>>,
+        > = std::collections::HashMap::new();
+        self.findings.retain(|finding| {
+            let directives = parsed
+                .entry(finding.file.clone())
+                .or_insert_with(|| source_of(&finding.file).map(|source| parse_inline_disables(&source)));
+            match (directives, finding.line) {
+                (Some(map), Some(line)) => !map.get(&line).is_some_and(|rules| rules.contains(&finding.rule)),
+                (Some(map), None) => !map.values().any(|rules| rules.contains(&finding.rule)),
+                (None, _) => true,
+            }
+        });
     }
 
     pub fn has_errors(&self) -> bool {
@@ -358,5 +385,127 @@ mod tests {
         assert!(junit.contains("rhai"));
         assert!(junit.contains("hbs/foo"));
         assert!(junit.contains("rhai/bar"));
+    }
+
+    /// Scenario : une directive en ligne retire un finding quelle que soit sa règle.
+    #[test]
+    fn une_directive_en_ligne_retire_un_findings_quelle_que_soit_sa_regle() {
+        let source = "{{base64_encode val}}\n{{unknown x}}{{!-- vynil-lint-disable hbs/unknown-helper --}}\n";
+
+        let mut collector = LintResultCollector::new();
+        collector.add(LintFinding {
+            rule: "hbs/unknown-helper".to_string(),
+            level: LintLevel::Error,
+            file: PathBuf::from("a.hbs"),
+            line: Some(2),
+            column: Some(1),
+            message: "Helper `unknown` not found".to_string(),
+        });
+        collector.apply_inline_disables(|_| Some(source.to_string()));
+        assert!(
+            !collector.has_errors(),
+            "la directive portant la règle sur la ligne du finding doit le retirer"
+        );
+
+        // Directive d'une autre règle : le finding tient.
+        let mut other_rule = LintResultCollector::new();
+        other_rule.add(LintFinding {
+            rule: "hbs/unknown-helper".to_string(),
+            level: LintLevel::Error,
+            file: PathBuf::from("a.hbs"),
+            line: Some(2),
+            column: Some(1),
+            message: "Helper `unknown` not found".to_string(),
+        });
+        other_rule.apply_inline_disables(|_| {
+            Some(
+                "{{base64_encode val}}\n{{unknown x}}{{!-- vynil-lint-disable hbs/other-rule --}}\n"
+                    .to_string(),
+            )
+        });
+        assert!(
+            other_rule.has_errors(),
+            "une directive d'une autre règle ne doit rien retirer"
+        );
+
+        // Directive sur une autre ligne : le finding tient.
+        let mut other_line = LintResultCollector::new();
+        other_line.add(LintFinding {
+            rule: "hbs/unknown-helper".to_string(),
+            level: LintLevel::Error,
+            file: PathBuf::from("a.hbs"),
+            line: Some(2),
+            column: Some(1),
+            message: "Helper `unknown` not found".to_string(),
+        });
+        other_line.apply_inline_disables(|_| {
+            Some(
+                "{{base64_encode val}}{{!-- vynil-lint-disable hbs/unknown-helper --}}\nsecond\n".to_string(),
+            )
+        });
+        assert!(
+            other_line.has_errors(),
+            "une directive portée par une autre ligne ne doit rien retirer"
+        );
+
+        // source_of rendant None : le finding tient.
+        let mut unreadable = LintResultCollector::new();
+        unreadable.add(LintFinding {
+            rule: "hbs/unknown-helper".to_string(),
+            level: LintLevel::Error,
+            file: PathBuf::from("a.hbs"),
+            line: Some(2),
+            column: Some(1),
+            message: "Helper `unknown` not found".to_string(),
+        });
+        unreadable.apply_inline_disables(|_| None);
+        assert!(
+            unreadable.has_errors(),
+            "une source illisible ne doit rien retirer"
+        );
+    }
+
+    /// Scenario : un finding sans ligne est retiré par une directive n'importe où dans son fichier.
+    #[test]
+    fn un_finding_sans_ligne_est_retire_par_une_directive_n_importe_ou_dans_son_fichier() {
+        let source = "{{!-- vynil-lint-disable hbs/unused-partial --}}\n{{> mypartial}}\n";
+
+        let mut collector = LintResultCollector::new();
+        collector.add(LintFinding {
+            rule: "hbs/unused-partial".to_string(),
+            level: LintLevel::Warn,
+            file: PathBuf::from("handlebars/partials/x.hbs"),
+            line: None,
+            column: None,
+            message: "Partial `x` defined but never used".to_string(),
+        });
+        collector.apply_inline_disables(|_| Some(source.to_string()));
+
+        let text = collector.to_text(LintLevel::Info);
+        assert!(
+            !text.contains("hbs/unused-partial"),
+            "le finding sans ligne doit disparaître dès qu'une directive le nomme dans son fichier, texte :\n{text}"
+        );
+        assert!(
+            text.contains("0 warning"),
+            "le décompte du rapport doit retomber à zéro finding, texte :\n{text}"
+        );
+    }
+
+    /// Scenario : les niveaux en minuscules sont acceptés.
+    #[test]
+    fn les_niveaux_en_minuscules_sont_acceptes() {
+        for (scalar, expected) in [
+            ("error", LintLevel::Error),
+            ("warn", LintLevel::Warn),
+            ("info", LintLevel::Info),
+            ("Error", LintLevel::Error),
+        ] {
+            let level: LintLevel =
+                serde_yaml::from_str(scalar).unwrap_or_else(|e| panic!("{scalar} doit désérialiser : {e}"));
+            assert_eq!(level, expected, "`{scalar}` doit désérialiser vers {expected:?}");
+        }
+        // La sérialisation reste capitalisée.
+        assert_eq!(serde_yaml::to_string(&LintLevel::Error).unwrap(), "Error\n");
     }
 }

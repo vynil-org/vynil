@@ -87,7 +87,10 @@ impl<'a> RhaiChecker<'a> {
                 {
                     let is_entry_point = ENTRY_POINT_PATTERNS.contains(&name) || name.starts_with("context_");
                     if !is_entry_point {
-                        entry_scripts.insert(path);
+                        // Chemin relatif à la racine du paquet (`scripts/{nom}.rhai`) :
+                        // c'est ce chemin que voient les globs de config, les directives
+                        // et @prefix_files — pas le chemin joint absolus du scan disque.
+                        entry_scripts.insert(PathBuf::from("scripts").join(name));
                     }
                 }
             }
@@ -1404,6 +1407,35 @@ requirements:
                 .iter()
                 .any(|f| f.rule == "rhai/unused-script" && f.message.contains("orphan")),
             "Expected rhai/unused-script finding for orphan"
+        );
+    }
+
+    /// Scenario : unused-script reports a package-relative path.
+    #[test]
+    fn unused_script_reports_a_package_relative_path() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir(dir.path().join("scripts")).expect("create scripts dir");
+        std::fs::write(
+            dir.path().join("scripts/orphan.rhai"),
+            "fn unused_helper() { 42 }\n",
+        )
+        .expect("write orphan.rhai");
+
+        let base_dir = get_fixture_dir("rhai-checks");
+        let pkg = read_package_yaml(&base_dir.join("package.yaml")).expect("Failed to load package");
+        let config = LintConfig::default();
+        let checker = RhaiChecker::new(dir.path(), &base_dir, None, &pkg, &config);
+
+        let findings = checker.finalize();
+
+        let orphan = findings
+            .iter()
+            .find(|f| f.rule == "rhai/unused-script")
+            .expect("expected a rhai/unused-script finding for the orphan script");
+        assert_eq!(
+            orphan.file,
+            PathBuf::from("scripts/orphan.rhai"),
+            "le finding unused-script doit porter le chemin relatif au paquet (scripts/orphan.rhai)"
         );
     }
 

@@ -294,6 +294,35 @@ pub fn run(args: &Parameters) -> Result<()> {
 
     run_rhai_checks(&mut rhai_checker, &args.package_dir, &package, &mut collector)?;
 
+    // Directives en ligne : point unique d'application, après les deux familles de
+    // checkers et avant @prefix_files. La source d'un finding est le texte du script
+    // inline pour les identités virtuelles du manifeste, sinon le fichier lu sous
+    // package_dir ; illisible (répertoire compris) → None → le finding tient.
+    collector.apply_inline_disables(|file| {
+        let text = file.to_string_lossy();
+        if text == "package.yaml#value_script" {
+            return package.value_script.clone();
+        }
+        if let Some(name) = text
+            .strip_prefix("package.yaml#prefly(")
+            .and_then(|rest| rest.strip_suffix(')'))
+        {
+            return package.requirements.iter().find_map(|req| {
+                if let VynilPackageRequirement::Prefly {
+                    script,
+                    name: req_name,
+                } = req
+                    && req_name == name
+                {
+                    Some(script.clone())
+                } else {
+                    None
+                }
+            });
+        }
+        std::fs::read_to_string(args.package_dir.join(file)).ok()
+    });
+
     collector.prefix_files(&args.package_dir);
 
     let level_filter = level_filter_to_lint_level(&args.level);
@@ -990,6 +1019,48 @@ mod tests {
         assert!(
             finding.column.is_some(),
             "le finding doit porter une colonne : {finding:?}"
+        );
+    }
+
+    /// Scenario : an inline directive silences the finding and the verdict.
+    #[test]
+    fn an_inline_directive_silences_the_finding_and_the_verdict() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("package.yaml"),
+            "apiVersion: v1\nkind: VynilPackage\nmetadata:\n  name: inline-directive\n  category: test\n  description: Test package for inline directives\n  type: system\n  features: []\nrequirements: []\n",
+        )
+        .unwrap();
+        std::fs::create_dir(dir.path().join("handlebars")).unwrap();
+        let template = dir.path().join("handlebars").join("x.hbs");
+
+        let args = Parameters {
+            package_dir: dir.path().to_path_buf(),
+            config_dir: std::path::PathBuf::from("."),
+            script_dir: None,
+            format: OutputFormat::Text,
+            level: LevelFilter::All,
+            junit_output_filename: None,
+        };
+
+        // Contrôle : sans directive, le helper inconnu est la seule erreur du package
+        // et le verdict est bloquant.
+        std::fs::write(&template, "{{unknown x}}\n").unwrap();
+        assert!(
+            run(&args).is_err(),
+            "sans directive, le package doit échouer sur hbs/unknown-helper"
+        );
+
+        // La directive portant la règle sur la même ligne que l'appel retire le
+        // finding : le verdict devient Ok.
+        std::fs::write(
+            &template,
+            "{{unknown x}}{{!-- vynil-lint-disable hbs/unknown-helper --}}\n",
+        )
+        .unwrap();
+        assert!(
+            run(&args).is_ok(),
+            "la directive en ligne doit retirer le finding hbs/unknown-helper et le verdict doit être Ok"
         );
     }
 }

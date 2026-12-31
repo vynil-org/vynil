@@ -72,7 +72,7 @@ files:
       - rhai/unused-function
   - glob: "scripts/context_*.rhai"
     override:
-      rhai/context-hook-no-return: error
+      rhai/unused-parameter: info
 ```
 
 ## Désactivation inline
@@ -83,6 +83,11 @@ Désactiver une règle sur une seule ligne :
 - Handlebars : `{{!-- vynil-lint-disable hbs/unknown-helper --}}`
 
 Support du mode block (enable/disable)
+
+Une directive vaut pour toutes les règles. Un constat qui a une ligne est masqué par une
+directive couvrant cette ligne ; un constat sur un fichier entier (partial, helper ou script
+inutilisé) l'est par une directive n'importe où dans ce fichier. Les constats portent
+`fichier:ligne:colonne` quand la position est connue. Les niveaux sont `info`, `warn` et `error`.
 
 ## Codes de sortie
 

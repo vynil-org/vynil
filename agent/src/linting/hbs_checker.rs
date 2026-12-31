@@ -24,9 +24,6 @@ const KNOWN_HBS_ROOTS: &[&str] = &[
     "namespace",
 ];
 
-/// Shared empty rule set for lookups on line 0.
-static NO_INLINE_DISABLES: std::sync::LazyLock<HashSet<String>> = std::sync::LazyLock::new(HashSet::new);
-
 /// Position source 1-based du début d'un élément de template : `(ligne, colonne)`,
 /// `None` sur déficit de mapping (le compilateur n'en produit jamais aujourd'hui).
 type TemplatePos = Option<(usize, usize)>;
@@ -104,7 +101,6 @@ impl<'a> HbsChecker<'a> {
 
     pub fn check_file(&mut self, file: &Path, source: &str) -> Vec<LintFinding> {
         let mut findings = Vec::new();
-        let inline_disables = parse_inline_disables(source);
 
         // Check 1: hbs/syntax
         match Template::compile(source) {
@@ -121,7 +117,6 @@ impl<'a> HbsChecker<'a> {
                     let mut walker = HelperWalker::new(
                         file,
                         self.config.clone(),
-                        inline_disables,
                         self.pkg,
                         self.package_dir,
                         self.defined_helpers.clone(),
@@ -667,7 +662,6 @@ impl<'a> Cursor<'a> {
 struct HelperWalker<'a> {
     file: PathBuf,
     config: LintConfig,
-    inline_disables: HashMap<usize, HashSet<String>>,
     findings: Vec<LintFinding>,
     defined_helpers: HashSet<String>,
     defined_partials: HashSet<String>,
@@ -685,7 +679,6 @@ impl<'a> HelperWalker<'a> {
     fn new(
         file: &Path,
         config: LintConfig,
-        inline_disables: HashMap<usize, HashSet<String>>,
         pkg: &'a VynilPackageSource,
         package_dir: &'a Path,
         defined_helpers: HashSet<String>,
@@ -694,7 +687,6 @@ impl<'a> HelperWalker<'a> {
         HelperWalker {
             file: file.to_path_buf(),
             config,
-            inline_disables,
             findings: Vec::new(),
             defined_helpers,
             defined_partials,
@@ -784,7 +776,7 @@ impl<'a> HelperWalker<'a> {
                     "hbs/unknown-helper",
                     &self.file,
                     LintLevel::Error,
-                    self.inline_disables.get(&0).unwrap_or(&NO_INLINE_DISABLES),
+                    &HashSet::new(),
                 )
             {
                 let (line, column) = line_and_column(pos);
@@ -840,7 +832,7 @@ impl<'a> HelperWalker<'a> {
                     "hbs/unknown-value",
                     &self.file,
                     LintLevel::Error,
-                    self.inline_disables.get(&0).unwrap_or(&NO_INLINE_DISABLES),
+                    &HashSet::new(),
                 )
             {
                 let (line, column) = line_and_column(pos);
@@ -893,12 +885,9 @@ impl<'a> HelperWalker<'a> {
                 if !has_key
                     && ((field_name == "images" && self.pkg.images.is_some())
                         || (field_name == "resources" && self.pkg.resources.is_some()))
-                    && let Some(level) = self.config.resolve_level(
-                        rule_name,
-                        &self.file,
-                        LintLevel::Error,
-                        self.inline_disables.get(&0).unwrap_or(&NO_INLINE_DISABLES),
-                    )
+                    && let Some(level) =
+                        self.config
+                            .resolve_level(rule_name, &self.file, LintLevel::Error, &HashSet::new())
                 {
                     let (line, column) = line_and_column(pos);
                     self.findings.push(LintFinding {
@@ -925,7 +914,7 @@ impl<'a> HelperWalker<'a> {
                 "hbs/wrong-package-type",
                 &self.file,
                 LintLevel::Warn,
-                self.inline_disables.get(&0).unwrap_or(&NO_INLINE_DISABLES),
+                &HashSet::new(),
             )
         {
             let (line, column) = line_and_column(pos);
@@ -957,7 +946,7 @@ impl<'a> HelperWalker<'a> {
                     "hbs/context-prefix",
                     &self.file,
                     LintLevel::Error,
-                    self.inline_disables.get(&0).unwrap_or(&NO_INLINE_DISABLES),
+                    &HashSet::new(),
                 )
             {
                 let (line, column) = line_and_column(pos);
@@ -978,7 +967,7 @@ impl<'a> HelperWalker<'a> {
                 "hbs/unknown-root-variable",
                 &self.file,
                 LintLevel::Warn,
-                self.inline_disables.get(&0).unwrap_or(&NO_INLINE_DISABLES),
+                &HashSet::new(),
             ) {
                 let (line, column) = line_and_column(pos);
                 self.findings.push(LintFinding {
@@ -1013,7 +1002,7 @@ impl<'a> HelperWalker<'a> {
                 "hbs/unknown-partial",
                 &self.file,
                 LintLevel::Error,
-                self.inline_disables.get(&0).unwrap_or(&NO_INLINE_DISABLES),
+                &HashSet::new(),
             )
         {
             let (line, column) = line_and_column(pos);

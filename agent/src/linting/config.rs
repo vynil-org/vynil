@@ -9,7 +9,7 @@ use std::{
 pub struct LintConfig {
     #[serde(default)]
     pub disable: Vec<String>,
-    #[serde(default)]
+    #[serde(default, rename = "override", alias = "override_")]
     pub override_: HashMap<String, LintLevel>,
     #[serde(default)]
     pub files: Vec<FileRule>,
@@ -20,7 +20,7 @@ pub struct FileRule {
     pub glob: String,
     #[serde(default)]
     pub disable: Vec<String>,
-    #[serde(default)]
+    #[serde(default, rename = "override", alias = "override_")]
     pub override_: HashMap<String, LintLevel>,
 }
 
@@ -424,5 +424,54 @@ mod tests {
         let line4 = map.get(&4).expect("line 4 should have rhai/bar");
         assert!(!line4.contains("rhai/foo"), "rhai/foo should be re-enabled");
         assert!(line4.contains("rhai/bar"), "rhai/bar still disabled");
+    }
+
+    /// Scenario : override is accepted under both spellings with lowercase levels.
+    #[test]
+    fn override_is_accepted_under_both_spellings_with_lowercase_levels() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let config_path = dir.path().join(".vynil-lint.yaml");
+
+        // Orthographe gelée `override` + niveaux en minuscules, à la racine et dans une règle de fichier.
+        std::fs::write(
+            &config_path,
+            "disable: [a/b]\noverride:\n  hbs/unknown-helper: warn\nfiles:\n  - glob: \"scripts/**\"\n    override:\n      rhai/unused-function: error\n",
+        )
+        .expect("write config");
+        let config = LintConfig::load(dir.path());
+        assert_eq!(
+            config.disable,
+            vec!["a/b".to_string()],
+            "`disable` doit se charger : {config:?}"
+        );
+        assert_eq!(
+            config.override_.get("hbs/unknown-helper"),
+            Some(&LintLevel::Warn),
+            "la clé `override` avec niveau minuscule doit se charger : {config:?}"
+        );
+        assert_eq!(
+            config.files.len(),
+            1,
+            "la règle de fichier doit se charger : {config:?}"
+        );
+        assert_eq!(
+            config.files[0].override_.get("rhai/unused-function"),
+            Some(&LintLevel::Error),
+            "l'`override` de la règle de fichier doit se charger : {config:?}"
+        );
+
+        // La même chose écrite avec l'ancienne orthographe `override_` et des niveaux capitalisés
+        // charge le même contenu.
+        std::fs::write(
+            &config_path,
+            "disable: [a/b]\noverride_:\n  hbs/unknown-helper: Warn\nfiles:\n  - glob: \"scripts/**\"\n    override_:\n      rhai/unused-function: Error\n",
+        )
+        .expect("write config");
+        let legacy = LintConfig::load(dir.path());
+        assert_eq!(legacy.disable, config.disable);
+        assert_eq!(legacy.override_, config.override_);
+        assert_eq!(legacy.files.len(), config.files.len());
+        assert_eq!(legacy.files[0].glob, config.files[0].glob);
+        assert_eq!(legacy.files[0].override_, config.files[0].override_);
     }
 }
