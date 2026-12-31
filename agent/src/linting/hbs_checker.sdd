@@ -267,8 +267,8 @@ Must:
     section — les SEULS appelants in-crate non-options, cross-seam Tasks). Voie inline (la SEULE
     voie de directives VIVANTE de ce fichier) : relire `package.yaml`, @parse_inline_disables
     dessus, et passer l'ensemble À LA PROPRE LIGNE LOCALISÉE DE LA CLÉ (`@HashSet::default()`
-    quand la ligne est @None ou non couverte — clé sans ligne localisée = directives inertes pour
-    ce finding) ; les findings unused-option-field héritent de la ligne/ensemble de la clé option
+    quand la ligne est @None ou non couverte — un finding sans ligne reste retirable en aval par
+    @apply_inline_disables, voir ./mod.sdd) ; les findings unused-option-field héritent de la ligne/ensemble de la clé option
     PARENT, les lignes de feuille ne sont jamais localisées. Messages :
     `Option `{key}` defined but never used`, `Option `{leaf_path}` defined but never used`,
     `Image `{key}` defined but never used`, `Resource `{key}` defined but never used`.
@@ -322,7 +322,7 @@ Handles:
   Fichier dont la compilation échoue — un finding `hbs/syntax`, zéro usage enregistré (cascade
     Must).
   `package.yaml` illisible pendant finalize — localisateurs et désactivations retombent à vide,
-    les findings unused-* s'émettent quand même avec ligne @None et sans voie inline.
+    les findings unused-* s'émettent quand même avec ligne @None.
   Option/schéma sans `properties` — aucun contrôle de feuille pour cette option du tout.
   Nom de partial ni @Name ni @Literal chaîne — saut silencieux (les partials dynamiques sont
     invisibles à l'usage ET à unknown-partial).
@@ -631,4 +631,3 @@ Scenario: inline directives are applied downstream, not by this checker
   Then le finding est émis ; c'est @apply_inline_disables (./mod.sdd) qui le retire
   And chaque règle reste globalement reconfigurable via `disable`/`override`/`files` puisque les
     15 appellent @resolve_level
-  Aucun test mappé n'existe (Tasks).

@@ -642,9 +642,7 @@ Tasks:
       directive par ligne de `rhai/k8s-resource-plural`, la scission FILE-UNION vs par-ligne
       (directive sur une AUTRE ligne supprimant
       `rhai/undefined-variable`/`rhai/unused-parameter`), la cascade d'échec de parse, les
-      lanes de manifeste virtuelles de bout en bout (y compris leur pseudo-tige partagée), et
-      les bords insupprimables à ligne @Some(0) pour `rhai/unused-variable`,
-      `rhai/shadowed-variable` et `rhai/empty-catch`.
+      lanes de manifeste virtuelles de bout en bout (y compris leur pseudo-tige partagée).
   [ ] Corriger le test vacieux @parameter_used_in_closure_operator_no_warning (il grepe dans
       le message un nom entre guillemets doubles que le gabarit à backticks ne peut pas
       émettre) et @lifecycle_hook_script_not_flagged_as_unused (son fichier hook n'est pas sur

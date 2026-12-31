@@ -58,8 +58,11 @@ n'est pas suivi et produit toujours `hbs/unused-option`.
 Placé à la racine du paquet, il personnalise le comportement.
 
 ```yaml
+# `rhai/shadowed-variable`, `dead-code`, `wrong-api-mode`, `wrong-package-type`,
+# `unused-variable`, `empty-catch` et `context-hook-no-return` ignorent ce fichier :
+# les masquer par une directive inline.
 disable:
-  - rhai/unused-variable
+  - rhai/unused-parameter
   - hbs/unused-helper
 
 override:
@@ -72,7 +75,7 @@ files:
       - rhai/unused-function
   - glob: "scripts/context_*.rhai"
     override:
-      rhai/unused-parameter: info
+      hbs/unused-partial: info
 ```
 
 ## Désactivation inline
@@ -84,7 +87,8 @@ Désactiver une règle sur une seule ligne :
 
 Support du mode block (enable/disable)
 
-Une directive vaut pour toutes les règles. Un constat qui a une ligne est masqué par une
+Une directive vaut pour toute règle portant sur un fichier ou un script inline (ni un
+`package.yaml` illisible ni `package/unexpected-dir`). Un constat qui a une ligne est masqué par une
 directive couvrant cette ligne ; un constat sur un fichier entier (partial, helper ou script
 inutilisé) l'est par une directive n'importe où dans ce fichier. Les constats portent
 `fichier:ligne:colonne` quand la position est connue. Les niveaux sont `info`, `warn` et `error`.

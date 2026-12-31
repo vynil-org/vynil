@@ -40,8 +40,8 @@ References:
     divergent du code aujourd'hui (voir Tasks).
 
 Depends on:
-  ./../linting/ : @LintResultCollector (@new/@add/@extend/@has_errors/@prefix_files/@to_text/
-    @to_json/@to_junit), @LintFinding, @LintLevel (@Info/@Warn/@Error, @Ord = rang
+  ./../linting/ : @LintResultCollector (@new/@add/@extend/@apply_inline_disables/@has_errors/
+    @prefix_files/@to_text/@to_json/@to_junit), @LintFinding, @LintLevel (@Info/@Warn/@Error, @Ord = rang
     d'affichage), @LintConfig::load, @find_option_line_numbers, @hbs_checker::HbsChecker,
     @rhai_checker::RhaiChecker — specs pending.
   @common::vynilpackage::read_package_yaml et le modèle source — chargement du manifeste.
@@ -423,6 +423,12 @@ Scenario: unexpected known directory warns per type
 Scenario: an inline directive silences the finding and the verdict
   Given un package dont la seule erreur est un helper inconnu, désactivé par une directive sur sa
     ligne
+  When @run s'exécute
+  Then il retourne @Ok
+
+Scenario: inline scripts are silenced by their own directives
+  Given un @value_script et un script @Prefly qui portent chacun une erreur désactivée par une
+    directive dans le script lui-même
   When @run s'exécute
   Then il retourne @Ok
 

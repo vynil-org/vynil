@@ -1063,4 +1063,76 @@ mod tests {
             "la directive en ligne doit retirer le finding hbs/unknown-helper et le verdict doit être Ok"
         );
     }
+
+    /// Scenario : inline scripts are silenced by their own directives.
+    #[test]
+    fn inline_scripts_are_silenced_by_their_own_directives() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // value_script et l'exigence Prefly portent chacun un import non résolu
+        // (`rhai/unresolved-import`, niveau Error). Le checker résout ce niveau avec un
+        // ensemble de désactivations vide : seul le closure `apply_inline_disables` de
+        // `run` peut taire ce finding, et pour les identités virtuelles
+        // `package.yaml#value_script` / `package.yaml#prefly(gate)` il ne connaît que le
+        // texte du script inline lui-même (le chemin virtuel n'existe pas sur disque).
+        let write_manifest = |disable_value: bool, disable_prefly: bool| {
+            let value_line = if disable_value {
+                "import \"missing_module\"; // vynil-lint-disable rhai/unresolved-import"
+            } else {
+                "import \"missing_module\";"
+            };
+            let prefly_line = if disable_prefly {
+                "import \"missing_prefly\"; // vynil-lint-disable rhai/unresolved-import"
+            } else {
+                "import \"missing_prefly\";"
+            };
+            std::fs::write(
+                dir.path().join("package.yaml"),
+                format!(
+                    "apiVersion: v1\nkind: VynilPackage\nmetadata:\n  name: inline-script-directives\n  category: test\n  description: Test package for inline script directives\n  type: system\n  features: []\nvalue_script: |\n  {value_line}\nrequirements:\n  - prefly:\n      name: gate\n      script: |\n        {prefly_line}\n"
+                ),
+            )
+            .unwrap();
+        };
+
+        let args = Parameters {
+            package_dir: dir.path().to_path_buf(),
+            config_dir: std::path::PathBuf::from("."),
+            script_dir: None,
+            format: OutputFormat::Text,
+            level: LevelFilter::All,
+            junit_output_filename: None,
+        };
+
+        // Contrôle : sans directive, les deux imports non résolus sont les seules
+        // erreurs du package et le verdict est bloquant.
+        write_manifest(false, false);
+        assert!(
+            run(&args).is_err(),
+            "sans directive, le package doit échouer sur rhai/unresolved-import"
+        );
+
+        // Seule la branche value_script du closure est éprouvée ici : la directive ne
+        // porte que sur value_script, l'erreur du script Prefly tient toujours.
+        write_manifest(true, false);
+        assert!(
+            run(&args).is_err(),
+            "la directive ne portant que sur value_script ne doit pas taire l'erreur du script Prefly"
+        );
+
+        // Et inversement : la directive ne porte que sur le script Prefly, l'erreur de
+        // value_script tient toujours.
+        write_manifest(false, true);
+        assert!(
+            run(&args).is_err(),
+            "la directive ne portant que sur le script Prefly ne doit pas taire l'erreur de value_script"
+        );
+
+        // Chaque script porte sa propre directive : le verdict devient Ok.
+        write_manifest(true, true);
+        assert!(
+            run(&args).is_ok(),
+            "les directives en ligne dans les scripts inline doivent retirer les deux findings et le verdict doit être Ok"
+        );
+    }
 }

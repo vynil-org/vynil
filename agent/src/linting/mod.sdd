@@ -21,7 +21,7 @@ Purpose:
 
 References:
   ./../package/lint.sdd — le driver et consommateur : il appelle @new, @add, @extend,
-    @has_errors, @prefix_files, @to_text, @to_json et @to_junit exactement une fois par
+    @apply_inline_disables, @has_errors, @prefix_files, @to_text, @to_json et @to_junit exactement une fois par
     chemin d'exécution, et délègue à ce fichier le cadrage du rapport (tag de niveau,
     tally, champs JSON) plus l'arithmétique du niveau-filtre ; les valeurs `--level`
     arrivent pré-cartographiées (All → @Info, Warn → @Warn, Error → @Error) par
@@ -51,10 +51,10 @@ Depends on:
 Exposes:
   @LintLevel — enum @pub @Copy avec exactement trois variantes dans cet ordre de déclaration :
     @Info, @Warn, @Error ; derive @Clone, @Debug, @PartialEq, @Eq, @PartialOrd, @Ord ainsi que
-    @Serialize et @Deserialize sans AUCUN attribut rename, donc l'@Ord dérivé classe
+    @Serialize et @Deserialize sans rename (seuls des alias de lecture en minuscules), donc l'@Ord dérivé classe
     @Info < @Warn < @Error (discriminants 0 / 1 / 2 par ordre de déclaration) et serde parle
-    les identifiants verbatim dans les deux sens : `"Info"`, `"Warn"`, `"Error"`,
-    sensible à la casse.
+    les identifiants à l'écriture : `"Info"`, `"Warn"`, `"Error"` ; à la lecture il accepte
+    aussi `info`, `warn`, `error`, et aucune autre casse.
   @Display pour @LintLevel — la variante @Error imprime `ERROR`, @Warn imprime `WARN`,
     @Info imprime `INFO` (majuscules, 4–5 caractères).
   @FromStr pour @LintLevel — type @Err @String ; accepte n'importe quelle casse ASCII des
@@ -71,7 +71,7 @@ Exposes:
   @LintResultCollector — struct @pub avec un seul champ @Vec privé de findings et AUCUN
     accesseur public : les findings bruts ne sortent que par les rendus ci-dessous. @new est
     un @pub @const fn ; @add et @extend ajoutent ; plus @has_errors, @prefix_files,
-    @to_text, @to_json, @to_junit ; l'impl @Default manuelle délègue à @new (même état vide).
+    @to_text, @to_json, @to_junit, @apply_inline_disables ; l'impl @Default manuelle délègue à @new (même état vide).
   @find_section_key_line_numbers prenant @yaml_path et @section — scanner texte @pub
     retournant un @BTreeMap indexé par @String vers @usize.
   @find_option_line_numbers prenant @yaml_path — wrapper @pub fin appelant le scanner avec
@@ -227,7 +227,7 @@ Scenario: le filtre error masque les findings inférieurs mais pas les comptages
 Scenario: le rapport json montre les findings filtrés et le summary non filtré
   Given le même mélange @Error plus @Warn passé dans @to_json avec le filtre @Error
   Then `findings` contient le seul objet @Error — champs `rule`, `"level": "Error"`, `file`,
-    `"line": 1`, `message` — tandis que `summary` lit `{"errors": 1, "warnings": 1}`
+    `"line": 1`, `"column": null`, `message` — tandis que `summary` lit `{"errors": 1, "warnings": 1}`
   Aucun test mappé n'existe.
 
 Scenario: junit file chaque niveau comme échec sous sa catégorie
