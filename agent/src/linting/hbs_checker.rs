@@ -27,6 +27,18 @@ const KNOWN_HBS_ROOTS: &[&str] = &[
 /// Shared empty rule set for lookups on line 0.
 static NO_INLINE_DISABLES: std::sync::LazyLock<HashSet<String>> = std::sync::LazyLock::new(HashSet::new);
 
+/// Position source 1-based du début d'un élément de template : `(ligne, colonne)`,
+/// `None` sur déficit de mapping (le compilateur n'en produit jamais aujourd'hui).
+type TemplatePos = Option<(usize, usize)>;
+
+/// Décompose une [`TemplatePos`] en `(line, column)` prêts pour un [`LintFinding`].
+const fn line_and_column(pos: TemplatePos) -> (Option<usize>, Option<usize>) {
+    match pos {
+        Some((line, column)) => (Some(line), Some(column)),
+        None => (None, None),
+    }
+}
+
 pub struct HbsChecker<'a> {
     package_dir: &'a Path,
     pkg: &'a VynilPackageSource,
@@ -140,11 +152,13 @@ impl<'a> HbsChecker<'a> {
                     self.config
                         .resolve_level("hbs/syntax", file, LintLevel::Error, &HashSet::new())
                 {
+                    let (line, column) = e.pos().map_or((None, None), |(l, c)| (Some(l), Some(c)));
                     findings.push(LintFinding {
                         rule: "hbs/syntax".to_string(),
                         level,
                         file: file.to_path_buf(),
-                        line: None,
+                        line,
+                        column,
                         message: format!("Syntax error: {e}"),
                     });
                 }
@@ -172,6 +186,7 @@ impl<'a> HbsChecker<'a> {
                     level,
                     file: PathBuf::from(&format!("handlebars/helpers/{helper}.rhai")),
                     line: None,
+                    column: None,
                     message: format!("Helper `{helper}` defined but never used"),
                 });
             }
@@ -192,6 +207,7 @@ impl<'a> HbsChecker<'a> {
                     level,
                     file: PathBuf::from(&format!("handlebars/partials/{partial}.hbs")),
                     line: None,
+                    column: None,
                     message: format!("Partial `{partial}` defined but never used"),
                 });
             }
@@ -231,6 +247,7 @@ impl<'a> HbsChecker<'a> {
                         level,
                         file: PathBuf::from("package.yaml"),
                         line,
+                        column: None,
                         message: format!("Option `{key}` defined but never used"),
                     });
                 }
@@ -252,6 +269,7 @@ impl<'a> HbsChecker<'a> {
                             level,
                             file: PathBuf::from("package.yaml"),
                             line,
+                            column: None,
                             message: format!("Option `{leaf_path}` defined but never used"),
                         });
                     }
@@ -287,6 +305,7 @@ impl<'a> HbsChecker<'a> {
                         level,
                         file: PathBuf::from("package.yaml"),
                         line,
+                        column: None,
                         message: format!("Image `{key}` defined but never used"),
                     });
                 }
@@ -321,6 +340,7 @@ impl<'a> HbsChecker<'a> {
                         level,
                         file: PathBuf::from("package.yaml"),
                         line,
+                        column: None,
                         message: format!("Resource `{key}` defined but never used"),
                     });
                 }
@@ -690,18 +710,18 @@ impl<'a> HelperWalker<'a> {
     }
 
     fn walk(&mut self, template: &Template) {
-        Self::walk_template(template, &mut |elem, line| {
-            self.visit_element(elem, line);
+        Self::walk_template(template, &mut |elem, pos| {
+            self.visit_element(elem, pos);
         });
     }
 
     fn walk_template<F>(tpl: &Template, visitor: &mut F)
     where
-        F: FnMut(&TemplateElement, Option<usize>),
+        F: FnMut(&TemplateElement, TemplatePos),
     {
         for (i, elem) in tpl.elements.iter().enumerate() {
-            let line = tpl.mapping.get(i).map(|m| m.0);
-            visitor(elem, line);
+            let pos = tpl.mapping.get(i).map(|m| (m.0, m.1));
+            visitor(elem, pos);
             match elem {
                 TemplateElement::HelperBlock(h) => {
                     if let Some(t) = &h.template {
@@ -721,39 +741,39 @@ impl<'a> HelperWalker<'a> {
         }
     }
 
-    fn visit_element(&mut self, elem: &TemplateElement, line: Option<usize>) {
+    fn visit_element(&mut self, elem: &TemplateElement, pos: TemplatePos) {
         match elem {
             TemplateElement::HelperBlock(h) => {
-                self.check_helper(&h.name, &h.params, line);
-                self.check_image_resource_helper(&h.name, &h.params, line);
-                self.check_path(&h.name, line);
+                self.check_helper(&h.name, &h.params, pos);
+                self.check_image_resource_helper(&h.name, &h.params, pos);
+                self.check_path(&h.name, pos);
                 for param in &h.params {
-                    self.check_values_path(param, line);
-                    self.check_root_var(param, line);
+                    self.check_values_path(param, pos);
+                    self.check_root_var(param, pos);
                 }
             }
             TemplateElement::Expression(e) | TemplateElement::HtmlExpression(e) => {
-                self.check_helper(&e.name, &e.params, line);
-                self.check_values_path(&e.name, line);
+                self.check_helper(&e.name, &e.params, pos);
+                self.check_values_path(&e.name, pos);
                 for param in &e.params {
-                    self.check_values_path(param, line);
-                    self.check_root_var(param, line);
+                    self.check_values_path(param, pos);
+                    self.check_root_var(param, pos);
                 }
-                self.check_image_resource_helper(&e.name, &e.params, line);
-                self.check_path(&e.name, line);
-                self.check_root_var(&e.name, line);
+                self.check_image_resource_helper(&e.name, &e.params, pos);
+                self.check_path(&e.name, pos);
+                self.check_root_var(&e.name, pos);
             }
             TemplateElement::DecoratorBlock(d) => {
-                self.check_helper(&d.name, &d.params, line);
+                self.check_helper(&d.name, &d.params, pos);
             }
             TemplateElement::PartialExpression(d) | TemplateElement::PartialBlock(d) => {
-                self.check_partial(&d.name, line);
+                self.check_partial(&d.name, pos);
             }
             _ => {}
         }
     }
 
-    fn check_helper(&mut self, name: &Parameter, params: &[Parameter], line: Option<usize>) {
+    fn check_helper(&mut self, name: &Parameter, params: &[Parameter], pos: TemplatePos) {
         if let Parameter::Name(helper_name) = name
             && !is_native_hbs_helper(helper_name)
         {
@@ -767,11 +787,13 @@ impl<'a> HelperWalker<'a> {
                     self.inline_disables.get(&0).unwrap_or(&NO_INLINE_DISABLES),
                 )
             {
+                let (line, column) = line_and_column(pos);
                 self.findings.push(LintFinding {
                     rule: "hbs/unknown-helper".to_string(),
                     level,
                     file: self.file.clone(),
                     line,
+                    column,
                     message: format!("Helper `{helper_name}` not found"),
                 });
             }
@@ -780,12 +802,12 @@ impl<'a> HelperWalker<'a> {
         // Check for nested subexpressions
         for param in params {
             if let Parameter::Subexpression(sub) = param {
-                self.visit_element(sub.as_element(), line);
+                self.visit_element(sub.as_element(), pos);
             }
         }
     }
 
-    fn check_values_path(&mut self, param: &Parameter, line: Option<usize>) {
+    fn check_values_path(&mut self, param: &Parameter, pos: TemplatePos) {
         if let Parameter::Path(path) = param
             && let HbsPath::Relative((segs, _)) = path
             && !segs.is_empty()
@@ -821,18 +843,20 @@ impl<'a> HelperWalker<'a> {
                     self.inline_disables.get(&0).unwrap_or(&NO_INLINE_DISABLES),
                 )
             {
+                let (line, column) = line_and_column(pos);
                 self.findings.push(LintFinding {
                     rule: "hbs/unknown-value".to_string(),
                     level,
                     file: self.file.clone(),
                     line,
+                    column,
                     message: format!("Unknown value key `{key}`"),
                 });
             }
         }
     }
 
-    fn check_image_resource_helper(&mut self, name: &Parameter, params: &[Parameter], line: Option<usize>) {
+    fn check_image_resource_helper(&mut self, name: &Parameter, params: &[Parameter], pos: TemplatePos) {
         if let Parameter::Name(helper_name) = name {
             let rule = if helper_name == "image_from_ctx" {
                 Some(("hbs/unknown-image", "images"))
@@ -876,11 +900,13 @@ impl<'a> HelperWalker<'a> {
                         self.inline_disables.get(&0).unwrap_or(&NO_INLINE_DISABLES),
                     )
                 {
+                    let (line, column) = line_and_column(pos);
                     self.findings.push(LintFinding {
                         rule: rule_name.to_string(),
                         level,
                         file: self.file.clone(),
                         line,
+                        column,
                         message: format!("Unknown {} key `{}`", field_name.trim_end_matches('s'), key),
                     });
                 }
@@ -888,7 +914,7 @@ impl<'a> HelperWalker<'a> {
         }
     }
 
-    fn check_path(&mut self, param: &Parameter, line: Option<usize>) {
+    fn check_path(&mut self, param: &Parameter, pos: TemplatePos) {
         if let Parameter::Path(path) = param
             && let HbsPath::Relative((segs, _)) = path
             && !segs.is_empty()
@@ -902,17 +928,19 @@ impl<'a> HelperWalker<'a> {
                 self.inline_disables.get(&0).unwrap_or(&NO_INLINE_DISABLES),
             )
         {
+            let (line, column) = line_and_column(pos);
             self.findings.push(LintFinding {
                 rule: "hbs/wrong-package-type".to_string(),
                 level,
                 file: self.file.clone(),
                 line,
+                column,
                 message: "Accessing `tenant` in a System package is not allowed".to_string(),
             });
         }
     }
 
-    fn check_root_var(&mut self, param: &Parameter, line: Option<usize>) {
+    fn check_root_var(&mut self, param: &Parameter, pos: TemplatePos) {
         if let Parameter::Path(path) = param
             && let HbsPath::Relative((segs, _)) = path
             && segs.len() >= 2
@@ -932,11 +960,13 @@ impl<'a> HelperWalker<'a> {
                     self.inline_disables.get(&0).unwrap_or(&NO_INLINE_DISABLES),
                 )
             {
+                let (line, column) = line_and_column(pos);
                 self.findings.push(LintFinding {
                     rule: "hbs/context-prefix".to_string(),
                     level,
                     file: self.file.clone(),
                     line,
+                    column,
                     message: format!(
                         "Use `{second}` instead of `context.{second}`; the `context.` prefix is not valid in templates",
                     ),
@@ -950,11 +980,13 @@ impl<'a> HelperWalker<'a> {
                 LintLevel::Warn,
                 self.inline_disables.get(&0).unwrap_or(&NO_INLINE_DISABLES),
             ) {
+                let (line, column) = line_and_column(pos);
                 self.findings.push(LintFinding {
                     rule: "hbs/unknown-root-variable".to_string(),
                     level,
                     file: self.file.clone(),
                     line,
+                    column,
                     message: format!(
                         "Unknown root variable `{}` in template path — expected one of: {}",
                         first,
@@ -965,7 +997,7 @@ impl<'a> HelperWalker<'a> {
         }
     }
 
-    fn check_partial(&mut self, name: &Parameter, line: Option<usize>) {
+    fn check_partial(&mut self, name: &Parameter, pos: TemplatePos) {
         let partial_name = match name {
             Parameter::Name(s) => s.clone(),
             Parameter::Literal(v) => v.as_str().unwrap_or("").to_string(),
@@ -984,11 +1016,13 @@ impl<'a> HelperWalker<'a> {
                 self.inline_disables.get(&0).unwrap_or(&NO_INLINE_DISABLES),
             )
         {
+            let (line, column) = line_and_column(pos);
             self.findings.push(LintFinding {
                 rule: "hbs/unknown-partial".to_string(),
                 level,
                 file: self.file.clone(),
                 line,
+                column,
                 message: format!("Partial `{partial_name}` not found"),
             });
         }
@@ -2259,5 +2293,56 @@ mod tests {
                 .any(|f| f.rule == "hbs/unused-option" && f.message.contains("dbo")),
             "dbo should still produce hbs/unused-option"
         );
+    }
+
+    /// Scenario : walker findings carry line and column.
+    ///
+    /// Un `.hbs` dont la deuxième ligne est `  {{nohelper x}}` : le finding
+    /// `hbs/unknown-helper` porte la ligne 2 et la colonne 3 (position source
+    /// 1-based du début de l'élément, via `TemplateMapping`).
+    #[test]
+    fn walker_findings_carry_line_and_column() {
+        let pkg = Box::leak(Box::new(create_dummy_pkg()));
+        let mut checker = make_checker(pkg);
+
+        let source = "première ligne\n  {{nohelper x}}\n";
+        let findings = checker.check_file(Path::new("test.hbs"), source);
+
+        let finding = findings
+            .iter()
+            .find(|f| f.rule == "hbs/unknown-helper")
+            .expect("hbs/unknown-helper attendu pour `{{nohelper x}}`");
+        assert_eq!(
+            finding.line,
+            Some(2),
+            "le finding doit porter la ligne 2, got {finding:?}"
+        );
+        assert_eq!(
+            finding.column,
+            Some(3),
+            "le finding doit porter la colonne 3, got {finding:?}"
+        );
+    }
+
+    /// Bloc « RULE hbs/syntax » : `hbs/syntax` prend sa ligne et sa colonne de
+    /// `TemplateError::pos`, et retombe à `None`/`None` quand l'erreur ne rend
+    /// aucune position.
+    #[test]
+    fn hbs_syntax_finding_carries_line_and_column() {
+        let pkg = Box::leak(Box::new(create_dummy_pkg()));
+        let mut checker = make_checker(pkg);
+
+        let err = common::handlebarshandler::Template::compile("a: 1\n  {{#if}}\n")
+            .expect_err("un bloc `{{#if}}` sans nom ni condition ne compile pas");
+        let (expected_line, expected_column) = err.pos().expect("pos() doit rendre une position");
+
+        let findings = checker.check_file(Path::new("test.hbs"), "a: 1\n  {{#if}}\n");
+        let finding = findings
+            .iter()
+            .find(|f| f.rule == "hbs/syntax")
+            .expect("hbs/syntax attendu");
+        assert_eq!(finding.line, Some(expected_line));
+        assert_eq!(finding.column, Some(expected_column));
+        assert_eq!((expected_line, expected_column), (3, 1));
     }
 }

@@ -51,7 +51,7 @@ pub struct RhaiChecker<'a> {
     entry_scripts: HashSet<PathBuf>,
     imported_scripts: HashSet<String>,
     scripts_with_entry_points: HashSet<String>,
-    defined_functions: Vec<(String, PathBuf)>,
+    defined_functions: Vec<(String, PathBuf, Position)>,
     called_functions: HashSet<String>,
 }
 
@@ -163,11 +163,13 @@ impl<'a> RhaiChecker<'a> {
                     self.config
                         .resolve_level("rhai/syntax", file, LintLevel::Error, &HashSet::new())
                 {
+                    let (line, column) = extract_position(&e);
                     findings.push(LintFinding {
                         rule: "rhai/syntax".to_string(),
                         level,
                         file: file.to_path_buf(),
-                        line: extract_position(&e),
+                        line,
+                        column,
                         message: format!("Syntax error: {e}"),
                     });
                 }
@@ -183,7 +185,7 @@ impl<'a> RhaiChecker<'a> {
         ast.walk(&mut |nodes: &[ASTNode]| {
             if let Some(node) = nodes.last()
                 && let ASTNode::Stmt(stmt) = node
-                && let Stmt::Import(import_data, _) = stmt
+                && let Stmt::Import(import_data, pos) = stmt
             {
                 let (path_expr, _alias) = &**import_data;
                 if let Expr::StringConstant(module_name, _) = path_expr {
@@ -196,11 +198,13 @@ impl<'a> RhaiChecker<'a> {
                             &HashSet::new(),
                         )
                     {
+                        let (line, column) = line_and_column(*pos);
                         findings.push(LintFinding {
                             rule: "rhai/unresolved-import".to_string(),
                             level,
                             file: file.to_path_buf(),
-                            line: None,
+                            line,
+                            column,
                             message: format!("Cannot resolve import \"{module_name}\""),
                         });
                     }
@@ -239,7 +243,8 @@ impl<'a> RhaiChecker<'a> {
         for fn_def in ast.iter_fn_def() {
             let name = fn_def.name.to_string();
             if !name.starts_with("anon$") {
-                self.defined_functions.push((name, file.to_path_buf()));
+                self.defined_functions
+                    .push((name, file.to_path_buf(), fn_def.body.position()));
             }
         }
 
@@ -277,13 +282,14 @@ impl<'a> RhaiChecker<'a> {
                     level,
                     file: script_path.clone(),
                     line: None,
+                    column: None,
                     message: format!("Script `{file_stem}` defined but never imported"),
                 });
             }
         }
 
         // Check unused-function
-        for (func_name, func_file) in &self.defined_functions {
+        for (func_name, func_file, func_body) in &self.defined_functions {
             if !self.called_functions.contains(func_name)
                 && !ENTRY_POINT_FUNCTIONS.contains(&func_name.as_str())
                 && let Some(level) = self.config.resolve_level(
@@ -293,11 +299,13 @@ impl<'a> RhaiChecker<'a> {
                     &HashSet::new(),
                 )
             {
+                let (line, column) = line_and_column(*func_body);
                 findings.push(LintFinding {
                     rule: "rhai/unused-function".to_string(),
                     level,
                     file: func_file.clone(),
-                    line: None,
+                    line,
+                    column,
                     message: format!("Function `{func_name}` defined but never called"),
                 });
             }
@@ -310,11 +318,12 @@ impl<'a> RhaiChecker<'a> {
 /// Recursively collects variable names used in an expression.
 /// Unlike `ast.walk()`, this correctly descends into method call arguments
 /// (rhai 1.20.0 `ast.walk()` skips them).
-fn collect_used_vars_expr(expr: &Expr, vars: &mut HashSet<String>) {
+fn collect_used_vars_expr(expr: &Expr, vars: &mut HashMap<String, Position>) {
     match expr {
-        Expr::Variable(var_data, _, _) => {
+        Expr::Variable(var_data, _, pos) => {
             let (_, name, _, _) = &**var_data;
-            vars.insert(name.to_string());
+            // La première référence gagne : c'est elle que porte le finding.
+            vars.entry(name.to_string()).or_insert(*pos);
         }
         Expr::Dot(data, _, _) | Expr::Index(data, _, _) => {
             collect_used_vars_expr(&data.lhs, vars);
@@ -356,13 +365,13 @@ fn collect_used_vars_expr(expr: &Expr, vars: &mut HashSet<String>) {
     }
 }
 
-fn collect_used_vars_stmts(stmts: &[Stmt], vars: &mut HashSet<String>) {
+fn collect_used_vars_stmts(stmts: &[Stmt], vars: &mut HashMap<String, Position>) {
     for stmt in stmts {
         collect_used_vars_stmt(stmt, vars);
     }
 }
 
-fn collect_used_vars_stmt(stmt: &Stmt, vars: &mut HashSet<String>) {
+fn collect_used_vars_stmt(stmt: &Stmt, vars: &mut HashMap<String, Position>) {
     match stmt {
         Stmt::Var(var_data, _, _) => {
             let (_, init, _) = &**var_data;
@@ -420,11 +429,13 @@ fn check_shadowing_scoped(
                 let name = ident.name.to_string();
                 if !name.starts_with('_') {
                     if scope_stack.iter().any(|s| s.contains(&name)) {
+                        let (line, column) = line_and_column(*pos);
                         findings.push(LintFinding {
                             rule: "rhai/shadowed-variable".to_string(),
                             level: LintLevel::Warn,
                             file: file.to_path_buf(),
-                            line: Some(pos.line().unwrap_or(0)),
+                            line,
+                            column,
                             message: format!("Variable `{name}` shadows a previous declaration"),
                         });
                     }
@@ -473,12 +484,14 @@ fn check_dead_code(ast: &AST, file: &Path) -> Vec<LintFinding> {
 fn check_statements_for_dead_code(statements: &[Stmt], file: &Path, findings: &mut Vec<LintFinding>) {
     for (idx, stmt) in statements.iter().enumerate() {
         if matches!(stmt, Stmt::Return(..) | Stmt::BreakLoop(..)) {
-            for _dead_idx in idx.saturating_add(1)..statements.len() {
+            for dead_stmt in statements.iter().skip(idx.saturating_add(1)) {
+                let (line, column) = line_and_column(dead_stmt.position());
                 findings.push(LintFinding {
                     rule: "rhai/dead-code".to_string(),
                     level: LintLevel::Warn,
                     file: file.to_path_buf(),
-                    line: None,
+                    line,
+                    column,
                     message: "Unreachable code after return or break".to_string(),
                 });
             }
@@ -566,24 +579,26 @@ fn check_undefined_variables(
             .collect();
         collect_declared_vars_stmts(fn_def.body.statements(), &mut known);
 
-        let mut refs = HashSet::new();
+        let mut refs: HashMap<String, Position> = HashMap::new();
         collect_used_vars_stmts(fn_def.body.statements(), &mut refs);
 
-        let mut flagged: Vec<String> = refs
+        let mut flagged: Vec<(String, Position)> = refs
             .into_iter()
-            .filter(|name| !known.contains(name) && !name.starts_with('_'))
+            .filter(|(name, _)| !known.contains(name) && !name.starts_with('_'))
             .collect();
-        flagged.sort();
+        flagged.sort_by(|a, b| a.0.cmp(&b.0));
 
-        for name in flagged {
+        for (name, pos) in flagged {
             if let Some(level) =
                 config.resolve_level("rhai/undefined-variable", file, LintLevel::Error, &file_disabled)
             {
+                let (line, column) = line_and_column(pos);
                 findings.push(LintFinding {
                     rule: "rhai/undefined-variable".to_string(),
                     level,
                     file: file.to_path_buf(),
-                    line: None,
+                    line,
+                    column,
                     message: format!("Variable `{name}` is used but never declared"),
                 });
             }
@@ -606,14 +621,16 @@ fn check_empty_catch(
     ast.walk(&mut |nodes: &[ASTNode]| {
         if let Some(ASTNode::Stmt(Stmt::TryCatch(data, pos))) = nodes.last() {
             if data.branch.statements().is_empty() {
-                let line = pos.line().unwrap_or(0);
-                let disabled = empty_catch_disabled(line, data.branch.end_position(), inline_disables);
+                let (line, column) = line_and_column(*pos);
+                let disabled =
+                    empty_catch_disabled(line.unwrap_or(0), data.branch.end_position(), inline_disables);
                 if !disabled {
                     findings.push(LintFinding {
                         rule: "rhai/empty-catch".to_string(),
                         level: LintLevel::Warn,
                         file: file.to_path_buf(),
-                        line: Some(line),
+                        line,
+                        column,
                         message: "Empty catch block silently ignores errors".to_string(),
                     });
                 }
@@ -653,14 +670,16 @@ fn check_stmts_for_empty_catch(
         match stmt {
             Stmt::TryCatch(data, pos) => {
                 if data.branch.statements().is_empty() {
-                    let line = pos.line().unwrap_or(0);
-                    let disabled = empty_catch_disabled(line, data.branch.end_position(), inline_disables);
+                    let (line, column) = line_and_column(*pos);
+                    let disabled =
+                        empty_catch_disabled(line.unwrap_or(0), data.branch.end_position(), inline_disables);
                     if !disabled {
                         findings.push(LintFinding {
                             rule: "rhai/empty-catch".to_string(),
                             level: LintLevel::Warn,
                             file: file.to_path_buf(),
-                            line: Some(line),
+                            line,
+                            column,
                             message: "Empty catch block silently ignores errors".to_string(),
                         });
                     }
@@ -691,8 +710,14 @@ fn check_stmts_for_empty_catch(
     }
 }
 
-const fn extract_position(e: &ParseError) -> Option<usize> {
-    e.position().line()
+const fn extract_position(e: &ParseError) -> (Option<usize>, Option<usize>) {
+    (e.position().line(), e.position().position())
+}
+
+/// `(line, column)` 1-based d'une position Rhai ; une position absente donne `None`
+/// aux deux, une colonne absente (début de ligne) ne donne que la ligne.
+const fn line_and_column(pos: Position) -> (Option<usize>, Option<usize>) {
+    (pos.line(), pos.position())
 }
 
 fn check_unused_variables(
@@ -701,14 +726,14 @@ fn check_unused_variables(
     inline_disables: &HashMap<usize, HashSet<String>>,
 ) -> Vec<LintFinding> {
     let mut findings = Vec::new();
-    let mut declarations: Vec<(String, usize)> = Vec::new();
-    let mut used: HashSet<String> = HashSet::new();
+    let mut declarations: Vec<(String, Position)> = Vec::new();
+    let mut used: HashMap<String, Position> = HashMap::new();
 
     // Collect variable declarations
     ast.walk(&mut |nodes: &[ASTNode]| {
         if let Some(ASTNode::Stmt(Stmt::Var(var_data, _, pos))) = nodes.last() {
             let (ident, _, _) = &**var_data;
-            declarations.push((ident.name.to_string(), pos.line().unwrap_or(0)));
+            declarations.push((ident.name.to_string(), *pos));
         }
         true
     });
@@ -737,17 +762,21 @@ fn check_unused_variables(
     }
 
     // Check for unused variables
-    for (name, line) in declarations {
-        if !name.starts_with('_') && !used.contains(&name) {
-            let disabled = inline_disables
-                .get(&line)
-                .is_some_and(|rules| rules.contains("rhai/unused-variable"));
+    for (name, pos) in declarations {
+        if !name.starts_with('_') && !used.contains_key(&name) {
+            let (line, column) = line_and_column(pos);
+            let disabled = line.is_some_and(|l| {
+                inline_disables
+                    .get(&l)
+                    .is_some_and(|rules| rules.contains("rhai/unused-variable"))
+            });
             if !disabled {
                 findings.push(LintFinding {
                     rule: "rhai/unused-variable".to_string(),
                     level: LintLevel::Warn,
                     file: file.to_path_buf(),
-                    line: Some(line),
+                    line,
+                    column,
                     message: format!("Variable `{name}` is declared but never used"),
                 });
             }
@@ -772,14 +801,14 @@ fn check_unused_parameters(
     let mut findings = Vec::new();
 
     for fn_def in ast.iter_fn_def() {
-        let mut used_params: HashSet<String> = HashSet::new();
+        let mut used_params: HashMap<String, Position> = HashMap::new();
         collect_used_vars_stmts(fn_def.body.statements(), &mut used_params);
 
-        let fn_line = fn_def.body.position().line();
+        let (fn_line, fn_column) = line_and_column(fn_def.body.position());
         for param_name in &fn_def.params {
             let param_str = param_name.to_string();
             if !param_str.starts_with('_')
-                && !used_params.contains(&param_str)
+                && !used_params.contains_key(&param_str)
                 && let Some(level) =
                     config.resolve_level("rhai/unused-parameter", file, LintLevel::Warn, &file_disabled)
             {
@@ -788,6 +817,7 @@ fn check_unused_parameters(
                     level,
                     file: file.to_path_buf(),
                     line: fn_line,
+                    column: fn_column,
                     message: format!(
                         "Parameter `{}` in function `{}` is never used",
                         param_str, fn_def.name
@@ -817,18 +847,20 @@ fn check_wrong_api_mode(file: &Path, ast: &AST) -> Vec<LintFinding> {
     }
 
     ast.walk(&mut |nodes: &[ASTNode]| {
-        if let Some(ASTNode::Expr(Expr::FnCall(fn_call, _))) = nodes.last() {
+        if let Some(ASTNode::Expr(Expr::FnCall(fn_call, pos))) = nodes.last() {
             let fn_name = if is_k8s_module_resource(fn_call) {
                 "k8s::resource".to_string()
             } else {
                 fn_call.name.to_string()
             };
             if fn_name == "k8s::resource" || FULL_ONLY_FUNCTIONS.contains(&fn_name.as_str()) {
+                let (line, column) = line_and_column(*pos);
                 findings.push(LintFinding {
                     rule: "rhai/wrong-api-mode".to_string(),
                     level: LintLevel::Warn,
                     file: file.to_path_buf(),
-                    line: None,
+                    line,
+                    column,
                     message: format!("Function `{fn_name}` is not available in core mode scripts"),
                 });
             }
@@ -869,11 +901,13 @@ fn check_wrong_package_type(ast: &AST, file: &Path, pkg: &VynilPackageSource) ->
                 Expr::Variable(var_data, _, pos) => {
                     let (_, name, _, _) = &**var_data;
                     if *name == "tenant" {
+                        let (line, column) = line_and_column(*pos);
                         findings.push(LintFinding {
                             rule: "rhai/wrong-package-type".to_string(),
                             level: LintLevel::Warn,
                             file: file.to_path_buf(),
-                            line: pos.line(),
+                            line,
+                            column,
                             message: "System packages cannot access tenant context".to_string(),
                         });
                     }
@@ -888,11 +922,13 @@ fn check_wrong_package_type(ast: &AST, file: &Path, pkg: &VynilPackageSource) ->
                             if let Some(prop) = first_property_in_dot_chain(&data.rhs)
                                 && (prop == "namespace" || prop == "tenant")
                             {
+                                let (line, column) = line_and_column(data.rhs.position());
                                 findings.push(LintFinding {
                                     rule: "rhai/wrong-package-type".to_string(),
                                     level: LintLevel::Warn,
                                     file: file.to_path_buf(),
-                                    line: data.rhs.position().line(),
+                                    line,
+                                    column,
                                     message: format!(
                                         "System packages cannot access context.{prop} (not available for type:system)",
                                     ),
@@ -940,6 +976,7 @@ fn check_context_hook_no_return(ast: &AST, file: &Path) -> Vec<LintFinding> {
             level: LintLevel::Error,
             file: file.to_path_buf(),
             line: None,
+            column: None,
             message: "Context hook must return the context".to_string(),
         });
     }
@@ -1024,7 +1061,7 @@ fn check_prefer_module(
                 .iter()
                 .find(|(bare, _)| *bare == fn_call.name.as_str())
         {
-            let line = pos.line();
+            let (line, column) = line_and_column(*pos);
             let disabled = line
                 .and_then(|l| inline_disables.get(&l))
                 .cloned()
@@ -1036,6 +1073,7 @@ fn check_prefer_module(
                     level,
                     file: file.to_path_buf(),
                     line,
+                    column,
                     message: format!("`{bare}(...)` is called by its global name; use `{qualified}(...)`"),
                 });
             }
@@ -1067,7 +1105,7 @@ fn check_k8s_resource_plural(
                 .iter()
                 .find(|(plural, _)| *plural == kind.as_str())
         {
-            let line = pos.line();
+            let (line, column) = line_and_column(*pos);
             let disabled = line
                 .and_then(|l| inline_disables.get(&l))
                 .cloned()
@@ -1085,6 +1123,7 @@ fn check_k8s_resource_plural(
                     level,
                     file: file.to_path_buf(),
                     line,
+                    column,
                     message: format!(
                         "`{spelling}(\"{kind}\", ...)` uses plural kind; use \"{singular}\" instead"
                     ),
@@ -2292,6 +2331,78 @@ requirements:
         assert!(
             !findings.iter().any(|f| f.rule == "rhai/wrong-package-type"),
             "context.cluster is valid in system packages, should not warn"
+        );
+    }
+
+    /// Colonne 1-based (en caractères) du premier `token` de la `line` (1-based) de `source`.
+    fn column_of(source: &str, line: usize, token: &str) -> usize {
+        let text = source.lines().nth(line - 1).expect("la ligne doit exister");
+        text.find(token).expect("le token doit être sur la ligne") + 1
+    }
+
+    /// Scenario : rhai findings carry line and column.
+    ///
+    /// Une source avec, sur des lignes distinctes et indentées, un `import` non
+    /// résolu, une référence à une variable non déclarée et un `return` suivi
+    /// d'une instruction : `rhai/unresolved-import`, `rhai/undefined-variable`
+    /// et `rhai/dead-code` portent la ligne et la colonne 1-based de l'élément
+    /// fautif.
+    #[test]
+    fn rhai_findings_carry_line_and_column() {
+        let base_dir = get_fixture_dir("rhai-checks");
+        let pkg = read_package_yaml(&base_dir.join("package.yaml")).expect("Failed to load package");
+        let config = LintConfig::default();
+        let mut checker = RhaiChecker::new(&base_dir, &base_dir, None, &pkg, &config);
+
+        let source = "\
+// commentaire
+    import \"nonexistent_mod\" as m;
+fn helper() {
+    let z = undefined_ref;
+}
+return;
+    let dead_stmt = 1;
+";
+
+        let findings = checker.check_file(&PathBuf::from("scripts/test.rhai"), source);
+
+        let import = findings
+            .iter()
+            .find(|f| f.rule == "rhai/unresolved-import")
+            .expect("rhai/unresolved-import attendu");
+        assert_eq!(import.line, Some(2), "import : ligne 2 attendue, got {import:?}");
+        assert_eq!(
+            import.column,
+            Some(column_of(source, 2, "import")),
+            "import : colonne de l'instruction `import` attendue, got {import:?}"
+        );
+
+        let undefined = findings
+            .iter()
+            .find(|f| f.rule == "rhai/undefined-variable")
+            .expect("rhai/undefined-variable attendu");
+        assert_eq!(
+            undefined.line,
+            Some(4),
+            "undefined-variable : ligne 4 attendue, got {undefined:?}"
+        );
+        assert_eq!(
+            undefined.column,
+            Some(column_of(source, 4, "undefined_ref")),
+            "undefined-variable : colonne de la première référence attendue, got {undefined:?}"
+        );
+
+        let dead = findings
+            .iter()
+            .find(|f| f.rule == "rhai/dead-code")
+            .expect("rhai/dead-code attendu");
+        // L'instruction morte (`let dead_stmt = 1;`) est la ligne 7 ; le `return`
+        // qui la rend morte est la ligne 6. La règle vise l'instruction morte.
+        assert_eq!(dead.line, Some(7), "dead-code : ligne 7 attendue, got {dead:?}");
+        assert_eq!(
+            dead.column,
+            Some(column_of(source, 7, "let")),
+            "dead-code : colonne de l'instruction morte attendue, got {dead:?}"
         );
     }
 }

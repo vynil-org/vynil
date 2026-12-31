@@ -120,6 +120,7 @@ fn check_unexpected_dirs(
                         level: crate::linting::LintLevel::Warn,
                         file: PathBuf::from(dir_name),
                         line: None,
+                        column: None,
                         message: format!(
                             "Directory '{}' is not expected for {:?} packages",
                             dir_name, package.metadata.usage
@@ -209,6 +210,35 @@ fn run_rhai_checks(
     Ok(())
 }
 
+/// Le finding `package/invalid-manifest` du gate de parse : la position vient d'une
+/// redésérialisation du texte du manifeste par la même voie que `read_package_yaml`,
+/// seule façon de retrouver le `Location` que `serde_yaml::Error` porte (l'erreur
+/// remontée par `read_package_yaml` est déjà aplatie en chaîne).
+fn invalid_manifest_finding(
+    manifest_path: &std::path::Path,
+    error: &common::Error,
+) -> crate::linting::LintFinding {
+    let (line, column) = std::fs::read_to_string(manifest_path)
+        .ok()
+        .and_then(|text| {
+            let result: Result<VynilPackageSource, serde_yaml::Error> =
+                serde_yaml::with::singleton_map_recursive::deserialize(serde_yaml::Deserializer::from_str(
+                    &text,
+                ));
+            result.err().and_then(|e| e.location())
+        })
+        .map_or((None, None), |loc| (Some(loc.line()), Some(loc.column())));
+
+    crate::linting::LintFinding {
+        rule: "package/invalid-manifest".to_string(),
+        level: crate::linting::LintLevel::Error,
+        file: PathBuf::from("package.yaml"),
+        line,
+        column,
+        message: format!("Failed to parse package.yaml: {error}"),
+    }
+}
+
 pub fn run(args: &Parameters) -> Result<()> {
     let mut collector = crate::linting::LintResultCollector::new();
     let _config = crate::linting::LintConfig::load(&args.package_dir);
@@ -221,6 +251,7 @@ pub fn run(args: &Parameters) -> Result<()> {
             level: crate::linting::LintLevel::Error,
             file: PathBuf::from("package.yaml"),
             line: None,
+            column: None,
             message: "package.yaml is missing".to_string(),
         });
         collector.prefix_files(&args.package_dir);
@@ -232,13 +263,7 @@ pub fn run(args: &Parameters) -> Result<()> {
     let package = match read_package_yaml(&manifest_path) {
         Ok(pkg) => pkg,
         Err(e) => {
-            collector.add(crate::linting::LintFinding {
-                rule: "package/invalid-manifest".to_string(),
-                level: crate::linting::LintLevel::Error,
-                file: PathBuf::from("package.yaml"),
-                line: None,
-                message: format!("Failed to parse package.yaml: {e}"),
-            });
+            collector.add(invalid_manifest_finding(&manifest_path, &e));
             collector.prefix_files(&args.package_dir);
             let level_filter = level_filter_to_lint_level(&args.level);
             println!("{}", format_output(&collector, &args.format, level_filter));
@@ -310,6 +335,7 @@ fn check_manifest_fields(
             level: crate::linting::LintLevel::Error,
             file: manifest.clone(),
             line: None,
+            column: None,
             message: format!("Missing required field: {field}"),
         });
     }
@@ -388,6 +414,7 @@ fn check_prerelease_versions(
             level: crate::linting::LintLevel::Warn,
             file: manifest.clone(),
             line: find_line_with_key(manifest_path, "app_version"),
+            column: None,
             message: format!("app_version '{app_version}' contains a pre-release marker (alpha/beta/rc)"),
         });
     }
@@ -401,6 +428,7 @@ fn check_prerelease_versions(
                     level: crate::linting::LintLevel::Warn,
                     file: manifest.clone(),
                     line: find_image_tag_line(manifest_path, name),
+                    column: None,
                     message: format!(
                         "Image '{name}' tag '{tag}' contains a pre-release marker (alpha/beta/rc)"
                     ),
@@ -426,6 +454,7 @@ fn check_options(
                 level: crate::linting::LintLevel::Error,
                 file: manifest.clone(),
                 line,
+                column: None,
                 message: format!("Option '{key}': must be an OpenAPI schema object, got scalar value"),
             });
             continue;
@@ -437,6 +466,7 @@ fn check_options(
                 level: crate::linting::LintLevel::Error,
                 file: manifest.clone(),
                 line,
+                column: None,
                 message: format!("Option '{key}': invalid OpenAPI schema: {e}"),
             });
             continue;
@@ -455,6 +485,7 @@ fn check_options(
                 level: crate::linting::LintLevel::Error,
                 file: manifest.clone(),
                 line,
+                column: None,
                 message: format!("Option '{key}': missing 'type' field in OpenAPI schema"),
             });
         }
@@ -464,6 +495,7 @@ fn check_options(
                 level: crate::linting::LintLevel::Info,
                 file: manifest.clone(),
                 line,
+                column: None,
                 message: format!("Option '{key}': no description provided"),
             });
         }
@@ -473,6 +505,7 @@ fn check_options(
                 level: crate::linting::LintLevel::Warn,
                 file: manifest.clone(),
                 line,
+                column: None,
                 message: format!(
                     "Option '{key}': nested 'properties' sub-schema is not supported for type:object; use a flat 'default:' map at the option root instead"
                 ),
@@ -933,5 +966,30 @@ mod tests {
         let mut collector = crate::linting::LintResultCollector::new();
         check_options(&package, std::path::Path::new(""), &mut collector);
         assert!(!collector.has_errors());
+    }
+
+    #[test]
+    fn a_manifest_syntax_error_is_located() {
+        let dir = tempfile::tempdir().unwrap();
+        let manifest = dir.path().join("package.yaml");
+        // La tabulation de la ligne 3 casse la syntaxe YAML (libyaml : « found a
+        // tab character that violates indentation ») ; serde_yaml la localise en
+        // ligne 3, et le finding doit porter cette ligne et une colonne.
+        std::fs::write(&manifest, "apiVersion: v1\nkind: Package\n\tmetadata: x\n").unwrap();
+
+        let error = common::vynilpackage::read_package_yaml(&manifest)
+            .expect_err("le YAML ci-dessus doit être invalide");
+
+        let finding = invalid_manifest_finding(&manifest, &error);
+        assert_eq!(finding.rule, "package/invalid-manifest");
+        assert_eq!(
+            finding.line,
+            Some(3),
+            "le finding doit porter la ligne de la casse (ligne 3) : {finding:?}"
+        );
+        assert!(
+            finding.column.is_some(),
+            "le finding doit porter une colonne : {finding:?}"
+        );
     }
 }

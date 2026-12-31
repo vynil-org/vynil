@@ -44,6 +44,7 @@ pub struct LintFinding {
     pub level: LintLevel,
     pub file: PathBuf,
     pub line: Option<usize>,
+    pub column: Option<usize>,
     pub message: String,
 }
 
@@ -82,9 +83,10 @@ impl LintResultCollector {
 
         for finding in filtered {
             let file_str = finding.file.display().to_string();
-            let location = match finding.line {
-                Some(l) => format!("{file_str}:{l}"),
-                None => file_str,
+            let location = match (finding.line, finding.column) {
+                (Some(l), Some(c)) => format!("{file_str}:{l}:{c}"),
+                (Some(l), None) => format!("{file_str}:{l}"),
+                (None, _) => file_str,
             };
 
             let _ = writeln!(out, "[{:<5}] {}  {}", finding.level, finding.rule, location);
@@ -247,6 +249,7 @@ mod tests {
             level: LintLevel::Error,
             file: PathBuf::from("test.txt"),
             line: Some(1),
+            column: None,
             message: "Test error".to_string(),
         });
         assert!(collector.has_errors());
@@ -260,6 +263,7 @@ mod tests {
             level: LintLevel::Error,
             file: PathBuf::from("test.txt"),
             line: Some(1),
+            column: None,
             message: "Error message".to_string(),
         });
         collector.add(LintFinding {
@@ -267,12 +271,66 @@ mod tests {
             level: LintLevel::Warn,
             file: PathBuf::from("test.txt"),
             line: Some(2),
+            column: None,
             message: "Warn message".to_string(),
         });
 
         let text = collector.to_text(LintLevel::Error);
         assert!(text.contains("test/error"));
         assert!(!text.contains("test/warn"));
+    }
+
+    /// Scenario : la colonne complète la localisation.
+    #[test]
+    fn la_colonne_complete_la_localisation() {
+        let mut with_column = LintResultCollector::new();
+        with_column.add(LintFinding {
+            rule: "hbs/unknown-helper".to_string(),
+            level: LintLevel::Error,
+            file: PathBuf::from("a.hbs"),
+            line: Some(2),
+            column: Some(3),
+            message: "Helper `nohelper` not found".to_string(),
+        });
+
+        let text = with_column.to_text(LintLevel::Info);
+        assert!(
+            text.contains("a.hbs:2:3"),
+            "text report must show file:line:column, got:\n{text}"
+        );
+
+        let json = with_column.to_json(LintLevel::Info);
+        assert!(
+            json.contains("\"column\": 3"),
+            "json report must carry \"column\": 3, got:\n{json}"
+        );
+
+        // Sans colonne : `file:line` au texte, `"column": null` au JSON.
+        let mut without_column = LintResultCollector::new();
+        without_column.add(LintFinding {
+            rule: "hbs/unknown-helper".to_string(),
+            level: LintLevel::Error,
+            file: PathBuf::from("a.hbs"),
+            line: Some(2),
+            column: None,
+            message: "Helper `nohelper` not found".to_string(),
+        });
+
+        let text = without_column.to_text(LintLevel::Info);
+        assert!(
+            text.contains("a.hbs:2\n") || text.contains("a.hbs:2 "),
+            "text report must show file:line only, got:\n{text}"
+        );
+        assert!(
+            !text.contains("a.hbs:2:"),
+            "text report must not append a column when it is unknown, got:\n{text}"
+        );
+
+        let json = without_column.to_json(LintLevel::Info);
+        assert!(
+            json.contains("\"column\": null"),
+            "json report must carry \"column\": null, got:\n{json}"
+        );
     }
 
     #[test]
@@ -283,6 +341,7 @@ mod tests {
             level: LintLevel::Error,
             file: PathBuf::from("test.hbs"),
             line: Some(1),
+            column: None,
             message: "HBS error".to_string(),
         });
         collector.add(LintFinding {
@@ -290,6 +349,7 @@ mod tests {
             level: LintLevel::Error,
             file: PathBuf::from("test.rhai"),
             line: Some(1),
+            column: None,
             message: "Rhai error".to_string(),
         });
 
