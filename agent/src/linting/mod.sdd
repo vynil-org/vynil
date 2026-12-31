@@ -66,7 +66,8 @@ Exposes:
     autant que ce fichier s'en soucie, pas de registre ici), @level de type @LintLevel,
     @file de type @path::PathBuf (chemin réel ou virtuel tel que produit), @line de type
     @Option encapsulant @usize (`@None` toléré ; valeurs `Some` en base 1 par convention
-    du localisateur), @message de type @String. Pas d'@Ord — les findings ne trient jamais.
+    du localisateur), @column de type @Option encapsulant @usize (base 1, comptée en caractères ;
+    `Some` seulement quand @line est `Some`), @message de type @String. Pas d'@Ord — les findings ne trient jamais.
   @LintResultCollector — struct @pub avec un seul champ @Vec privé de findings et AUCUN
     accesseur public : les findings bruts ne sortent que par les rendus ci-dessous. @new est
     un @pub @const fn ; @add et @extend ajoutent ; plus @has_errors, @prefix_files,
@@ -143,7 +144,7 @@ Must:
   # Cadrage texte (@to_text) — le rendu que le driver délègue ici
   Par finding AFFICHÉ, trois lignes : `[`, la chaîne @Display du niveau à largeur minimale 5
     alignée à gauche, `] `, la règle, exactement deux espaces, puis `file:line` (`file` seul
-    quand @None), newline ; puis exactement huit espaces plus le message brut, newline ; puis
+    quand @None ; `file:line:column` quand les deux sont connus), newline ; puis exactement huit espaces plus le message brut, newline ; puis
     une ligne vide. Les tags s'impriment donc `[ERROR]`, `[WARN ]` et `[INFO ]`.
   Le pied de page s'imprime toujours, même sur zéro finding affiché : `Résultat : N erreurS,
     M warning` où S est `s` ssi N n'est pas 1, et le mot `warning` ne se pluralise jamais ;
@@ -153,7 +154,7 @@ Must:
   Un objet pretty-printed avec exactement deux clés de premier niveau : `findings`, le
     tableau des findings AFFICHÉS dans l'ordre d'insertion, chaque objet portant les champs
     @LintFinding dans l'ordre de déclaration — `rule`, `level` (chaîne `"Info"`, `"Warn"` ou
-    `"Error"`), `file`, `line` (entier positif ou `null`), `message` — et `summary`, l'objet
+    `"Error"`), `file`, `line` (entier positif ou `null`), `column` (entier positif ou `null`), `message` — et `summary`, l'objet
     `{"errors": N, "warnings": M}` compté sur l'ensemble COMPLET (mêmes sémantiques non
     filtrées que le pied de page texte ; @Info non compté).
   # Agrégat JUnit (@to_junit)
@@ -164,6 +165,20 @@ Must:
     s'émettent en ordre lexicographique, et les cas d'une suite gardent l'ordre d'insertion ;
     le nom du cas est la règle complète (duplicates permis), @Duration::seconds(0) toujours,
     la chaîne de type d'échec est `lint`, et le contenu d'échec est @message.
+  # Directives en ligne (@apply_inline_disables) — LE point unique d'application
+  `pub fn apply_inline_disables(&mut self, source_of: impl Fn(&Path) -> Option<String>)` retire
+    du collecteur les findings qu'une directive `vynil-lint-disable` désigne, quelle que soit la
+    règle et que le checker producteur ait ou non consulté la carte des directives.
+  @source_of reçoit @file tel que stocké (avant @prefix_files) et rend le texte dans lequel
+    chercher ; @None garde le finding. Le texte passe par @parse_inline_disables.
+  Finding avec @line `Some(l)` : retiré ssi l'ensemble de la ligne `l` contient sa règle.
+  Finding avec @line @None (il vise le fichier entier) : retiré ssi l'ensemble d'AU MOINS UNE
+    ligne du fichier contient sa règle — une directive seule sur la dernière ligne, qui ne
+    couvre rien, ne compte pas.
+  Aucun niveau n'est modifié et l'ordre des findings restants est conservé.
+  # Valeurs de niveau acceptées en désérialisation
+  @LintLevel accepte `Info`/`info`, `Warn`/`warn`, `Error`/`error` (@serde alias) ; la
+    sérialisation reste `"Info"`, `"Warn"`, `"Error"`.
   # Rebasing de chemins (@prefix_files)
   Un finding dont @file est relatif selon @is_relative est réécrit en `base.join(file)` ;
     les absolus passent intouchés ; la réécriture est uniforme sur les fichiers réels et les
@@ -184,11 +199,6 @@ Must:
     via @saturating_add. @find_option_line_numbers est exactement ceci contre la section
     `options` ; les consommateurs in-crate sont @check_options du driver et le rapport
     d'option inutilisée de ./hbs_checker.rs (clé absente là-bas = finding à ligne @None).
-  Couture ./config.rs figée ici : les valeurs de niveau `override_` dans `.vynil-lint.yaml`
-    doivent s'écrire `Info`, `Warn`, `Error`, car @LintLevel n'a pas de rename serde, donc un
-    niveau en minuscules dans le YAML REJETTE le FICHIER entier vers les défauts via la voie
-    de chargement ./config.rs — tandis que @Display imprime des mots en majuscules et @FromStr
-    accepte n'importe quelle casse des mots en minuscules : deux régimes de casse sur un champ (Tasks).
 
 Scenario: le collecteur vide n'imprime que le décompte
   Given @LintResultCollector::new
@@ -246,6 +256,30 @@ Scenario: le scan de lignes options lit la structure, jamais la sémantique YAML
   But Given un chemin illisible — la carte est vide, sans signal.
   Aucun test mappé n'existe.
 
+Scenario: une directive en ligne retire un finding quelle que soit sa règle
+  Given un finding `hbs/unknown-helper` à la ligne 2 et une source dont la ligne 2 porte
+    `{{!-- vynil-lint-disable hbs/unknown-helper --}}`
+  When @apply_inline_disables tourne
+  Then le finding disparaît et @has_errors répond `false`
+  But une directive d'une autre règle, ou sur une autre ligne, ou @source_of rendant @None,
+    laisse le finding
+
+Scenario: un finding sans ligne est retiré par une directive n'importe où dans son fichier
+  Given un finding `hbs/unused-partial` sans ligne et une source dont le bloc
+    `{{!-- vynil-lint-disable hbs/unused-partial --}}` précède au moins une ligne
+  When @apply_inline_disables tourne
+  Then le finding disparaît
+
+Scenario: la colonne complète la localisation
+  Given un finding à la ligne 2 colonne 3 sur `a.hbs`
+  When @to_text et @to_json tournent
+  Then le texte montre `a.hbs:2:3` et le JSON porte `"column": 3`
+  But sans colonne le texte montre `a.hbs:2` et le JSON `"column": null`
+
+Scenario: les niveaux en minuscules sont acceptés
+  Given les scalaires YAML `error`, `warn`, `info` et `Error`
+  Then chacun désérialise vers la variante @LintLevel correspondante
+
 Example:
   Bloc texte pour un finding warn — noter le mot de niveau paddé à cinq dans les crochets :
     `[WARN ] package/unexpected-dir  pkg/vitals`
@@ -263,11 +297,6 @@ Tasks:
   [?] @FromStr n'a aucun appelant de production dans tout le workspace (les cartes de niveau
       override de config passent par serde, le driver garde son propre `@LevelFilter`) : garder
       pour un futur parse d'env `--level`, ou supprimer.
-  [?] Régimes de casse : @serde contre @LintLevel exige les identifiants écrits
-      `Info`/`Warn`/`Error` — un `warn:` en minuscules dans `.vynil-lint.yaml` rejette le
-      FICHIER de config entier vers les défauts — tandis que @Display et @FromStr parlent les
-      mots en minuscules. Décider si @LintLevel gagne un attribut serde `rename_all =
-      "lowercase"` (changement de fil contre les attentes de ./config.rs).
   [?] Sémantiques du pied de page et du summary : les comptages courent sur l'ensemble complet
       des findings tandis que les corps sont filtrés ; `erreur` se pluralise mais `warning`
       jamais ; @Info n'est compté nulle part. Figer en l'état ou corriger (parsing CI dépend).

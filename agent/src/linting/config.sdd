@@ -38,7 +38,7 @@ Depends on:
 
 Exposes:
   @LintConfig — `pub struct` avec champs `pub` @disable (@Vec<@String>), @override_
-    (@HashMap<@String, @LintLevel>), @files (@Vec<@FileRule>) ; dérive @Deserialize,
+    (@HashMap<@String, @LintLevel>, clé YAML `override`), @files (@Vec<@FileRule>) ; dérive @Deserialize,
     @Serialize, @Default, @Clone, @Debug (Serialize/Clone n'ont pas de site d'utilisation intra-crate, Tasks).
   @FileRule — `pub struct` avec champs `pub` @glob (@String, requis), @disable, @override_
     (tous deux pourvus d'un default) ; dérive @Deserialize, @Serialize, @Clone, @Debug — pas de @Default.
@@ -84,8 +84,8 @@ Handles:
     champ porte @serde(default) : les défauts se chargent comme une config vide VALIDE (pas
     d'avertissement), distinct de `~` / d'un document séquence, qui sont des erreurs de type et prennent la voie warn (Example).
   Config illisible (permissions, répertoire à sa place) — @tracing::warn! + tous les défauts.
-  Config invalide de quelque façon (YAML invalide, type erroné, niveau en minuscules, `glob`
-    manquant, documents multiples, clés dupliquées, indentation par tabulations) — @tracing::warn! + tous les
+  Config invalide de quelque façon (YAML invalide, type erroné, niveau inconnu, `glob`
+    manquant, documents multiples, clés dupliquées — dont `override` et `override_` ensemble, indentation par tabulations) — @tracing::warn! + tous les
     défauts ; un seul octet invalide quelque part écarte tous les réglages sinon valides que le fichier portait.
   Identifiant de règle jamais nommé dans le fichier — @Some(@default_level) inchangé ; les identifiants ne sont
     jamais validés, donc une entrée avec faute de frappe reste inerte pour toujours, silencieusement (Tasks).
@@ -123,15 +123,16 @@ Must:
     Un @WildMatch est recompilé à chaque itération de boucle de @resolve_level (pas de cache) —
     les réimplémentations doivent garder la sémantique, pas nécessairement le coût de compilation par appel.
   # Posture du schéma (serde_yaml 0.9 + ces seuls attrs de derive, tous sondés empiriquement)
-  Les clés sont exactes, sensibles à la casse et jamais renommées : la clé de carte est le nom de champ
-    littéral `override_` AVEC le underscore final — `override:` est un champ inconnu, silencieusement
-    ignoré, laissant les overrides inertes alors que le fichier « charge » encore. Les clés inconnues à la racine ou
-    dans une règle de fichier sont tolérées ; `disable` doit être une liste, `files` une liste de mappings.
+  Les clés sont exactes et sensibles à la casse. La carte d'override s'écrit `override`
+    (@serde rename), à la racine comme dans une règle de fichier ; l'ancienne orthographe
+    `override_` reste acceptée (@serde alias) ; les deux dans le même mapping sont une clé
+    dupliquée → voie warn. Les clés inconnues à la racine ou dans une règle de fichier sont
+    tolérées ; `disable` doit être une liste, `files` une liste de mappings.
   @FileRule exige une clé `glob` (pas de @serde(default), pas de derive @Default) : son absence est
     une erreur de décodage du fichier entier → voie warn → défauts vides.
-  Les valeurs de niveau se désérialisent via le derive de @LintLevel : exactement `Info`, `Warn` ou `Error` ;
-    les variantes en minuscules/majuscules sont des erreurs de variante inconnue qui rejettent tout le fichier alors même
-    que @LintLevel::@FromStr accepte n'importe quelle casse (from_str n'est jamais consulté ici).
+  Les valeurs de niveau se désérialisent via le derive de @LintLevel : `Info`, `Warn`, `Error`
+    ou leur forme en minuscules (alias portés par ./mod.sdd) ; toute autre casse ou valeur est
+    une variante inconnue qui rejette tout le fichier.
   Rejets du fichier entier (chacun → warn + défauts complets) : `~` ou séquence au niveau racine, documents
     YAML multiples, clés dupliquées, YAML indentée par tabulations, toute incohérence de type. Un BOM UTF-8 est
     accepté. Un document vide / espaces blancs seulement n'est PAS un rejet (Handles).
@@ -168,23 +169,23 @@ Must:
 Example:
   Schéma gelé (les SEULES orthographes acceptées ; racine et par fichier) :
     disable: [rule-id, …]                 # liste de chaînes d'identifiants exacts de règle, `[]` par défaut
-    override_: {rule-id: Info|Warn|Error} # HashMap, noms de niveau en CASSE EXACTE, clé littérale `_`
+    override: {rule-id: Info|Warn|Error}  # HashMap ; niveaux aussi en minuscules ; `override_` accepté
     files:                                # liste de @FileRule, `[]` par défaut
       - glob: "pattern"                   # clé REQUISE, wildmatch sur le texte de chemin de l'appelant
         disable: [rule-id, …]             # seulement sur le PREMIER glob correspondant
-        override_: {rule-id: Level}       # même stratification, voir Must (4)
+        override: {rule-id: Level}        # même stratification, voir Must (4)
   Une instance fonctionnelle de ce schéma :
     disable: [rhai/empty-catch]
-    override_:
-      hbs/unknown-helper: Warn
+    override:
+      hbs/unknown-helper: warn
     files:
       - glob: "handlebars/partials/**"
-        override_:
+        override:
           hbs/unknown-partial: Warn
   Niveaux par défaut intégrés tels que câblés via @resolve_level tenant compte de la config (`22` règles ; la
     colonne inline montre ce que le checker passe réellement — `new()` = un ensemble vide que la
-    voie de directive ne peut remplir, `&0` = une recherche de carte qu'une carte @parse_inline_disables ne peut
-    jamais indexer, les deux signifiant que les directives inline y sont inertes ; les décisions reviennent aux specs du checker) :
+    voie de directive ne peut remplir ; `&0` se lit comme `new()` ; les directives de ces règles sont
+    appliquées en aval par @apply_inline_disables, voir ./mod.sdd) :
     @Error: `hbs/syntax` (new), `rhai/syntax` (new), `rhai/unresolved-import` (new),
       `hbs/unknown-helper` (&0), `hbs/unknown-value` (&0), `hbs/unknown-partial` (&0),
       `hbs/unknown-image` (&0), `hbs/unknown-resource` (&0), `hbs/context-prefix` (&0),
@@ -204,36 +205,23 @@ Example:
 Tasks:
   [ ] Couvrir les arêtes gelées non testées : la branche @disable de règle de fichier → @None (seule la
       branche @override_ de fichier a un test) ; les voies @warn! + défauts (YAML invalide, nom de
-      niveau en minuscules, multi-document, `glob` manquant) ; chargement d'un fichier vide/espaces blancs
-      comme défauts valides vs `~` qui rejette ; `override:` (sans underscore) silencieusement inerte ; premier-
+      niveau inconnu, multi-document, `glob` manquant) ; chargement d'un fichier vide/espaces blancs
+      comme défauts valides vs `~` qui rejette ; premier-
       glob-gagne-puis-s-break sur deux globs correspondants ; ligne à marqueur de deux familles ne
       conservant que la famille antérieure ; préfixe de directive englouti (`vynil-lint-enabled`, `vynil-lint-disabled`) ;
       propagation du bloc actif sur une ligne de commentaire seulement.
   [ ] Décider et consigner si la liste de précédence du doc-comment de `resolve_level` doit être
       réécrite dans l'ordre exécuté (elle énumère inline en dernier-mais-plus-élevé — actuellement le
       lecteur doit faire lui-même le mappage « ascendant »).
-  [?] La clé visible par l'utilisateur est le littéral `override_` (serde laisse fuiter l'orthographe
-      du champ Rust) ; un serde `rename` vers `override` corrigerait le tir mais change le schéma
-      accepté — choisir l'un et aligner /docs/tooling/lint.md, dont l'extrait est 100 % inerte AUJOURD'HUI : son
-      orthographe `override:` est ignorée ET ses noms de niveau `error`/`warn` en minuscules rejettent le fichier
-      entier aux défauts, donc même sa liste `disable:` valide ne s'applique jamais.
   [?] Aucune validation d'identifiant de règle nulle part : un identifiant inconnu dans les entrées @disable/@override_/fichier est
       silencieusement inerte pour toujours — décider si une faute de frappe devrait avertir (exige de coupler la config
       à la table des règles des checkers, qu'aucune liste partagée n'existe actuellement à consulter).
   [?] L'appariement du mot-clé de directive n'a pas de vérification de frontière de mot, donc `vynil-lint-enabled foo`
       et autres lignes préfixe-plus-ordure sont consommées comme directives inertes qui annulent aussi
       le traitement inline de la ligne. Décider s'il faut exiger une frontière de caractère non-mot.
-  [?] Posture de casse des valeurs de niveau : le derive est en casse exacte alors que @LintLevel::@FromStr est
-      insensible à la casse — choisir une politique pour le fichier de config.
   [?] Derives qui semblent morts : @Serialize et @Clone sur @LintConfig/@FileRule n'ont aucun site
       d'utilisation intra-crate trouvé (les checkers empruntent `&@LintConfig`). Confirmer, ou les retirer selon
       la règle don't-widen-surface.
-  [?] Couture croisée (correctif détenu par les specs du checker en attente, consigné ici) : parce que
-      @resolve_level se fie à son argument @inline_disabled, les sites d'appel du checker passant
-      `&@HashSet::new()` ou `.get(&0)` (une clé que la carte @parse_inline_disables indexée depuis 1 n'émet
-      jamais) rendent les directives inline inertes pour `hbs/syntax`, `rhai/syntax`, les deux règles finalizer
-      `unused-helper/unused-partial`, `rhai/unresolved-import`, et chaque site
-      `self.inline_disables.get(&0)` — le contrat gelé de config.rs n'est pas faux ; c'est le câblage.
   [?] `wildmatch` recompile chaque @FileRule par appel de @resolve_level ; décider si un cache de
       globs précompilés par config en vaut la peine avant que les compteurs de règles grossissent.
 
@@ -276,6 +264,13 @@ Scenario: first matching file glob takes the decision and stops the list
     @override_ global sur la même règle (branche non testée, Tasks)
   Mapped test: `file_glob_override_takes_priority_over_global` (les deux assertions) ; la
     sémantique du break sur deux globs correspondants et la voie @disable de fichier n'en ont aucune.
+
+Scenario: override is accepted under both spellings with lowercase levels
+  Given un `.vynil-lint.yaml` portant `disable: [a/b]`, `override: {hbs/unknown-helper: warn}`
+    et une règle de fichier avec `override: {rhai/unused-function: error}`
+  When @load s'exécute
+  Then les trois réglages sont chargés
+  And la même chose écrite avec `override_` et `Warn`/`Error` charge le même contenu
 
 Scenario: inline suppression set wins over everything
   Given @inline_disabled contient `test/rule`, quel que soit un @override_/@disable global
