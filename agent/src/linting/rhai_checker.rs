@@ -495,7 +495,7 @@ fn check_statements_for_dead_code(statements: &[Stmt], file: &Path, findings: &m
     for (idx, stmt) in statements.iter().enumerate() {
         if matches!(stmt, Stmt::Return(..) | Stmt::BreakLoop(..)) {
             for dead_stmt in statements.iter().skip(idx.saturating_add(1)) {
-                let (line, column) = line_and_column(dead_stmt.position());
+                let (line, column) = line_and_column(stmt_start_position(dead_stmt));
                 findings.push(LintFinding {
                     rule: "rhai/dead-code".to_string(),
                     level: LintLevel::Warn,
@@ -524,6 +524,37 @@ fn check_statements_for_dead_code(statements: &[Stmt], file: &Path, findings: &m
             }
             _ => {}
         }
+    }
+}
+
+/// Position de début d'une expression : pour un appel — opérateur binaire ou
+/// unaire compris, dont rhai stocke la position de l'OPÉRATEUR, qui se situe
+/// entre les opérandes pour un binaire — la plus petite position entre l'appel
+/// et son premier argument (récursivement) ; sinon `Expr::start_position`,
+/// qui descend déjà Dot/Index/And/Or/Coalesce vers leur premier élément.
+fn expr_start_position(expr: &Expr) -> Position {
+    match expr {
+        Expr::FnCall(f, pos) => fn_call_start_position(f, *pos),
+        other => other.start_position(),
+    }
+}
+
+/// Plus petite position entre un appel et son premier argument.
+fn fn_call_start_position(f: &FnCallExpr, pos: Position) -> Position {
+    f.args
+        .first()
+        .map_or(pos, |first_arg| pos.min(expr_start_position(first_arg)))
+}
+
+/// Position de début d'une instruction : lhs pour une affectation (`y = 2;`
+/// et `y += 1;` pointent sinon l'opérateur), début de l'expression pour
+/// `Stmt::Expr`/`Stmt::FnCall`, position propre pour le reste (`let`, blocs…).
+fn stmt_start_position(stmt: &Stmt) -> Position {
+    match stmt {
+        Stmt::Assignment(data) => expr_start_position(&data.1.lhs),
+        Stmt::Expr(expr) => expr_start_position(expr),
+        Stmt::FnCall(f, pos) => fn_call_start_position(f, *pos),
+        other => other.position(),
     }
 }
 
@@ -2521,6 +2552,48 @@ return;
             Some(column_of(source, 7, "let")),
             "dead-code : colonne de l'instruction morte attendue, got {dead:?}"
         );
+    }
+
+    /// Scenario : dead-code pointe le début de l'instruction.
+    ///
+    /// Après un `return;`, sur des lignes distinctes et indentées, `y = 2;`,
+    /// `y + y;`, `y += 1;`, `y.len();` et `!y;` : chaque `rhai/dead-code`
+    /// porte la colonne 1-based du premier caractère de l'instruction — pas
+    /// celle de l'opérateur d'affectation ni celle de l'opérateur binaire.
+    #[test]
+    fn dead_code_pointe_le_debut_de_l_instruction() {
+        let base_dir = get_fixture_dir("rhai-checks");
+        let pkg = read_package_yaml(&base_dir.join("package.yaml")).expect("Failed to load package");
+        let config = LintConfig::default();
+        let mut checker = RhaiChecker::new(&base_dir, &base_dir, None, &pkg, &config);
+
+        let source = "\
+return;
+    y = 2;
+    y + y;
+    y += 1;
+    y.len();
+    !y;
+";
+
+        let findings = checker.check_file(&PathBuf::from("scripts/test.rhai"), source);
+
+        let dead: Vec<_> = findings.iter().filter(|f| f.rule == "rhai/dead-code").collect();
+        assert_eq!(dead.len(), 5, "cinq instructions mortes attendues, got {dead:?}");
+
+        let expected: [(usize, &str); 5] = [(2, "y"), (3, "y"), (4, "y"), (5, "y"), (6, "!")];
+        for (finding, (line, token)) in dead.iter().zip(expected) {
+            assert_eq!(
+                finding.line,
+                Some(line),
+                "dead-code : ligne {line} attendue, got {finding:?}"
+            );
+            assert_eq!(
+                finding.column,
+                Some(column_of(source, line, token)),
+                "dead-code : colonne du premier caractère de l'instruction attendue, got {finding:?}"
+            );
+        }
     }
 
     /// Scenario : les findings de fonction pointent le mot-clé fn.
