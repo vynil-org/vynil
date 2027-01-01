@@ -196,8 +196,9 @@ Must:
     vaut `"true"`.
   Garder `MALLOC_ARENA_MAX=1` dans ce préfixe : avec les arènes par défaut de la glibc, le pic
     mémoire de `rustic` est trois fois plus haut à la sauvegarde et jusqu'à deux fois plus à la
-    restauration (mesuré sur 4 Gio, sauvegarde ralentie de 6 %). Posé ici, il vaut pour tous les
-    Pods, CronJobs existants compris.
+    restauration (mesuré sur 4 Gio, sauvegarde ralentie de 6 %). Posé ici, il vaut pour tout
+    Pod lancé avec cette image. Un CronJob existant garde son image : il n'en profite qu'après
+    réinstallation de l'instance.
   Déduire `<endpoint>` et `<chemin>` de `base_path` normalisé : le schéma est ce qui précède
     `://`, `https` à défaut ; `<endpoint>` est `schéma://autorité`, l'autorité s'arrêtant au
     premier `/` ; `<chemin>` joint par `/` ce qui suit l'autorité et `sub_path`, sans `/` en
