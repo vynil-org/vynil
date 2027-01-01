@@ -77,6 +77,9 @@ Handles:
     configuré » (voir Tasks).
 
 Must:
+  (#206) Appeler `pre_upgrade_backup::run(instance, context)` (./../lib/pre_upgrade_backup.sdd) en
+    toute première instruction, avant `install_pre`, sans try : une levée arrête l'installation
+    avant tout changement.
   Après `install_post`, relire l'instance puis appeler `exports::publish(instance, context)`
     (./../lib/exports.sdd) avant la close de succès : la publication des exports est la seconde
     écriture de statut de cette lane, et son échec fait échouer l'installation (#361).
@@ -222,6 +225,7 @@ Scenario: tofu context merge clobber
   Aucun test mappé ; comportement consigné, voir Tasks.
 
 Tasks:
+  [x] #206 Appeler `pre_upgrade_backup`.
   [x] #361-T2 Importer `exports` (../lib/exports.sdd) et appeler
       `exports::publish(instance, context)` après le hook `install_post` et avant
       `set_status_ready`, sur une instance relue. Une erreur interrompt l'installation.

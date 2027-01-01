@@ -1018,3 +1018,210 @@ fn skip_annotation_removes_the_failed_job() {
     assert!(state.timeline.contains(&format!("wait_deleted:{JOB_NAME}")));
     drop(state);
 }
+
+// ── Sauvegarde avant montée de version (pre_upgrade_backup.sdd) ──────────────
+
+const UPGRADE_JOB: &str = "shop-pre-upgrade-backup";
+const UPGRADE_SKIP: &str = "vynil.solidite.fr/skip-backup-on-upgrade";
+
+fn upgrade_job_json(passage: &str, status: &serde_json::Value) -> Dynamic {
+    json(&serde_json::json!({
+        "apiVersion": "batch/v1",
+        "kind": "Job",
+        "metadata": {
+            "name": UPGRADE_JOB,
+            "namespace": NS,
+            "labels": { COMPONENT: "pre-upgrade-backup" },
+            "annotations": { "vynil.solidite.fr/upgrade": passage },
+            "ownerReferences": [owner_ref("ServiceInstance", UID)],
+        },
+        "spec": { "template": { "spec": { "containers": [] } } },
+        "status": status,
+    }))
+}
+
+struct Upgrade {
+    current: &'static str,
+    requested: &'static str,
+    use_backup: bool,
+    skip: Option<&'static str>,
+    objects: Vec<Dynamic>,
+}
+
+impl Upgrade {
+    const fn new(current: &'static str, requested: &'static str, objects: Vec<Dynamic>) -> Self {
+        Self {
+            current,
+            requested,
+            use_backup: true,
+            skip: None,
+            objects,
+        }
+    }
+
+    fn run(self) -> (Result<(), String>, Arc<Mutex<FakeState>>) {
+        let mut metadata = serde_json::json!({ "name": INST, "namespace": NS, "uid": UID });
+        if let Some(value) = self.skip {
+            metadata["annotations"] = serde_json::json!({ UPGRADE_SKIP: value });
+        }
+        let instance = json(&serde_json::json!({
+            "apiVersion": "vynil.solidite.fr/v1",
+            "kind": "ServiceInstance",
+            "metadata": metadata,
+            "spec": {},
+            "status": { "vitals": [{ "kind": "PersistentVolumeClaim", "name": "shop-data" }] },
+        }));
+        let state = FakeState {
+            objects: self.objects,
+            complete_on_wait: true,
+            ..FakeState::default()
+        };
+        let (mut script, state, _created) = fake_script(instance, state);
+        pin_service_instance_type(&mut script);
+        let src = format!(
+            r#"
+            import "pre_upgrade_backup" as pub_;
+            let instance = get_service_instance("{NS}", "{INST}");
+            pub_::run(instance, #{{
+                namespace: #{{ use_backup: {} }},
+                instance: #{{ appslug: "{APPSLUG}", "package": #{{ name: "shop-pkg" }},
+                              current: "{}", requested: "{}" }}
+            }});
+            "#,
+            self.use_backup, self.current, self.requested
+        );
+        let result = script.eval(&src).map(|_| ()).map_err(|e| e.to_string());
+        (result, state)
+    }
+}
+
+fn configured() -> Vec<Dynamic> {
+    vec![secret_json(), cronjob_json(APPSLUG)]
+}
+
+fn passage_of(state: &FakeState) -> Vec<String> {
+    objects_of(state, "Job")
+        .iter()
+        .map(|job| {
+            to_json(job)["metadata"]["annotations"]["vynil.solidite.fr/upgrade"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string()
+        })
+        .collect()
+}
+
+#[test]
+fn first_install_and_same_version_back_up_nothing() {
+    for (current, requested) in [("", "1.1.0"), ("1.1.0", "1.1.0")] {
+        let (result, state) = Upgrade::new(current, requested, configured()).run();
+        result.unwrap();
+        assert!(
+            objects_of(&state.lock().unwrap(), "Job").is_empty(),
+            "{current} -> {requested}"
+        );
+    }
+}
+
+#[test]
+fn upgrade_without_configured_backup_goes_on() {
+    let mut upgrade = Upgrade::new("1.0.0", "1.1.0", configured());
+    upgrade.use_backup = false;
+    let (result, state) = upgrade.run();
+    result.unwrap();
+    assert!(objects_of(&state.lock().unwrap(), "Job").is_empty());
+}
+
+#[test]
+fn upgrade_creates_a_job_marked_with_the_passage() {
+    let (result, state) = Upgrade::new("1.0.0", "1.1.0", configured()).run();
+    result.unwrap();
+    let state = state.lock().unwrap();
+    let jobs = objects_of(&state, "Job");
+    assert_eq!(jobs.len(), 1);
+    let job = to_json(&jobs[0]);
+    assert_eq!(job["metadata"]["name"], UPGRADE_JOB);
+    assert_eq!(job["metadata"]["labels"][COMPONENT], "pre-upgrade-backup");
+    assert_eq!(job["metadata"]["ownerReferences"][0]["uid"], UID);
+    assert_eq!(passage_of(&state), ["1.0.0 -> 1.1.0"]);
+    drop(state);
+}
+
+#[test]
+fn downgrade_is_backed_up_too() {
+    let (result, state) = Upgrade::new("1.1.0", "1.0.0", configured()).run();
+    result.unwrap();
+    assert_eq!(passage_of(&state.lock().unwrap()), ["1.1.0 -> 1.0.0"]);
+}
+
+#[test]
+fn failed_upgrade_backup_blocks_with_both_escapes() {
+    let mut objects = configured();
+    objects.push(upgrade_job_json("1.0.0 -> 1.1.0", &failed()));
+    let (result, _state) = Upgrade::new("1.0.0", "1.1.0", objects).run();
+    let error = result.expect_err("la montée de version est bloquée");
+    assert!(
+        error.contains(UPGRADE_JOB) && error.contains(UPGRADE_SKIP),
+        "{error}"
+    );
+    assert!(error.contains("1.1.0"), "le motif dit la valeur à poser: {error}");
+}
+
+#[test]
+fn replayed_upgrade_keeps_the_first_backup() {
+    let mut objects = configured();
+    objects.push(upgrade_job_json("1.0.0 -> 1.1.0", &complete()));
+    let (result, state) = Upgrade::new("1.0.0", "1.1.0", objects).run();
+    result.unwrap();
+    let state = state.lock().unwrap();
+    assert!(state.deletions.is_empty() && !state.timeline.iter().any(|e| e.starts_with("create:")));
+    drop(state);
+}
+
+#[test]
+fn new_target_version_replaces_the_previous_backup() {
+    let mut objects = configured();
+    objects.push(upgrade_job_json("1.0.0 -> 1.1.0", &complete()));
+    let (result, state) = Upgrade::new("1.0.0", "1.2.0", objects).run();
+    result.unwrap();
+    let state = state.lock().unwrap();
+    assert_eq!(state.deletions, [UPGRADE_JOB]);
+    assert_eq!(passage_of(&state), ["1.0.0 -> 1.2.0"]);
+    drop(state);
+}
+
+#[test]
+fn skip_annotation_is_valid_for_the_named_version_only() {
+    let mut objects = configured();
+    objects.push(upgrade_job_json("1.0.0 -> 1.1.0", &failed()));
+    let mut upgrade = Upgrade::new("1.0.0", "1.1.0", objects);
+    upgrade.skip = Some("1.1.0");
+    let (result, state) = upgrade.run();
+    result.unwrap();
+    assert_eq!(state.lock().unwrap().deletions, [UPGRADE_JOB]);
+
+    let mut upgrade = Upgrade::new("1.1.0", "1.2.0", configured());
+    upgrade.skip = Some("1.1.0");
+    let (result, state) = upgrade.run();
+    result.unwrap();
+    assert_eq!(passage_of(&state.lock().unwrap()), ["1.1.0 -> 1.2.0"]);
+}
+
+#[test]
+fn delete_removes_a_leftover_upgrade_job() {
+    let state = run_with(
+        vec![
+            secret_json(),
+            cronjob_json(APPSLUG),
+            upgrade_job_json("1.0.0 -> 1.1.0", &failed()),
+        ],
+        None,
+    );
+    let state = state.lock().unwrap();
+    assert!(
+        state.deletions.contains(&UPGRADE_JOB.to_string()),
+        "{:?}",
+        state.deletions
+    );
+    drop(state);
+}

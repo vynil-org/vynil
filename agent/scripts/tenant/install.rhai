@@ -1,6 +1,8 @@
 import "tofu_gen" as tfg;
+import "pre_upgrade_backup" as pub_;
 import "exports" as exports_lib;
 fn run(instance, context) {
+    pub_::run(instance, context);
     let ctx = import_run("install_pre", instance, context);
     if type_of(ctx) == "map" {
         context = ctx;

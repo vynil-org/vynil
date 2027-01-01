@@ -95,6 +95,17 @@ passer.
 Pour contourner la sauvegarde et supprimer quand même, poser l'annotation
 `vynil.solidite.fr/skip-backup-on-delete: "true"` sur l'instance (un warning est journalisé).
 
+### Sauvegarde avant montée de version
+
+Quand la version du paquet change (retour en arrière compris), et aux mêmes conditions que la
+sauvegarde avant suppression, la lane d'installation sauvegarde les vitals **avant tout
+changement** par un Job `<appslug>-pre-upgrade-backup`. Si la sauvegarde échoue, la montée de
+version est bloquée et l'instance reste dans son ancienne version. Une installation qui échoue
+puis reprend garde la première sauvegarde.
+
+Pour passer outre, poser `vynil.solidite.fr/skip-backup-on-upgrade: "<version cible>"` sur
+l'instance : l'annotation ne vaut que pour cette version.
+
 ## Points d'extension (hooks)
 
 Pour chaque phase et chaque opération, des hooks `*_pre`/`*_post` peuvent être fournis par

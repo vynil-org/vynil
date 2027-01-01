@@ -1,0 +1,87 @@
+Spec: PreUpgradeBackupScript
+
+Platform: bibliothèque de scripts Rhai (moteur vynil-core)
+
+Purpose:
+  Prendre une sauvegarde des vitals avant un changement de version du paquet, quand la sauvegarde
+    de l'instance est active (#206). La sauvegarde porte l'état d'avant la montée de version.
+
+Exposes:
+  @run(@instance, @context) — appelé en toute première instruction de ./../service/install.rhai et
+    ./../tenant/install.rhai, avant le hook `install_pre`.
+
+Accepts:
+  @instance — `metadata` (dont `uid` et `annotations`) et `status.vitals`.
+  @context — `instance.current`, `instance.requested`, `instance.appslug`, `instance["package"].name`,
+    `namespace.use_backup`.
+
+Returns:
+  `()`. Revenir signifie : la montée de version peut continuer.
+
+Raises:
+  Comme ./pre_delete_backup.sdd : lève, après `set_status_backup_failed`, dès qu'une sauvegarde est
+    attendue et n'est pas acquise.
+
+Must:
+  Ne rien faire si `current` est vide (première installation) ou égal à `requested`
+    (reconfiguration, réinstallation forcée). Tout autre écart compte, retour à une version
+    antérieure compris.
+  Appliquer les mêmes conditions que ./pre_delete_backup.sdd : vitals, `use_backup`, Secret
+    `backup-settings`.
+  Partager son mécanisme : Job séparé repris du CronJob `<appslug>-backups` (encore dans l'ancienne
+    version), `ownerReference` vers l'instance, attente des sauvegardes actives, reprise sans
+    doublon, Pods supprimés après succès, Job en échec conservé. Le code commun est factorisé,
+    pas recopié.
+  Nommer le Job `<appslug>-pre-upgrade-backup`, étiqueté `component=pre-upgrade-backup`, et y noter
+    le passage `<current> -> <requested>` en annotation.
+  Réutiliser un Job du même passage : une installation qui échoue puis reprend ne relance pas de
+    sauvegarde sur des données à moitié migrées. Un Job d'un autre passage est remplacé.
+  Sauter la sauvegarde, avec un warning, si l'annotation
+    `vynil.solidite.fr/skip-backup-on-upgrade` de l'instance vaut exactement `requested`, en
+    supprimant le Job de ce passage s'il existe. L'annotation ne vaut ainsi que pour cette version.
+
+Must not:
+  Modifier ou appliquer quoi que ce soit du paquet avant que la sauvegarde soit acquise.
+
+Handles:
+  Job d'installation recréé par l'operator pendant l'attente : le Job de sauvegarde est repris.
+
+Scenario: première installation
+  Given `current` vide
+  Then rien n'est créé
+
+Scenario: reconfiguration sans changement de version
+  Given `current` égal à `requested`
+  Then rien n'est créé
+
+Scenario: montée de version réussie
+  Given `current` 1.0.0, `requested` 1.1.0 et une sauvegarde active
+  Then le Job `<appslug>-pre-upgrade-backup` réussit avant tout stage d'installation
+
+Scenario: sauvegarde en échec
+  Then le statut d'échec est posé, rien n'est appliqué et l'instance reste en 1.0.0
+
+Scenario: installation rejouée après une sauvegarde réussie
+  Given le Job réussi du passage 1.0.0 -> 1.1.0
+  Then aucune nouvelle sauvegarde
+
+Scenario: nouvelle version cible
+  Given le Job du passage 1.0.0 -> 1.1.0 et `requested` 1.2.0
+  Then il est remplacé par une nouvelle sauvegarde
+
+Scenario: contournement pour une version
+  Given l'annotation `skip-backup-on-upgrade: "1.1.0"`
+  Then la montée vers 1.1.0 passe sans sauvegarde, celle vers 1.2.0 en prend une
+
+Scenario: sauvegarde non configurée
+  Given `use_backup` faux
+  Then la montée de version se déroule comme avant
+
+Tasks:
+  [x] Tests depuis les Scenarios, puis factorisation avec ./pre_delete_backup.rhai et le script.
+  [x] Appeler @run en tête des deux `install.rhai`.
+  [x] Documenter le blocage et l'annotation (en et fr).
+
+Done when:
+  Chaque Scenario a un test passant, les tests de pré-suppression restent verts et une recette a
+    monté une instance de version.

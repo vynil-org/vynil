@@ -94,6 +94,16 @@ is waited on, never duplicated; a completed one lets the lane through.
 To skip the backup and proceed with the deletion anyway, set the annotation
 `vynil.solidite.fr/skip-backup-on-delete: "true"` on the instance (a warning is logged).
 
+### Backup before an upgrade
+
+When the package version changes (downgrades included), and under the same conditions as the
+backup before deletion, the install lane backs up the vitals **before changing anything**, with a
+Job `<appslug>-pre-upgrade-backup`. If that backup fails, the upgrade is blocked and the instance
+stays on its previous version. An install that fails and is retried keeps the first backup.
+
+To go ahead anyway, set `vynil.solidite.fr/skip-backup-on-upgrade: "<target version>"` on the
+instance: the annotation only applies to that version.
+
 ## Extension points (hooks)
 
 For each phase and each operation, `*_pre`/`*_post` hooks can be provided by

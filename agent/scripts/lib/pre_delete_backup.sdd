@@ -45,6 +45,9 @@ Must:
     recette). Le Job reste.
   Avec l'annotation de contournement, supprimer le Job de pré-suppression s'il existe, Pods compris,
     pour la même raison.
+  Supprimer aussi le Job `<appslug>-pre-upgrade-backup` resté là (./pre_upgrade_backup.sdd) : les
+    Pods d'un Job en échec retiennent les volumes.
+  Partager la mécanique du Job avec ./required_backup.sdd.
   Être rejouable : un Job existant du même propriétaire est repris, jamais doublé. Terminé avec
     succès, revenir sans rien relancer, même si le CronJob a déjà disparu. En cours, l'attendre.
   Un Job existant d'un autre propriétaire (uid différent) est supprimé, sa disparition attendue,
@@ -108,6 +111,11 @@ Scenario: contournement après un échec
   Given le Job de pré-suppression en échec et l'annotation de contournement
   When @run s'exécute
   Then le Job et ses Pods sont supprimés avant qu'il ne revienne
+
+Scenario: montée de version restée en échec
+  Given un Job `pre-upgrade-backup` en échec et une suppression de l'instance
+  When la sauvegarde avant suppression réussit
+  Then ce Job est supprimé
 
 Scenario: contournement demandé
   Given l'annotation `vynil.solidite.fr/skip-backup-on-delete: "true"`
