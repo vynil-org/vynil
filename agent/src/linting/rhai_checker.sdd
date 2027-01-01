@@ -522,7 +522,8 @@ Scenario: le fn est cherché hors commentaires et chaînes
   Then chaque `rhai/unused-function` porte la ligne et la colonne du vrai `fn`
 
 Scenario: dead-code pointe le début d'un `in` et d'un appel qualifié
-  Given après un `return;`, indentées, `y in a;`, `y !in a;`, `m::f(y);` et `m::g();`
+  Given après un `return;`, indentées, `y in a;`, `y !in a;`, `m::f(y);`, `m::g();`,
+    `m::get().apply();`, `m::list()[0];`, `x == 1 && y == 2;`, `x > 0 || ready;` et `x + y ?? z;`
   When @check_file tourne
   Then chaque `rhai/dead-code` porte la colonne 1-based du premier caractère de l'instruction
 
