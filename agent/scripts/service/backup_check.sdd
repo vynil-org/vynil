@@ -3,132 +3,57 @@ Spec: ServiceBackupCheckScript
 Platform: scripts Rhai (moteur vynil-core)
 
 Purpose:
-  Vérifier l'intégrité du dépôt après le snapshot : `restic check` sans aucun flag ajout,
-    étage appelé par @import_run("backup_check", context) de ./backup.sdd APRÈS
-    @import_run("maintenance_stop") et avant `backup_post` ; rc non nul fatal. Squelette
-    jumeau de ./backup_run.sdd (mêmes hooks, même garde rc, mêmes levées engine), seule
-    la commande diffère. Fichier identique à l'octet près à
-    ./../tenant/backup_check.rhai (diff vérifié, jumeau sans spec) : lockstep obligatoire.
+  Vérifier l'intégrité du dépôt après le snapshot : `rustic check`, étage de ./backup.sdd après
+    `maintenance_stop`. Fichier identique à l'octet près à ./../tenant/backup_check.rhai : cette
+    spec est la source des deux copies.
 
 Owns:
   ./backup_check.rhai
 
 Exposes:
-  @run(context) — seul @fn, appelé par @import_run("backup_check", context) ; remplaçable
-    par un module éponyme sous `${package_dir}/scripts` (première priorité du résolveur,
-    ./backup.sdd).
+  @run(context) — seul @fn ; remplaçable par un module éponyme sous `${package_dir}/scripts`.
 
 Accepts:
-  @context — la carte de @ctx::from_args (./../lib/backup_context.sdd, cité). DEUX clés
-    lues seulement : `context.s3_url` (export inline) et `context.restic_args` (flags,
-    position APRÈS le sous-ordre `check`). `context.snapshot` n'est pas lu : ce check ne
-    sélectionne aucun snapshot, par aucun moyen.
+  @context — la carte de @ctx::from_args. Une clé lue : `rustic_env`.
 
 Returns:
-  Unité — aucun `return` ; ./backup.rhai jette la valeur. Succès = hook post atteint ;
-    échec = le @throw ci-dessous, ni plus ni moins. Échouer ici ne défait rien : le
-    snapshot est déjà dans le dépôt quand le check parle (position après ./backup_run.rhai).
+  Unité.
 
 Raises:
-  Le @throw du fichier, texte verbatim `restic check FAILED returning ${rc}` (rc interpolé),
-    gardé par `if rc != 0`. @import_run ne filtre que ses deux skip-markers : le throw
-    traverse ./backup.sdd jusqu'à l'exit-4 Rust (./backup.sdd, /agent/src/service/backup.sdd).
-  Levées engine non gardées : @shell_run ne lève que si le `sh -c` ne peut être lancé et
-    rend `0` à un process tué par signal (vynil-core `src/shell.rs`) ; `context`
-    non-map lève au premier `context.` ; clé scalaire absente = `()` interpolé littéral,
-    sans throw ici.
-
-Handles:
-  Deux destins : rc `0` → hook post, unité ; rc non nul → throw, hook post jamais appelé.
-    La vérification restic elle-même — profondeur, ce qu'un rc non nul révèle — appartient
-    à restic et à ses defaults, ce fichier n'en change rien par ses flags.
-  Slots @import_run("backup_check_pre", context) / @import_run("backup_check_post", context)
-    — non livrés dans ./, ./../tenant, ./../lib → skip-markers debug ; un hook qui lève
-    remonte.
-  Pas de gate `.sh` d'étage dans ./backup.sdd : `backup.sh` remplace la lane entière
-    (et saute ce check), l'ombre de module éponyme remplace cet étage seul.
+  `rustic check FAILED returning ${rc}` sur tout rc non nul.
 
 Must:
-  Dérouler exactement : hook pre → @log_info("Checking restic repository") → unlock (#336)
-    → commande check → garde `rc != 0` → hook post.
-  Lever les locks périmés avant le check (#336) : `restic check` prend un lock exclusif et
-    échoue en rc 11 dès qu'un lock existe, même vieux de plusieurs semaines (restic
-    0.18.0/0.18.1 mesuré) ; un backup tué en cours de route en laisse un, et chaque retry tué
-    en ajoute un, si bien qu'aucun backup n'atteint plus `Complete`. Invoquer verbatim
-    `export RESTIC_REPOSITORY="${context.s3_url}";restic unlock ${context.restic_args}` —
-    sans `--remove-all` : restic n'ôte que les locks périmés, jamais celui d'un process
-    vivant. Sûr ici : le CronJob de backup est en `concurrencyPolicy: Forbid`, rien d'autre de
-    la lane ne touche le dépôt. Un rc non nul de l'unlock n'est pas fatal : @log_warn
-    `restic unlock returned ${rc}` puis le check tourne quand même et décide.
-  Invoquer verbatim pour le check :
-    `export RESTIC_REPOSITORY="${context.s3_url}";restic check ${context.restic_args}`
-    — aucun autre flag que `restic_args` : pas de sélection de snapshot, pas de
-    `--read-data*`, rien codé en dur d'autre.
-  Traiter tout rc non nul du check comme fatal sur ce site, sans retry ni lecture de la sortie
-    (stdout/stderr hérités du Job via @shell_run).
+  Dérouler : hook `backup_check_pre` → @log_info("Checking rustic repository") → commande → garde
+    `rc != 0` → hook `backup_check_post`.
+  Invoquer verbatim : `${context.rustic_env}rustic --no-progress check`
+
+Must not:
+  Poser, attendre ou lever un verrou : `rustic` n'en pose aucun et ignore ceux de `restic`. Un
+    verrou orphelin ne bloque donc plus la lane (remplace le `restic unlock` de #336).
 
 Depends on:
-  ./../lib/backup_context.sdd — producteur des deux clés lues.
-  ./backup.sdd — appelant, position après maintenance_stop, sémantique exit-4.
-  API moteur vynil-core — @import_run (version 2 args), @shell_run, @log_info
-    (registrars /common/src/rhaihandler.sdd).
+  ./../lib/backup_context.sdd
+  ./backup.sdd
 
-References:
-  ./backup_run.sdd — le squelette partagé (hooks, garde, levées engine).
-  ./../tenant/backup_check.rhai — jumeau byte-identique, sans spec à ce jour.
-  /agent/tests/rhai_backup_redis.rs — harnais le plus proche, zéro coverage (cf. Tasks).
+Scenario: dépôt sain
+  Given un @shell_run répondant `0`
+  When @run(context) s'exécute
+  Then une seule commande est lancée, celle de `Must`, puis `backup_check_post` est import_run
+
+Scenario: dépôt abîmé
+  Given @shell_run répondant `1`
+  When @run s'exécute
+  Then la chaîne levée est exactement `rustic check FAILED returning 1`
+
+Scenario: verrou restic orphelin
+  Given un dépôt portant un verrou laissé par un `restic` tué
+  When la lane de sauvegarde s'exécute
+  Then elle aboutit sans intervention
 
 Tasks:
-  [x] #336 Appeler `restic unlock` avant le check (Must) dans les deux jumeaux
-      byte-identiques, avec les tests des scénarios #336 dans /agent/tests/rhai_backup_check.rs.
-  [ ] Tester les Scenario sur un mock engine résolvant scripts/service :
-      /agent/tests/rhai_backup_redis.rs est le mock TENANT et ne nomme que
-      `backup_prepare_redis`/`restore_redis` — coverage nulle pour cet étage et son jumeau.
-  [?] Posture « check à chaque backup » : ./backup_run.rhai a déjà rendu son verdict et ce
-    check tourne au default depth de restic (aucun flag de lecture de données ici) —
-    décider profondeur de vérification et position dans la séquence (lane backup vs
-    schedule dédiée).
+  [ ] #206 Basculer les deux jumeaux sur `rustic` et retirer l'unlock ; remplacer les tests #336
+    de /agent/tests/rhai_backup_check.rs par ceux des Scenario ci-dessus.
 
 Done when:
-  Les Scenario tiennent sur un mock service et la posture du [?] est tranchée, les deux
-    copies restant verrouillées.
-
-Scenario: dépôt sain, check passe
-  Given un @shell_run répondant `0` à la commande check
-  When @run(context) s'exécute
-  Then `backup_check_post` est import_run, l'unité est rendue, et `Checking restic repository`
-    reste le seul log de cet étage
-
-Scenario: dépôt vérolé en fin de lane
-  Given @shell_run renvoyant `1` sur le check
-  When @run s'exécute
-  Then la chaîne levée est exactement `restic check FAILED returning 1` et
-    `backup_check_post` n'est jamais appelé
-  And le snapshot de ./backup_run.rhai reste dans le dépôt : c'est l'exit-4 de la lane
-    entière qui décide du sort du Job (./backup.sdd)
-
-Scenario: process tué, check cru passé
-  Given un restic check tué par signal (rc remonté `0` par @shell_run)
-  When @run s'exécute
-  Then le module atteint le hook post et rend l'unité, l'intégrité du dépôt jamais réellement
-    évaluée
-
-Scenario: stale locks are removed before the check
-  Given un @shell_run qui enregistre chaque commande et répond `0`
-  When @run(context) s'exécute, sur le jumeau service puis sur le jumeau tenant
-  Then exactement deux commandes sont lancées, dans l'ordre : la commande `restic unlock` puis
-    la commande `restic check`, toutes deux avec l'export de `RESTIC_REPOSITORY` et
-    `restic_args`, et aucune ne porte `--remove-all`
-  Test @stale-locks-are-removed-before-the-check
-
-Scenario: a failed unlock does not prevent the check
-  Given un @shell_run répondant `1` à l'unlock et `0` au check
-  When @run s'exécute
-  Then le check est lancé, rien ne lève, et un @log_warn nomme le rc de l'unlock
-  Test @a-failed-unlock-does-not-prevent-the-check
-
-Scenario: a failing check still fails after the unlock
-  Given un @shell_run répondant `0` à l'unlock et `11` au check
-  When @run s'exécute
-  Then la chaîne levée est exactement `restic check FAILED returning 11`
-  Test @a-failing-check-still-fails-after-the-unlock
+  Les deux premiers Scenario passent sur les deux jumeaux, et le troisième est constaté sur un
+    dépôt réel (recette).

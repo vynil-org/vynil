@@ -1,5 +1,6 @@
-//! `backup_prune.rhai` des deux jumeaux, son appel par les lanes `backup.rhai` et la clé `prune`
-//! de `backup_context::from_args` (#349), avec un `host` natif simulé.
+//! `backup_prune.rhai` des deux jumeaux (`rustic forget --prune`, #206), son appel par les
+//! lanes `backup.rhai` et la clé `prune` de `backup_context::from_args` (#349), avec un `host`
+//! natif simulé.
 
 use common::rhaihandler::{Module, Script};
 use std::{
@@ -9,11 +10,29 @@ use std::{
 
 const LANES: [&str; 2] = ["service", "tenant"];
 
+/// Préfixe rustic réaliste, celui que produit `backup_context::from_args` pour
+/// `BASE_REPO_URL="https://s3.exemple:9000/seau/prefixe"` et `SUB_PATH=""`.
+const RUSTIC_ENV: &str = "export RUSTIC_REPOSITORY='rclone:backup:seau/prefixe' \
+                          RUSTIC_PASSWORD=\"$RESTIC_PASSWORD\" RCLONE_CONFIG=/dev/null \
+                          RCLONE_CONFIG_BACKUP_TYPE=s3 RCLONE_CONFIG_BACKUP_PROVIDER=Other \
+                          RCLONE_CONFIG_BACKUP_ENV_AUTH=true \
+                          RCLONE_CONFIG_BACKUP_ENDPOINT='https://s3.exemple:9000' \
+                          RCLONE_CONFIG_BACKUP_REGION=\"$AWS_DEFAULT_REGION\";";
+
+/// La commande figée par le `Must` de `backup_prune.sdd` : `rustic forget` avec les quatre
+/// `max_*` puis `--prune`, jamais `--instant-delete`.
+fn forget_cmd() -> String {
+    format!(
+        "{RUSTIC_ENV}rustic --no-progress forget --keep-daily \"1\" --keep-weekly \"2\" \
+         --keep-monthly \"3\" --keep-yearly \"4\" --prune"
+    )
+}
+
 /// Commandes shell, warns et passages par les hooks, dans l'ordre.
 type Recorded = Arc<Mutex<Vec<String>>>;
 
 /// Script sur `lib` et `lane`, avec des hooks de prune qui laissent une trace, et un `host` natif :
-/// `shell_run` rend `prune_rc` pour `restic forget` et `0` sinon ; `get_env` lit `envs`.
+/// `shell_run` rend `prune_rc` pour `rustic forget` et `0` sinon ; `get_env` lit `envs`.
 fn lane_script(
     lane: &str,
     prune_rc: i64,
@@ -48,7 +67,7 @@ fn lane_script(
     let t = trace.clone();
     m.set_native_fn("shell_run", move |cmd: &str| {
         t.lock().unwrap().push(cmd.to_string());
-        Ok(if cmd.contains("restic forget") {
+        Ok(if cmd.contains("rustic --no-progress forget") {
             prune_rc
         } else {
             0
@@ -76,7 +95,7 @@ fn prune(lane: &str, enabled: bool, rc: i64) -> (Result<(), String>, Vec<String>
     let result = rhai
         .eval(&format!(
             r#"import "backup_prune" as bp;
-            bp::run(#{{ prune: {enabled}, s3_url: "s3:b/p", restic_args: " --insecure-tls",
+            bp::run(#{{ prune: {enabled}, rustic_env: `{RUSTIC_ENV}`,
                 max_dayly: "1", max_weekly: "2", max_monthly: "3", max_yearly: "4" }});"#
         ))
         .map(|_| ())
@@ -86,9 +105,6 @@ fn prune(lane: &str, enabled: bool, rc: i64) -> (Result<(), String>, Vec<String>
     (result, trace, warns)
 }
 
-const FORGET: &str = "export RESTIC_REPOSITORY=\"s3:b/p\";restic forget  --insecure-tls --keep-daily \"1\" \
-                      --keep-weekly \"2\" --keep-monthly \"3\" --keep-yearly \"4\" --prune";
-
 // Scenario: rétention appliquée (backup_prune.sdd)
 #[test]
 fn retention_appliquee() {
@@ -97,8 +113,17 @@ fn retention_appliquee() {
         result.unwrap();
         assert_eq!(
             trace,
-            ["hook backup_prune_pre", FORGET, "hook backup_prune_post"],
+            vec![
+                "hook backup_prune_pre".to_string(),
+                forget_cmd(),
+                "hook backup_prune_post".to_string()
+            ],
             "lane {lane}"
+        );
+        assert!(
+            !trace[1].contains("--instant-delete"),
+            "lane {lane}: the forget must not carry --instant-delete: {}",
+            trace[1]
         );
         assert!(warns.is_empty(), "lane {lane}: {warns:?}");
     }
@@ -110,8 +135,12 @@ fn echec_du_prune_non_bloquant() {
     for lane in LANES {
         let (result, trace, warns) = prune(lane, true, 1);
         result.unwrap();
-        assert_eq!(trace, ["hook backup_prune_pre", FORGET], "lane {lane}");
-        assert_eq!(warns, ["restic prune FAILED returning 1"], "lane {lane}");
+        assert_eq!(
+            trace,
+            vec!["hook backup_prune_pre".to_string(), forget_cmd()],
+            "lane {lane}"
+        );
+        assert_eq!(warns, ["rustic prune FAILED returning 1"], "lane {lane}");
     }
 }
 
@@ -156,9 +185,12 @@ fn le_prune_suit_le_check() {
                 .position(|c| c.contains(needle))
                 .unwrap_or_else(|| panic!("lane {lane}: `{needle}` absent de {trace:?}"))
         };
-        assert!(position("restic check") < position("restic forget"), "{trace:?}");
         assert!(
-            position("restic forget") < position("hook backup_post"),
+            position("rustic --no-progress check") < position("rustic --no-progress forget"),
+            "{trace:?}"
+        );
+        assert!(
+            position("rustic --no-progress forget") < position("hook backup_post"),
             "{trace:?}"
         );
     }

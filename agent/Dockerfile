@@ -31,6 +31,8 @@ ARG KUBECTL_VERSION=v1.34.4
 ARG TF_VERSION=1.11.6
 ARG MONGODB_TOOLS_VERSION=100.12.2
 ARG COSIGN_VERSION=v2.4.1
+ARG RUSTIC_VERSION=0.12.1
+ARG RCLONE_VERSION=1.76.1
 ARG PG_VERSION=18
 ARG DEB_PACKAGES="git jq curl tar gzip unzip openssl openssh-client ca-certificates mariadb-client-compat restic redis-tools"
 # hadolint ignore=DL3008,DL4006,SC2035
@@ -57,7 +59,19 @@ RUN DEBIAN_FRONTEND=noninteractive apt-get update \
     |tar --wildcards -C /usr/local/bin/ --strip-components=2 -xzf - '*/bin/mongodump' '*/bin/mongorestore' \
  && ln -sf /usr/local/bin/tofu /usr/local/bin/terraform \
  && curl -sL "https://github.com/sigstore/cosign/releases/download/${COSIGN_VERSION}/cosign-linux-${ARCHITECTURE}" -o /usr/local/bin/cosign \
- && chmod 755 /usr/local/bin/kubectl /usr/local/bin/helm /usr/local/bin/tofu /usr/local/bin/mongodump /usr/local/bin/mongorestore /usr/local/bin/cosign \
+ && case "$(uname -m)" in arm) RUSTIC_TRIPLE=armv7-unknown-linux-gnueabihf;; armv8*|aarch64*) RUSTIC_TRIPLE=aarch64-unknown-linux-gnu;; *) RUSTIC_TRIPLE=x86_64-unknown-linux-gnu;; esac \
+ && RUSTIC_FILE=rustic-v${RUSTIC_VERSION}-${RUSTIC_TRIPLE}.tar.gz \
+ && RCLONE_FILE=rclone-v${RCLONE_VERSION}-linux-${ARCHITECTURE}.zip \
+ && curl -sL "https://github.com/rustic-rs/rustic/releases/download/v${RUSTIC_VERSION}/${RUSTIC_FILE}" -o "/tmp/${RUSTIC_FILE}" \
+ && curl -sL "https://github.com/rustic-rs/rustic/releases/download/v${RUSTIC_VERSION}/${RUSTIC_FILE}.sha256" -o "/tmp/${RUSTIC_FILE}.sha256" \
+ && echo "$(awk '{print $1}' "/tmp/${RUSTIC_FILE}.sha256")  /tmp/${RUSTIC_FILE}" | sha256sum --check \
+ && tar -C /usr/local/bin -xzf "/tmp/${RUSTIC_FILE}" rustic \
+ && curl -sL "https://downloads.rclone.org/v${RCLONE_VERSION}/${RCLONE_FILE}" -o "/tmp/${RCLONE_FILE}" \
+ && curl -sL "https://downloads.rclone.org/v${RCLONE_VERSION}/SHA256SUMS" -o /tmp/rclone.SHA256SUMS \
+ && echo "$(awk -v f="${RCLONE_FILE}" '$2 == f {print $1}' /tmp/rclone.SHA256SUMS)  /tmp/${RCLONE_FILE}" | sha256sum --check \
+ && unzip -o -j -d /usr/local/bin "/tmp/${RCLONE_FILE}" "*/rclone" \
+ && rm -f "/tmp/${RUSTIC_FILE}" "/tmp/${RUSTIC_FILE}.sha256" "/tmp/${RCLONE_FILE}" /tmp/rclone.SHA256SUMS \
+ && chmod 755 /usr/local/bin/kubectl /usr/local/bin/helm /usr/local/bin/tofu /usr/local/bin/mongodump /usr/local/bin/mongorestore /usr/local/bin/cosign /usr/local/bin/rustic /usr/local/bin/rclone \
  && mkdir -p /var/lib/vynil/keys /nonexistent \
  && chown -R nobody:nogroup /var/lib/vynil /nonexistent \
  && chmod 770 /var/lib/vynil /nonexistent \
