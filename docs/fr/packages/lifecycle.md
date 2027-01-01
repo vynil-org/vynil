@@ -161,6 +161,19 @@ Un échec du prune écrit un warning et ne fait pas échouer le Job de backup. U
 remplace tout le backup par son propre `backup.sh` n'est pas purgé : la rétention est alors
 à la charge de ce script.
 
+### Jobs de backup en échec
+
+Kubernetes garde le dernier Job en échec d'un CronJob (`failedJobsHistoryLimit: 1`) même
+après des sauvegardes réussies : l'échec reste signalé indéfiniment, et ses logs — souvent
+la seule trace de la raison de l'échec — restent lisibles dans les Pods du Job.
+
+Après chaque sauvegarde réussie, l'agent supprime les Jobs de sauvegarde en échec plus
+anciens de la même instance (et, par propagation, leurs Pods) : un échec n'est donc jamais
+conservé au-delà du succès suivant. Si vous avez besoin des logs d'un backup en échec,
+lisez-les avant que la sauvegarde réussie suivante ne tourne. Le nettoyage ne supprime
+jamais un Job réussi, actif, plus récent, ni d'un autre périmètre (`restore`, autre
+instance), et ne fait jamais échouer le backup lui-même.
+
 ## Bibliothèque réutilisable
 
 `agent/scripts/lib/` fournit des fonctions partagées :

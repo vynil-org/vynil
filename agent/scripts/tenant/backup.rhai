@@ -9,6 +9,7 @@ fn run(args) {
         if rc != 0 {
             throw `${context.package_dir}/scripts/backup.sh FAILED returning ${rc}`;
         } else {
+            import_run("backup_cleanup", context);
             import_run("backup_post", context);
             return rc;
         }
@@ -72,5 +73,6 @@ fn run(args) {
     import_run("maintenance_stop", context);
     import_run("backup_check", context);
     import_run("backup_prune", context);
+    import_run("backup_cleanup", context);
     import_run("backup_post", context);
 }
