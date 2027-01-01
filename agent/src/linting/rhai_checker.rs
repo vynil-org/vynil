@@ -530,11 +530,18 @@ fn check_statements_for_dead_code(statements: &[Stmt], file: &Path, findings: &m
 /// Position de début d'une expression : pour un appel — opérateur binaire ou
 /// unaire compris, dont rhai stocke la position de l'OPÉRATEUR, qui se situe
 /// entre les opérandes pour un binaire — la plus petite position entre l'appel
-/// et son premier argument (récursivement) ; sinon `Expr::start_position`,
-/// qui descend déjà Dot/Index/And/Or/Coalesce vers leur premier élément.
+/// et son premier argument (récursivement) ; `Dot`/`Index` descendent vers
+/// leur opérande gauche et `And`/`Or`/`Coalesce` vers leur premier opérande,
+/// en récursant, pour ne jamais reprendre la position brute d'un appel ou
+/// d'un opérande imbriqué (rhai ne descend lui-même que d'un niveau) ; sinon
+/// `Expr::start_position`.
 fn expr_start_position(expr: &Expr) -> Position {
     match expr {
         Expr::FnCall(f, pos) => fn_call_start_position(f, *pos),
+        Expr::Dot(x, ..) | Expr::Index(x, ..) => expr_start_position(&x.lhs),
+        Expr::And(x, ..) | Expr::Or(x, ..) | Expr::Coalesce(x, ..) => {
+            x.first().map_or(Position::NONE, expr_start_position)
+        }
         other => other.start_position(),
     }
 }
@@ -2723,11 +2730,14 @@ return;
 
     /// Scenario : dead-code pointe le début d'un `in` et d'un appel qualifié.
     ///
-    /// Après un `return;`, indentées, `y in a;`, `y !in a;`, `m::f(y);` et
-    /// `m::g();` : rhai compile `y in a` en `contains(a, y)` — l'opérande
-    /// gauche n'est pas le premier argument — et un appel qualifié porte son
-    /// espace de noms séparément ; chaque `rhai/dead-code` porte néanmoins la
-    /// colonne 1-based du premier caractère de l'instruction.
+    /// Après un `return;`, indentées, `y in a;`, `y !in a;`, `m::f(y);`,
+    /// `m::g();`, `m::get().apply();`, `m::list()[0];`, `x == 1 && y == 2;`,
+    /// `x > 0 || ready;` et `x + y ?? z;` : rhai compile `y in a` en
+    /// `contains(a, y)` — l'opérande gauche n'est pas le premier argument —,
+    /// un appel qualifié porte son espace de noms séparément, et Dot/Index/
+    /// And/Or/Coalesce peuvent reprendre la position brute d'un élément
+    /// imbriqué ; chaque `rhai/dead-code` porte néanmoins la colonne 1-based
+    /// du premier caractère de l'instruction.
     #[test]
     fn dead_code_pointe_le_debut_dun_in_et_dun_appel_qualifie() {
         let base_dir = get_fixture_dir("rhai-checks");
@@ -2741,18 +2751,29 @@ return;
     y !in a;
     m::f(y);
     m::g();
+    m::get().apply();
+    m::list()[0];
+    x == 1 && y == 2;
+    x > 0 || ready;
+    x + y ?? z;
 ";
 
         let findings = checker.check_file(&PathBuf::from("scripts/test.rhai"), source);
 
         let dead: Vec<_> = findings.iter().filter(|f| f.rule == "rhai/dead-code").collect();
-        assert_eq!(
-            dead.len(),
-            4,
-            "quatre instructions mortes attendues, got {dead:?}"
-        );
+        assert_eq!(dead.len(), 9, "neuf instructions mortes attendues, got {dead:?}");
 
-        let expected: [(usize, &str); 4] = [(2, "y"), (3, "y"), (4, "m"), (5, "m")];
+        let expected: [(usize, &str); 9] = [
+            (2, "y"),
+            (3, "y"),
+            (4, "m"),
+            (5, "m"),
+            (6, "m"),
+            (7, "m"),
+            (8, "x"),
+            (9, "x"),
+            (10, "x"),
+        ];
         for (finding, (line, token)) in dead.iter().zip(expected) {
             assert_eq!(
                 finding.line,
