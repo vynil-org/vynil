@@ -16,8 +16,13 @@ Must:
   Compiler le binaire `agent` contre `./parent.toml` avec une pré-compilation du cache de
     dépendances avant la copie des sources réelles.
   Installer, à des versions vérifiées épinglées, `kubectl`, `helm`, `opentofu` (sous `terraform`),
-    `mongodump`/`mongorestore`, `restic`, `cosign`, et la chaîne d'outils clients de bases de
+    `mongodump`/`mongorestore`, `rustic`, `rclone`, `restic`,
+    `cosign`, et la chaîne d'outils clients de bases de
     données et d'archives.
+  Fournir `rustic`, qui tient le dépôt de sauvegarde, et `rclone`, par lequel `rustic` accède au
+    S3 (#206).
+  Garder `restic` tant que des scripts de paquet l'appellent directement (p. ex. le
+    `restore_run.rhai` de `apps/dolibarr` dans la box).
   Fournir un client PostgreSQL (`pg_dump`/`pg_dumpall`/`psql`) issu du dépôt PGDG, de version
     majeure `PG_VERSION` au moins égale à celle du plus récent serveur sauvegardé : `pg_dump`
     refuse un serveur de version majeure supérieure à la sienne (client 18 : serveurs 9.2 à 18).
@@ -29,7 +34,7 @@ Must:
 
 Must not:
   Exécuter l'agent en root, ou donner des droits d'écriture à tous sur le répertoire de clés `/var/lib/vynil/keys`.
-  Récupérer kubectl, helm, tofu, mongodb-tools, ou cosign sans checksum ni épingle de version.
+  Récupérer kubectl, helm, tofu, mongodb-tools, rustic, rclone, ou cosign sans checksum ni épingle de version.
 
 Depends on:
   ./parent.toml
@@ -37,6 +42,15 @@ Depends on:
 
 References:
   ./agent.sdd
+
+Scenario: outils de sauvegarde présents
+  Given l'image construite, pour chaque architecture
+  When `rustic --version`, `rclone version`, `restic version` et `pg_dump --version` sont lancés
+  Then les quatre répondent, et `pg_dump` est de version majeure au moins 18
+
+Tasks:
+  [ ] #206 Ajouter `rustic` et `rclone` à versions épinglées et sommes vérifiées, amd64 et
+    arm64.
 
 Done when:
   L'image se construit sous `docker/buildx` pour `linux/amd64` et `linux/arm64` et le point

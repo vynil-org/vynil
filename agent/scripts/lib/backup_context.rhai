@@ -40,6 +40,39 @@ fn from_args(context) {
     if host::get_env("INSECURE_TLS") == "true" {
         context["restic_args"] += " --insecure-tls";
     }
+    // #206: the shell prefix every `rustic` command carries — the repository and its rclone
+    // backend declared inline, so nothing new is asked of the `backup-settings` Secret. The
+    // repository designates the same S3 object as `s3_url`; no secret is ever interpolated,
+    // they travel through the Pod environment.
+    let scheme = "https";
+    let rest = base_path;
+    let sep = base_path.index_of("://");
+    if sep >= 0 {
+        scheme = base_path[..sep];
+        let after = sep + 3;
+        rest = base_path[after..];
+    }
+    let authority = rest;
+    let repo_path = "";
+    let slash = rest.index_of("/");
+    if slash >= 0 {
+        authority = rest[..slash];
+        let after = slash + 1;
+        repo_path = rest[after..];
+    }
+    let chemin = repo_path;
+    if sub_path != "" {
+        if chemin != "" {
+            chemin = `${chemin}/${sub_path}`;
+        } else {
+            chemin = sub_path;
+        }
+    }
+    context["rustic_env"] = `export RUSTIC_REPOSITORY='rclone:backup:${chemin}' RUSTIC_PASSWORD="$RESTIC_PASSWORD" RCLONE_CONFIG=/dev/null RCLONE_CONFIG_BACKUP_TYPE=s3 RCLONE_CONFIG_BACKUP_PROVIDER=Other RCLONE_CONFIG_BACKUP_ENV_AUTH=true RCLONE_CONFIG_BACKUP_ENDPOINT='${scheme}://${authority}' RCLONE_CONFIG_BACKUP_REGION="$AWS_DEFAULT_REGION"`;
+    if host::get_env("INSECURE_TLS") == "true" {
+        context["rustic_env"] += " RCLONE_NO_CHECK_CERTIFICATE=true";
+    }
+    context["rustic_env"] += ";";
     context
 }
 

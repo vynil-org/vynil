@@ -15,11 +15,11 @@ Exposes:
   @from_args(context) — moitié env→carte ; atteinte comme `ctx::from_args(args)` par
     ./../service/backup.rhai, ./../service/restore.rhai, ./../tenant/backup.rhai,
     ./../tenant/restore.rhai. Mute la carte passée en place et la retourne ; ne lit aucune
-    de ses clés (uniquement ses propres valeurs à elle juste écrites), écrase exactement les 19 clés
+    de ses clés (uniquement ses propres valeurs à elle juste écrites), écrase exactement les 20 clés
     `deployment_list`, `statefulset_list`, `secret_list`, `pg_list`, `mysql_list`,
     `mongo_list`, `redis_list`, `restic_tags`, `snapshot`, `max_dayly`, `max_weekly`,
     `max_monthly`, `max_yearly`, `namespace`, `scale_target`, `sub_path`, `base_path`,
-    `s3_url`, `restic_args`.
+    `s3_url`, `restic_args`, `rustic_env`.
   @run(instance, context, use_init_from) — moitié carte→env ; atteinte comme
     `bctx::run(instance, context, true)` par ./../service/init_from.rhai et son jumeau tenant
     (lane restore-from-instance alimentant `{{> init_job.yaml }}`), et avec `false`
@@ -186,6 +186,20 @@ Must:
     ne reçoit aucun tel traitement.
   Lire BASE_REPO_URL/SUB_PATH normalisés dans la clé `s3_url` comme
     `s3:${base_path}/${sub_path}` — avec un env non posé dégradant vers `s3:/`.
+  Garder `s3_url` et `restic_args` tels quels : les scripts de paquet les utilisent pour appeler
+    `restic` eux-mêmes (#206, bascule transparente).
+  Poser `rustic_env` dans @from_args (#206) : le préfixe shell que les étapes placent devant
+    chaque commande `rustic`, sans rien demander de nouveau au Secret `backup-settings`. En une
+    seule ligne, terminé par `;` :
+    `export RUSTIC_REPOSITORY='rclone:backup:<chemin>' RUSTIC_PASSWORD="$RESTIC_PASSWORD" RCLONE_CONFIG=/dev/null RCLONE_CONFIG_BACKUP_TYPE=s3 RCLONE_CONFIG_BACKUP_PROVIDER=Other RCLONE_CONFIG_BACKUP_ENV_AUTH=true RCLONE_CONFIG_BACKUP_ENDPOINT='<endpoint>' RCLONE_CONFIG_BACKUP_REGION="$AWS_DEFAULT_REGION";`
+    avec ` RCLONE_NO_CHECK_CERTIFICATE=true` avant le `;` si et seulement si `INSECURE_TLS`
+    vaut `"true"`.
+  Déduire `<endpoint>` et `<chemin>` de `base_path` normalisé : le schéma est ce qui précède
+    `://`, `https` à défaut ; `<endpoint>` est `schéma://autorité`, l'autorité s'arrêtant au
+    premier `/` ; `<chemin>` joint par `/` ce qui suit l'autorité et `sub_path`, sans `/` en
+    tête ni en queue. Le dépôt désigné est ainsi le même objet S3 que `s3_url`.
+  Ne jamais interpoler le mot de passe ni les clés S3 dans une commande : ils passent par
+    l'environnement du Pod.
   Garder les défauts de rétention en TANT QUE STRINGS `"7"`, `"5"`, `"12"`, `"4"` pour
     `max_dayly`/`max_weekly`/`max_monthly`/`max_yearly` (seulement quand l'env est vide ;
     la faute `dayly` correspond au nom d'env `RESTIC_MAX_DAYLY`).
@@ -324,6 +338,26 @@ Scenario: the unguarded cluster read and dead vitals abort
     @try ; les deux derniers sont des levées property-on-`()`) — la
     lane schedule les voit comme son propre texte d'échec de statut de son @catch
 
+Scenario: préfixe rustic depuis une URL complète
+  Given `BASE_REPO_URL="https://s3.exemple:9000/seau/prefixe/"`, `SUB_PATH="ns/app"` et
+    `INSECURE_TLS` absent
+  When @from_args tourne
+  Then `rustic_env` porte l'endpoint `https://s3.exemple:9000` et le dépôt
+    `rclone:backup:seau/prefixe/ns/app`, sans `RCLONE_NO_CHECK_CERTIFICATE`
+  And `s3_url` vaut `s3:https://s3.exemple:9000/seau/prefixe/ns/app`, inchangé
+
+Scenario: URL sans schéma, http, et certificat non vérifié
+  Given `BASE_REPO_URL="s3.exemple/seau"`, puis `"http://s3.exemple/seau"`, avec
+    `INSECURE_TLS="true"`
+  When @from_args tourne
+  Then l'endpoint vaut `https://s3.exemple` dans le premier cas et `http://s3.exemple` dans le
+    second, et `rustic_env` porte `RCLONE_NO_CHECK_CERTIFICATE=true`
+
+Scenario: aucun secret dans le préfixe
+  Given un env portant `RESTIC_PASSWORD` et `AWS_SECRET_ACCESS_KEY`
+  When @from_args tourne
+  Then `rustic_env` ne contient aucune de leurs valeurs
+
 Example:
   Forme complète de `RESTIC_TAGS` : `namespace:web,instance:shop,component:shop-pkg,version:1.4.2`
     plus `,tenant:acme` sur les packages tenant
@@ -341,6 +375,13 @@ Scenario: vital non sauvegardé signalé
   Then un warning nomme `StringSecret` et `acme-keys`, et le reste du contexte est produit
 
 Tasks:
+  [ ] #206 Poser `rustic_env`, test d'abord depuis les trois Scenario « préfixe rustic ».
+  [?] #206 `GOMAXPROCS`/`GOMEMLIMIT`/`GOGC` ne servent plus qu'aux scripts de paquet qui
+    appellent `restic` : ils partiront avec `restic`.
+  [x] #206 `provider=Other`, `env_auth`, région vide et chemin réduit à un seau : listés en
+    lecture seule avec rclone 1.76.1 sur les 75 chemins des CronJobs et des `initFrom` de daltons
+    et kydah (2027-01-01), tous des dépôts existants. Écriture et ouverture par `rustic` restent à
+    constater (recette).
   [x] `RESTIC_PRUNE` et le warning des vitals non sauvegardés (#349, #339).
   [x] Rendre les noms d'env de base de données utilisables par le shell (issue vynil-org/vynil#368) :
     test d'abord depuis le Scenario « noms de base de données à tiret », puis @run.

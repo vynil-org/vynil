@@ -29,7 +29,7 @@ Accepts:
     `${args.package_dir}`) plus, via la carte fusionnée, `s3_url` et `package_dir`
     (interpolation des commandes shell). @ctx::from_args mute cette MEME carte en place et la
     retourne sous `context`, si bien que les orthographes `args.package_dir` /
-    `context.package_dir` nomment une seule valeur — le contrat env de 19 clés et le
+    `context.package_dir` nomment une seule valeur — le contrat env de 20 clés et le
     pass-through intact de `package_dir` sont la propriété de ./../lib/backup_context.sdd.
   Consommateurs downstream de @context (ce fichier ne lit jamais les listes — il dit seulement
     quel stage tourne) : `restic_args` + `s3_url` (consommés par les stages
@@ -68,7 +68,7 @@ Raises:
   Les re-throw des stages se propagent identiquement : @import_run n'avale que les deux
     marqueurs de skip (`No ${name} module, skipping.` / `No ${name}::run function, skipping.` ;
     propriétaires /common/src/rhaihandler.sdd + le shim vynil-core), donc un
-    `restic check FAILED returning ${rc}` de ./backup_check.rhai ou un @throw de dump d'un
+    `rustic check FAILED returning ${rc}` de ./backup_check.rhai ou un @throw de dump d'un
     stage prepare interrompt le run.
   À l'import : l'unique statement top-level du corps de module
     `import "backup_context" as ctx;` se résout au chargement du module ; un échec de
@@ -156,12 +156,12 @@ Must not:
 
 Depends on:
   ./../lib/backup_context.rhai — le seul import ; la moitié @from_args du contrat env→context
-    de 19 clés (spec ./../lib/backup_context.sdd, qui gèle from_args et ce fichier comme son
+    de 20 clés (spec ./../lib/backup_context.sdd, qui gèle from_args et ce fichier comme son
     consommateur).
   Les modules de stage livrés de ce répertoire, toutes leurs specs en attente et chacun se
-    levant lui-même : ./backup_init.rhai (restic cat config, init sur rc 10),
+    levant lui-même : ./backup_init.rhai (rustic cat config, puis rustic init en cas d'échec, fatal),
     ./maintenance_start.rhai, ./backup_prepare_secret.rhai, ./backup_prepare_postgresql.rhai,
-    ./backup_prepare_mysql.rhai, ./backup_run.rhai (restic backup /backup avec
+    ./backup_prepare_mysql.rhai, ./backup_run.rhai (rustic backup /backup avec
     --tag ${context.restic_tags}), ./maintenance_stop.rhai, ./backup_check.rhai
     et ./backup_prune.rhai.
   API du moteur vynil-core — le shim @import_run avec ses deux marqueurs de skip,
@@ -213,7 +213,7 @@ Scenario: stock image skips unshipped hooks and returns via the post-hook
     seulement loggé, jamais validé
 
 Scenario: stage throw aborts mid-window
-  Given la séquence a atteint ./backup_run.rhai et que restic backup sort 2
+  Given la séquence a atteint ./backup_run.rhai et que rustic backup sort 2
   Then le throw propre au stage se propage à travers @import_run : maintenance_stop,
     backup_check et le hook backup_post ne tournent jamais et la lane Rust sort 4 derrière
     `Rhai script error: `
@@ -243,8 +243,7 @@ Tasks:
       partiel.
   [?] backup_init tourne même quand les trois listes de moteurs sont vides (et sur le `s3:/`
       dégradé) : décider si un init sur une destination sans env/dégénérée doit fail fast ici
-      ou continue de surfer sur le rc propre de restic (que ./backup_init.rhai ignore aussi
-      sauf s'il vaut 10).
+      (./backup_init.rhai lève désormais sur un init en échec).
   [?] Écart de décodage service-contre-tenant : @ctx::from_args décode toujours les listes
       Mongo/Redis et neuf autres clés que la lane service ne lit jamais — décider si service
       supporte ces moteurs (blocs prepare manquants, cf. les cinq de tenant) ou si le

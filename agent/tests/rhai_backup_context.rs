@@ -318,6 +318,117 @@ fn les_noms_de_base_de_donnees_a_tiret_sont_utilisables_par_le_shell() {
     assert_secret_conserve_son_tiret(&out);
 }
 
+// ── Scenario: préfixe rustic (#206) ──────────────────────────────────────────────
+
+/// Le préfixe `rustic_env` complet attendu pour l'URL entière du Scenario « préfixe rustic
+/// depuis une URL complète » : le template verbatim du `Must` de `backup_context.sdd`, avec
+/// `<chemin>` = `seau/prefixe/ns/app` et `<endpoint>` = `https://s3.exemple:9000`, terminé par
+/// `;` et sans `RCLONE_NO_CHECK_CERTIFICATE` (`INSECURE_TLS` absent).
+const PREFIXE_COMPLET: &str = "export RUSTIC_REPOSITORY='rclone:backup:seau/prefixe/ns/app' \
+                               RUSTIC_PASSWORD=\"$RESTIC_PASSWORD\" RCLONE_CONFIG=/dev/null \
+                               RCLONE_CONFIG_BACKUP_TYPE=s3 RCLONE_CONFIG_BACKUP_PROVIDER=Other \
+                               RCLONE_CONFIG_BACKUP_ENV_AUTH=true \
+                               RCLONE_CONFIG_BACKUP_ENDPOINT='https://s3.exemple:9000' \
+                               RCLONE_CONFIG_BACKUP_REGION=\"$AWS_DEFAULT_REGION\";";
+
+/// Fait tourner `backup_context::from_args` sur l'env mocké `envs` et rend `[rustic_env,
+/// s3_url]`. `from_args` ne lit que l'env du process (mocké ici) et ses propres valeurs.
+fn from_args(envs: &[(&str, &str)]) -> (String, String) {
+    let mut rhai = Script::new_mock(
+        vec![format!("{}/scripts/lib", env!("CARGO_MANIFEST_DIR"))],
+        vec![],
+        vec![],
+        Arc::default(),
+    );
+    let envs: std::collections::HashMap<String, String> = envs
+        .iter()
+        .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+        .collect();
+    let mut m = Module::new();
+    m.set_native_fn("get_env", move |name: &str| {
+        Ok(envs.get(name).cloned().unwrap_or_default())
+    });
+    m.set_native_fn("log_warn", |_m: &str| Ok(()));
+    m.set_native_fn("log_info", |_m: &str| Ok(()));
+    m.set_native_fn("log_debug", |_m: &str| Ok(()));
+    rhai.engine.register_static_module("host", m.into());
+    let out = rhai
+        .eval(
+            r#"import "backup_context" as ctx;
+            let c = ctx::from_args(#{});
+            [c.rustic_env, c.s3_url]"#,
+        )
+        .unwrap();
+    let v = serde_json::to_value(&out).unwrap();
+    (
+        v[0].as_str().unwrap().to_string(),
+        v[1].as_str().unwrap().to_string(),
+    )
+}
+
+// Scenario: préfixe rustic depuis une URL complète (backup_context.sdd)
+#[test]
+fn prefixe_rustic_depuis_une_url_complete() {
+    let (rustic_env, s3_url) = from_args(&[
+        ("BASE_REPO_URL", "https://s3.exemple:9000/seau/prefixe/"),
+        ("SUB_PATH", "ns/app"),
+    ]);
+    // Le préfixe porte l'endpoint et le dépôt du Scenario, en une seule ligne finissant par `;`.
+    assert_eq!(rustic_env, PREFIXE_COMPLET);
+    assert!(
+        !rustic_env.contains("RCLONE_NO_CHECK_CERTIFICATE"),
+        "INSECURE_TLS absent : {rustic_env}"
+    );
+    // `s3_url` reste inchangé et désigne le même objet S3.
+    assert_eq!(s3_url, "s3:https://s3.exemple:9000/seau/prefixe/ns/app");
+}
+
+// Scenario: URL sans schéma, http, et certificat non vérifié (backup_context.sdd)
+#[test]
+fn url_sans_schema_http_et_certificat_non_verifie() {
+    let (rustic_env, _) = from_args(&[("BASE_REPO_URL", "s3.exemple/seau"), ("INSECURE_TLS", "true")]);
+    assert!(
+        rustic_env.contains("RCLONE_CONFIG_BACKUP_ENDPOINT='https://s3.exemple'"),
+        "schéma par défaut https : {rustic_env}"
+    );
+    assert!(
+        rustic_env.contains("RCLONE_NO_CHECK_CERTIFICATE=true"),
+        "INSECURE_TLS=true : {rustic_env}"
+    );
+
+    let (rustic_env, _) = from_args(&[
+        ("BASE_REPO_URL", "http://s3.exemple/seau"),
+        ("INSECURE_TLS", "true"),
+    ]);
+    assert!(
+        rustic_env.contains("RCLONE_CONFIG_BACKUP_ENDPOINT='http://s3.exemple'"),
+        "schéma http conservé : {rustic_env}"
+    );
+    assert!(
+        rustic_env.contains("RCLONE_NO_CHECK_CERTIFICATE=true"),
+        "INSECURE_TLS=true : {rustic_env}"
+    );
+}
+
+// Scenario: aucun secret dans le préfixe (backup_context.sdd)
+#[test]
+fn aucun_secret_dans_le_prefixe() {
+    let (rustic_env, _) = from_args(&[
+        ("BASE_REPO_URL", "https://s3.exemple:9000/seau/prefixe/"),
+        ("SUB_PATH", "ns/app"),
+        ("RESTIC_PASSWORD", "mot-de-passe-du-depot"),
+        ("AWS_SECRET_ACCESS_KEY", "cle-s3-secrete"),
+    ]);
+    assert!(
+        !rustic_env.contains("mot-de-passe-du-depot"),
+        "le mot de passe ne doit jamais être interpolé : {rustic_env}"
+    );
+    assert!(
+        !rustic_env.contains("cle-s3-secrete"),
+        "la clé S3 ne doit jamais être interpolée : {rustic_env}"
+    );
+}
+
 /// Chaque valeur d'env de moteur cite le nom brut du vital, pas sa forme shell-safe.
 fn assert_valeurs_au_nom_brut(envs: &[Value]) {
     assert_eq!(
