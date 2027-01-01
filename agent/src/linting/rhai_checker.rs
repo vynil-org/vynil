@@ -777,10 +777,10 @@ const fn line_and_column(pos: Position) -> LineColumn {
 /// Position `(ligne, colonne)` 1-based du mot-clé `fn` d'une déclaration, d'après
 /// le texte vérifié : l'AST Rhai ne positionne que le bloc de corps. En remontant
 /// depuis la ligne de l'accolade ouvrante (sur celle-ci, seul le texte avant
-/// l'accolade), la première ligne qui porte, hors commentaire `//`, le mot `fn`
-/// suivi du nom de la fonction puis de `(` — ligne et colonne (1-based, en
-/// caractères) de ce `fn`. Introuvable, ou closure (`anon$…`) : la position du
-/// bloc de corps.
+/// l'accolade), la première ligne qui porte, hors commentaires (`//`, `/* */`
+/// imbriqués) et littéraux (`"..."`, backtick, `'c'`), le mot `fn` suivi du nom
+/// de la fonction puis de `(` — ligne et colonne (1-based, en caractères) de ce
+/// `fn`. Introuvable, ou closure (`anon$…`) : la position du bloc de corps.
 fn fn_keyword_position(source: &str, name: &str, body: Position) -> LineColumn {
     let body_position = line_and_column(body);
     if name.starts_with("anon$") {
@@ -789,21 +789,23 @@ fn fn_keyword_position(source: &str, name: &str, body: Position) -> LineColumn {
     let Some(body_line) = body_position.0 else {
         return body_position;
     };
-    let lines: Vec<&str> = source.lines().collect();
+    let blanked = blank_comments_and_literals(source);
+    let lines: Vec<&str> = blanked.lines().collect();
     let Some(brace_index) = body_line.checked_sub(1).filter(|index| *index < lines.len()) else {
         return body_position;
     };
 
     for (index, &line) in lines.iter().enumerate().take(body_line).rev() {
         // Sur la ligne de l'accolade ouvrante, seul le texte avant l'accolade
-        // compte ; ailleurs, la ligne hors commentaire `//`.
+        // compte ; ailleurs, la ligne hors commentaires et littéraux — déjà
+        // vidés d'espaces par `blank_comments_and_literals`.
         let text = if index == brace_index {
             body_position
                 .1
                 .and_then(|column| char_column_prefix(line, column))
                 .unwrap_or("")
         } else {
-            line.split_once("//").map_or(line, |(head, _)| head)
+            line
         };
         if let Some(column) = find_fn_keyword(text, name) {
             return (Some(index.saturating_add(1)), Some(column));
@@ -811,6 +813,116 @@ fn fn_keyword_position(source: &str, name: &str, body: Position) -> LineColumn {
     }
 
     body_position
+}
+
+/// Copie de `source` où le contenu des commentaires (`//` jusqu'à fin de ligne ;
+/// `/* */` imbriqués, multi-lignes) et des littéraux (`"..."` avec échappements,
+/// backtick multi-lignes, `'c'`) est remplacé par des espaces. Les retours à la
+/// ligne sont préservés et chaque ligne garde le même nombre de caractères : les
+/// colonnes 1-based en caractères de `source` restent valides sur la copie.
+fn blank_comments_and_literals(source: &str) -> String {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Mode {
+        Code,
+        LineComment,
+        BlockComment { depth: usize },
+        DoubleQuoted,
+        Backtick,
+        CharLiteral,
+    }
+
+    let mut masked = String::with_capacity(source.len());
+    let mut mode = Mode::Code;
+    // Vrai juste après un `\` dans un littéral : le caractère suivant est
+    // échappé, jamais un délimiteur (les backticks n'ont pas d'échappement).
+    let mut escaped = false;
+    let mut chars = source.chars().peekable();
+    while let Some(c) = chars.next() {
+        match mode {
+            Mode::Code => match c {
+                '/' if chars.peek() == Some(&'/') => {
+                    chars.next();
+                    mode = Mode::LineComment;
+                    masked.push(' ');
+                    masked.push(' ');
+                }
+                '/' if chars.peek() == Some(&'*') => {
+                    chars.next();
+                    mode = Mode::BlockComment { depth: 1 };
+                    masked.push(' ');
+                    masked.push(' ');
+                }
+                '"' => {
+                    mode = Mode::DoubleQuoted;
+                    escaped = false;
+                    masked.push(' ');
+                }
+                '`' => {
+                    mode = Mode::Backtick;
+                    escaped = false;
+                    masked.push(' ');
+                }
+                '\'' => {
+                    mode = Mode::CharLiteral;
+                    escaped = false;
+                    masked.push(' ');
+                }
+                _ => masked.push(c),
+            },
+            Mode::LineComment => {
+                if c == '\n' || c == '\r' {
+                    mode = Mode::Code;
+                    masked.push(c);
+                } else {
+                    masked.push(' ');
+                }
+            }
+            Mode::BlockComment { depth } => match c {
+                '*' if chars.peek() == Some(&'/') => {
+                    chars.next();
+                    masked.push(' ');
+                    masked.push(' ');
+                    mode = if depth == 1 {
+                        Mode::Code
+                    } else {
+                        Mode::BlockComment {
+                            depth: depth.saturating_sub(1),
+                        }
+                    };
+                }
+                '/' if chars.peek() == Some(&'*') => {
+                    chars.next();
+                    masked.push(' ');
+                    masked.push(' ');
+                    mode = Mode::BlockComment {
+                        depth: depth.saturating_add(1),
+                    };
+                }
+                '\n' | '\r' => masked.push(c),
+                _ => masked.push(' '),
+            },
+            Mode::DoubleQuoted | Mode::Backtick | Mode::CharLiteral => {
+                if c == '\n' || c == '\r' {
+                    masked.push(c);
+                } else if escaped {
+                    masked.push(' ');
+                    escaped = false;
+                } else if c == '\\' && mode != Mode::Backtick {
+                    masked.push(' ');
+                    escaped = true;
+                } else if (c == '"' && mode == Mode::DoubleQuoted)
+                    || (c == '`' && mode == Mode::Backtick)
+                    || (c == '\'' && mode == Mode::CharLiteral)
+                {
+                    mode = Mode::Code;
+                    masked.push(' ');
+                } else {
+                    masked.push(' ');
+                }
+            }
+        }
+    }
+    masked
 }
 
 /// Colonne 1-based (en caractères) du mot-clé `fn` que `line` porte devant le nom
@@ -2738,5 +2850,67 @@ return;
             report.contains("rhai/unused-parameter"),
             "la directive ne nomme que rhai/unused-function : {report}"
         );
+    }
+
+    /// Scenario : le fn est cherché hors commentaires et chaînes.
+    ///
+    /// Des fonctions jamais appelées dont l'accolade ouvrante est à la ligne
+    /// suivante : une chaîne `"http://x"` devant le mot-clé sur sa ligne, un
+    /// commentaire bloc `/* fn nom( */` sur la même ligne, ou un bloc
+    /// multi-lignes (ici imbriqué) sur les lignes intermédiaires — chaque
+    /// `rhai/unused-function` porte la ligne et la colonne du vrai `fn`, pas
+    /// celles d'un commentaire ou d'une chaîne.
+    #[test]
+    fn le_fn_est_cherche_hors_commentaires_et_chaines() {
+        let base_dir = get_fixture_dir("rhai-checks");
+        let pkg = read_package_yaml(&base_dir.join("package.yaml")).expect("Failed to load package");
+        let config = LintConfig::default();
+        let mut checker = RhaiChecker::new(&base_dir, &base_dir, None, &pkg, &config);
+
+        let source = "\
+\"http://x\"; fn helper_str(p)
+/* fn helper_str( */
+{
+    42
+}
+fn helper_block(p)
+/* fn helper_block(
+   toujours dedans /* imbriqué */
+   fn helper_block( */
+{
+    42
+}
+fn helper_nested(p)
+/* /* */ fn helper_nested( */
+{
+    42
+}
+";
+
+        checker.check_file(&PathBuf::from("scripts/test.rhai"), source);
+        let finalized = checker.finalize();
+
+        // (nom, ligne, colonne du `fn`), lignes numérotées sur `source`.
+        let expected: [(&str, usize, usize); 3] = [
+            ("helper_str", 1, 13),
+            ("helper_block", 6, 1),
+            ("helper_nested", 13, 1),
+        ];
+        for (name, line, column) in expected {
+            let finding = finalized
+                .iter()
+                .find(|f| f.rule == "rhai/unused-function" && f.message.contains(name))
+                .unwrap_or_else(|| panic!("rhai/unused-function attendu pour `{name}` : {finalized:?}"));
+            assert_eq!(
+                finding.line,
+                Some(line),
+                "`{name}` : ligne du `fn` attendue, got {finding:?}"
+            );
+            assert_eq!(
+                finding.column,
+                Some(column),
+                "`{name}` : colonne du `fn` attendue, got {finding:?}"
+            );
+        }
     }
 }
