@@ -9,6 +9,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// `(ligne, colonne)` 1-based (en caractères) d'un point du source vérifiée ;
+/// chaque composante vaut `None` quand la position Rhai ne la porte pas.
+type LineColumn = (Option<usize>, Option<usize>);
+
 const ENTRY_POINT_PATTERNS: &[&str] = &["install.rhai", "delete.rhai", "reconfigure.rhai"];
 
 // (plural, singular) pairs — k8s_resource must be called with the singular kind
@@ -51,7 +55,9 @@ pub struct RhaiChecker<'a> {
     entry_scripts: HashSet<PathBuf>,
     imported_scripts: HashSet<String>,
     scripts_with_entry_points: HashSet<String>,
-    defined_functions: Vec<(String, PathBuf, Position)>,
+    // (nom, fichier, position `(ligne, colonne)` du mot-clé `fn` — position du
+    // bloc de corps en repli), ordre de déclaration.
+    defined_functions: Vec<(String, PathBuf, LineColumn)>,
     called_functions: HashSet<String>,
 }
 
@@ -127,7 +133,8 @@ impl<'a> RhaiChecker<'a> {
                 let var_findings = check_unused_variables(&ast, file, &inline_disables);
                 findings.extend(var_findings);
 
-                let param_findings = check_unused_parameters(&ast, file, self.config, &inline_disables);
+                let param_findings =
+                    check_unused_parameters(&ast, file, source, self.config, &inline_disables);
                 findings.extend(param_findings);
 
                 let empty_catch_findings = check_empty_catch(&ast, file, &inline_disables);
@@ -159,7 +166,7 @@ impl<'a> RhaiChecker<'a> {
                 let context_findings = check_context_hook_no_return(&ast, file);
                 findings.extend(context_findings);
 
-                self.accumulate_functions(&ast, file);
+                self.accumulate_functions(&ast, file, source);
             }
             Err(e) => {
                 if let Some(level) =
@@ -242,12 +249,12 @@ impl<'a> RhaiChecker<'a> {
         .any(|d| d.key == key)
     }
 
-    fn accumulate_functions(&mut self, ast: &AST, file: &Path) {
+    fn accumulate_functions(&mut self, ast: &AST, file: &Path, source: &str) {
         for fn_def in ast.iter_fn_def() {
             let name = fn_def.name.to_string();
             if !name.starts_with("anon$") {
-                self.defined_functions
-                    .push((name, file.to_path_buf(), fn_def.body.position()));
+                let position = fn_keyword_position(source, &name, fn_def.body.position());
+                self.defined_functions.push((name, file.to_path_buf(), position));
             }
         }
 
@@ -292,7 +299,7 @@ impl<'a> RhaiChecker<'a> {
         }
 
         // Check unused-function
-        for (func_name, func_file, func_body) in &self.defined_functions {
+        for (func_name, func_file, func_position) in &self.defined_functions {
             if !self.called_functions.contains(func_name)
                 && !ENTRY_POINT_FUNCTIONS.contains(&func_name.as_str())
                 && let Some(level) = self.config.resolve_level(
@@ -302,7 +309,7 @@ impl<'a> RhaiChecker<'a> {
                     &HashSet::new(),
                 )
             {
-                let (line, column) = line_and_column(*func_body);
+                let (line, column) = *func_position;
                 findings.push(LintFinding {
                     rule: "rhai/unused-function".to_string(),
                     level,
@@ -719,8 +726,85 @@ const fn extract_position(e: &ParseError) -> (Option<usize>, Option<usize>) {
 
 /// `(line, column)` 1-based d'une position Rhai ; une position absente donne `None`
 /// aux deux, une colonne absente (début de ligne) ne donne que la ligne.
-const fn line_and_column(pos: Position) -> (Option<usize>, Option<usize>) {
+const fn line_and_column(pos: Position) -> LineColumn {
     (pos.line(), pos.position())
+}
+
+/// Position `(ligne, colonne)` 1-based du mot-clé `fn` d'une déclaration, d'après
+/// le texte vérifié : l'AST Rhai ne positionne que le bloc de corps. En remontant
+/// depuis la ligne de l'accolade ouvrante (sur celle-ci, seul le texte avant
+/// l'accolade), la première ligne qui porte, hors commentaire `//`, le mot `fn`
+/// suivi du nom de la fonction puis de `(` — ligne et colonne (1-based, en
+/// caractères) de ce `fn`. Introuvable, ou closure (`anon$…`) : la position du
+/// bloc de corps.
+fn fn_keyword_position(source: &str, name: &str, body: Position) -> LineColumn {
+    let body_position = line_and_column(body);
+    if name.starts_with("anon$") {
+        return body_position;
+    }
+    let Some(body_line) = body_position.0 else {
+        return body_position;
+    };
+    let lines: Vec<&str> = source.lines().collect();
+    let Some(brace_index) = body_line.checked_sub(1).filter(|index| *index < lines.len()) else {
+        return body_position;
+    };
+
+    for (index, &line) in lines.iter().enumerate().take(body_line).rev() {
+        // Sur la ligne de l'accolade ouvrante, seul le texte avant l'accolade
+        // compte ; ailleurs, la ligne hors commentaire `//`.
+        let text = if index == brace_index {
+            body_position
+                .1
+                .and_then(|column| char_column_prefix(line, column))
+                .unwrap_or("")
+        } else {
+            line.split_once("//").map_or(line, |(head, _)| head)
+        };
+        if let Some(column) = find_fn_keyword(text, name) {
+            return (Some(index.saturating_add(1)), Some(column));
+        }
+    }
+
+    body_position
+}
+
+/// Colonne 1-based (en caractères) du mot-clé `fn` que `line` porte devant le nom
+/// de fonction `name` puis `(` ; `None` si cette ligne ne le porte pas. Le mot `fn`
+/// doit être isolé — pas collé à un autre identifiant.
+fn find_fn_keyword(line: &str, name: &str) -> Option<usize> {
+    for (byte_index, _) in line.char_indices() {
+        if !line[byte_index..].starts_with("fn") {
+            continue;
+        }
+        let before = &line[..byte_index];
+        let glued_before = before
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_alphanumeric() || c == '_');
+        let after_keyword = line.get(byte_index.saturating_add(2)..).unwrap_or("");
+        let glued_after = after_keyword
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_alphanumeric() || c == '_');
+        if glued_before || glued_after {
+            continue;
+        }
+        let Some(after_name) = after_keyword.trim_start().strip_prefix(name) else {
+            continue;
+        };
+        if after_name.trim_start().starts_with('(') {
+            return Some(before.chars().count().saturating_add(1));
+        }
+    }
+    None
+}
+
+/// Préfixe de `text` avant la colonne 1-based (en caractères) `column` ; `None`
+/// si la colonne dépasse le texte.
+fn char_column_prefix(text: &str, column: usize) -> Option<&str> {
+    let (byte_index, _) = text.char_indices().nth(column.checked_sub(1)?)?;
+    text.get(..byte_index)
 }
 
 fn check_unused_variables(
@@ -792,6 +876,7 @@ fn check_unused_variables(
 fn check_unused_parameters(
     ast: &AST,
     file: &Path,
+    source: &str,
     config: &LintConfig,
     inline_disables: &HashMap<usize, HashSet<String>>,
 ) -> Vec<LintFinding> {
@@ -807,7 +892,7 @@ fn check_unused_parameters(
         let mut used_params: HashMap<String, Position> = HashMap::new();
         collect_used_vars_stmts(fn_def.body.statements(), &mut used_params);
 
-        let (fn_line, fn_column) = line_and_column(fn_def.body.position());
+        let (fn_line, fn_column) = fn_keyword_position(source, &fn_def.name, fn_def.body.position());
         for param_name in &fn_def.params {
             let param_str = param_name.to_string();
             if !param_str.starts_with('_')
@@ -2435,6 +2520,91 @@ return;
             dead.column,
             Some(column_of(source, 7, "let")),
             "dead-code : colonne de l'instruction morte attendue, got {dead:?}"
+        );
+    }
+
+    /// Scenario : les findings de fonction pointent le mot-clé fn.
+    ///
+    /// Un `fn helper_unused(p)` jamais appelée dont l'accolade ouvrante est à la
+    /// ligne suivante, avec un commentaire `// fn helper_unused(` entre les deux :
+    /// `rhai/unused-parameter` (via `check_file`) et `rhai/unused-function` (via
+    /// `finalize`) portent la ligne et la colonne du `fn`, pas celles du bloc de
+    /// corps. Et avec `// vynil-lint-disable rhai/unused-function` en fin de ligne
+    /// du `fn`, le finding est retiré par `apply_inline_disables` — ce que la
+    /// position du bloc de corps laissait échapper (directive et finding alors sur
+    /// des lignes différentes).
+    #[test]
+    fn les_findings_de_fonction_pointent_le_mot_cle_fn() {
+        use crate::linting::LintResultCollector;
+
+        let base_dir = get_fixture_dir("rhai-checks");
+        let pkg = read_package_yaml(&base_dir.join("package.yaml")).expect("Failed to load package");
+        let config = LintConfig::default();
+
+        let source = "\
+    fn helper_unused(p)
+    // fn helper_unused(
+    {
+        42
+    }
+";
+        let mut checker = RhaiChecker::new(&base_dir, &base_dir, None, &pkg, &config);
+        let findings = checker.check_file(&PathBuf::from("scripts/test.rhai"), source);
+
+        let param = findings
+            .iter()
+            .find(|f| f.rule == "rhai/unused-parameter")
+            .expect("rhai/unused-parameter attendu pour le paramètre `p`");
+        assert_eq!(
+            param.line,
+            Some(1),
+            "unused-parameter : ligne du `fn` attendue, got {param:?}"
+        );
+        assert_eq!(
+            param.column,
+            Some(column_of(source, 1, "fn")),
+            "unused-parameter : colonne du `fn` attendue, got {param:?}"
+        );
+
+        let finalized = checker.finalize();
+        let unused = finalized
+            .iter()
+            .find(|f| f.rule == "rhai/unused-function" && f.message.contains("helper_unused"))
+            .expect("rhai/unused-function attendu pour `helper_unused`");
+        assert_eq!(
+            unused.line,
+            Some(1),
+            "unused-function : ligne du `fn` attendue, got {unused:?}"
+        );
+        assert_eq!(
+            unused.column,
+            Some(column_of(source, 1, "fn")),
+            "unused-function : colonne du `fn` attendue, got {unused:?}"
+        );
+
+        // Directive en fin de ligne du `fn` : le finding doit être retiré par le
+        // collecteur, dont la suppression se juge sur `finding.line`.
+        let source_with_directive = "\
+    fn helper_unused(p) // vynil-lint-disable rhai/unused-function
+    // fn helper_unused(
+    {
+        42
+    }
+";
+        let mut directive_checker = RhaiChecker::new(&base_dir, &base_dir, None, &pkg, &config);
+        let mut collector = LintResultCollector::new();
+        collector
+            .extend(directive_checker.check_file(&PathBuf::from("scripts/test.rhai"), source_with_directive));
+        collector.extend(directive_checker.finalize());
+        collector.apply_inline_disables(|_| Some(source_with_directive.to_string()));
+        let report = collector.to_text(LintLevel::Warn);
+        assert!(
+            !report.contains("rhai/unused-function"),
+            "la directive en fin de ligne du `fn` doit retirer le finding : {report}"
+        );
+        assert!(
+            report.contains("rhai/unused-parameter"),
+            "la directive ne nomme que rhai/unused-function : {report}"
         );
     }
 }
