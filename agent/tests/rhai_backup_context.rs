@@ -329,7 +329,8 @@ const PREFIXE_COMPLET: &str = "export RUSTIC_REPOSITORY='rclone:backup:seau/pref
                                RCLONE_CONFIG_BACKUP_TYPE=s3 RCLONE_CONFIG_BACKUP_PROVIDER=Other \
                                RCLONE_CONFIG_BACKUP_ENV_AUTH=true \
                                RCLONE_CONFIG_BACKUP_ENDPOINT='https://s3.exemple:9000' \
-                               RCLONE_CONFIG_BACKUP_REGION=\"$AWS_DEFAULT_REGION\";";
+                               RCLONE_CONFIG_BACKUP_REGION=\"$AWS_DEFAULT_REGION\" \
+                               MALLOC_ARENA_MAX=1;";
 
 /// Fait tourner `backup_context::from_args` sur l'env mocké `envs` et rend `[rustic_env,
 /// s3_url]`. `from_args` ne lit que l'env du process (mocké ici) et ses propres valeurs.
