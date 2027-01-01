@@ -89,6 +89,7 @@ pub const RESERVED_KEYS: &[&str] = &[
     "maintenance_start",
     "maintenance_stop",
     "package_yaml",
+    "pre_delete_backup",
     "render_lint",
     "render_lint_network",
     "render_lint_pod",

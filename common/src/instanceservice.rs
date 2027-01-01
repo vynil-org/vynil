@@ -296,6 +296,10 @@ pub fn service_rhai_register(engine: &mut Engine) {
             ServiceInstance::rhai_set_status_schedule_backup_failed,
         )
         .register_fn(
+            "set_status_backup_failed",
+            ServiceInstance::rhai_set_status_backup_failed,
+        )
+        .register_fn(
             "set_status_init_failed",
             ServiceInstance::rhai_set_status_init_failed,
         )
@@ -472,6 +476,74 @@ mod tests {
             serde_json::json!({ "key": "auth", "hash": "h", "content": "c" }),
             "le corps du patch de set_exports doit porter la carte publiée : {}",
             String::from_utf8_lossy(&requests[1].body)
+        );
+    }
+
+    // ── Scenario (#206, pre_delete_backup.sdd): set_status_backup_failed ──
+    //
+    // Condition `Backuped` à `False` (déjà dans le CRD, inutilisée) + événement
+    // Warning. Le corps est épinglé contre wiremock comme pour `clear_exports` :
+    // il échoue si le patch envoyé change.
+
+    #[tokio::test]
+    async fn set_status_backup_failed_patches_backuped_false_and_warns() {
+        use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
+
+        let server = MockServer::start().await;
+        Mock::given(method("PATCH"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "apiVersion": "vynil.solidite.fr/v1",
+                "kind": "ServiceInstance",
+                "metadata": { "name": "web", "namespace": "default" },
+                "spec": { "jukebox": "jb", "category": "cat", "package": "pkg" },
+            })))
+            .mount(&server)
+            .await;
+
+        // kube construit sa connectivité TLS dès la création du client ; sans
+        // CryptoProvider installé, rustls panique (motif de operator/src/instance_common.rs).
+        rustls::crypto::ring::default_provider().install_default().ok();
+        let client =
+            kube::Client::try_from(kube::Config::new(server.uri().as_str().parse().unwrap())).unwrap();
+
+        let mut instance = make_service_instance(Some(make_status(vec![])));
+        instance
+            .set_status_backup_failed_with_client(client, "pre-delete backup job failed".to_string())
+            .await
+            .unwrap();
+
+        let requests = server.received_requests().await.unwrap();
+        let patch = requests
+            .iter()
+            .find(|request| request.method.as_str() == "PATCH")
+            .expect("un patch de status");
+        let body: serde_json::Value = serde_json::from_slice(&patch.body).unwrap();
+        let conditions = body["status"]["conditions"]
+            .as_array()
+            .expect("des conditions patchées");
+        let backuped = conditions
+            .iter()
+            .find(|condition| condition["type"] == "Backuped")
+            .expect("la condition Backuped");
+        assert_eq!(backuped["status"], "False");
+        assert_eq!(backuped["message"], "pre-delete backup job failed");
+        assert_eq!(backuped["generation"], 1);
+        assert!(
+            conditions
+                .iter()
+                .any(|condition| condition["type"] == "Ready" && condition["status"] == "False"),
+            "Ready passe à False en l'absence de condition Ready : {conditions:?}"
+        );
+
+        // L'événement Warning accompagne le statut (motif tronqué à 1023).
+        let event = requests
+            .iter()
+            .find(|request| request.method.as_str() == "POST")
+            .expect("un événement Warning");
+        let event_body = String::from_utf8_lossy(&event.body);
+        assert!(
+            event_body.contains("BackupFailed"),
+            "l'événement porte le raison BackupFailed : {event_body}"
         );
     }
 }

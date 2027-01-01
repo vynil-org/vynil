@@ -1,5 +1,9 @@
 import "tofu_gen" as tfg;
+import "pre_delete_backup" as pdb;
 fn run(instance, context) {
+    // (#206) Dernière sauvegarde des vitals avant toute destruction : une levée
+    // arrête la lane alors que rien n'est encore supprimé.
+    pdb::run(instance, context);
     let ctx = import_run("delete_pre", instance, context);
     if type_of(ctx) == "map" {
         context = ctx;

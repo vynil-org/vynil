@@ -258,6 +258,15 @@ macro_rules! impl_condition_children {
                     generation,
                 )
             }
+
+            pub fn backup_ko(message: &str, generation: i64) -> ApplicationCondition {
+                ApplicationCondition::new(
+                    message,
+                    ConditionsStatus::False,
+                    ConditionsType::Backuped,
+                    generation,
+                )
+            }
         }
     };
 }
@@ -1529,6 +1538,58 @@ macro_rules! impl_instance_befores {
                 .await?;
                 Ok(result)
             }
+            /// # Errors
+            ///
+            /// Returns `Error::KubeError` when the Kubernetes API call fails.
+            pub async fn set_status_backup_failed(
+                &mut self,
+                reason: String,
+            ) -> $crate::Result<Self> {
+                let client = $crate::context::get_client_async().await;
+                self.set_status_backup_failed_with_client(client, reason)
+                    .await
+            }
+
+            /// Body of [`set_status_backup_failed`] with an injected client, exercised
+            /// by tests against wiremock: condition `Backuped` à `False` et événement
+            /// Warning (#206).
+            async fn set_status_backup_failed_with_client(
+                &mut self,
+                client: ::kube::Client,
+                reason: String,
+            ) -> $crate::Result<Self> {
+                let generation = self.metadata.generation.unwrap_or(1);
+                let mut conditions: Vec<ApplicationCondition> =
+                    self.get_conditions_excluding(vec![
+                        ConditionsType::AgentStarted,
+                        ConditionsType::Backuped,
+                    ]);
+                conditions.push(ApplicationCondition::backup_ko(&reason, generation));
+                if !conditions
+                    .clone()
+                    .into_iter()
+                    .any(|c| c.condition_type == ConditionsType::Ready)
+                {
+                    conditions.push(ApplicationCondition::ready_ko(generation));
+                }
+                let result = self
+                    .patch_status(
+                        client.clone(),
+                        serde_json::json!({ "conditions": conditions }),
+                    )
+                    .await?;
+                let mut note = reason;
+                note.truncate(1023);
+                self.send_event(client, ::kube::runtime::events::Event {
+                    type_: ::kube::runtime::events::EventType::Warning,
+                    reason: "BackupFailed".to_string(),
+                    note: Some(note),
+                    action: "Backup".to_string(),
+                    secondary: None,
+                })
+                .await?;
+                Ok(result)
+            }
 
             // ── Rhai wrappers ─────────────────────────────────────────────────────────
 
@@ -1745,6 +1806,21 @@ macro_rules! impl_instance_befores {
                 ::tokio::task::block_in_place(|| {
                     ::tokio::runtime::Handle::current().block_on(async move {
                         self.set_status_schedule_backup_failed(reason).await
+                    })
+                })
+                .map_err($crate::rhai_err)
+            }
+
+            /// # Errors
+            ///
+            /// Returns a Rhai error when the underlying Kubernetes operation fails.
+            pub fn rhai_set_status_backup_failed(
+                &mut self,
+                reason: String,
+            ) -> $crate::RhaiRes<Self> {
+                ::tokio::task::block_in_place(|| {
+                    ::tokio::runtime::Handle::current().block_on(async move {
+                        self.set_status_backup_failed(reason).await
                     })
                 })
                 .map_err($crate::rhai_err)

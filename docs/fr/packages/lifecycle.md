@@ -80,6 +80,21 @@ récupère chaque objet via `k8s::resource(...)`, le supprime et attend sa dispa
 > (donc sans ses hooks) est par nature *best-effort* et laisse potentiellement des résidus.
 > Voir la limite tenant→service dans [Dépannage](../operations/troubleshooting.md).
 
+### Sauvegarde finale avant suppression
+
+Avant toute phase, la lane de suppression appelle `pre_delete_backup::run(instance, context)`
+(`scripts/lib/pre_delete_backup.rhai`). Quand l'instance a des `vitals`, que les sauvegardes
+planifiées sont activées (`use_backup`) et que le Secret `backup-settings` existe, elle crée
+un Job dédié `<appslug>-pre-delete-backup` — reprenant tel quel le `jobTemplate` du CronJob
+`<appslug>-backups` — et **bloque la suppression** tant que ce Job ne rend pas
+`Complete=True` ou `Failed=True` (un Job en échec ne fait jamais boucler l'attente : la lane
+lève, pose le statut `Backuped=False` et un événement Warning). La lane est rejouable : un
+Job existant appartenant à l'instance est attendu, jamais doublé ; un Job terminé la laisse
+passer.
+
+Pour contourner la sauvegarde et supprimer quand même, poser l'annotation
+`vynil.solidite.fr/skip-backup-on-delete: "true"` sur l'instance (un warning est journalisé).
+
 ## Points d'extension (hooks)
 
 Pour chaque phase et chaque opération, des hooks `*_pre`/`*_post` peuvent être fournis par

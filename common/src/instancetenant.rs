@@ -378,6 +378,10 @@ pub fn tenant_rhai_register(engine: &mut Engine) {
             TenantInstance::rhai_set_status_schedule_backup_failed,
         )
         .register_fn(
+            "set_status_backup_failed",
+            TenantInstance::rhai_set_status_backup_failed,
+        )
+        .register_fn(
             "set_status_init_failed",
             TenantInstance::rhai_set_status_init_failed,
         )
