@@ -539,11 +539,24 @@ fn expr_start_position(expr: &Expr) -> Position {
     }
 }
 
-/// Plus petite position entre un appel et son premier argument.
+/// Plus petite position entre un appel et TOUS ses arguments : rhai compile
+/// `y in a` en `contains(a, y)`, donc l'opérande gauche n'est pas le premier
+/// argument — le minimum porte sur chacun d'eux. Pour un appel qualifié
+/// (`m::f`), la position de l'espace de noms compte aussi ; un appel nu a un
+/// espace de noms vide dont `position()` panique, d'où le garde `is_empty()`,
+/// et `Position::NONE` se compare plus petite que tout, donc est exclue.
 fn fn_call_start_position(f: &FnCallExpr, pos: Position) -> Position {
-    f.args
-        .first()
-        .map_or(pos, |first_arg| pos.min(expr_start_position(first_arg)))
+    let mut start = pos;
+    for arg in &f.args {
+        start = start.min(expr_start_position(arg));
+    }
+    if !f.namespace.is_empty() {
+        let namespace_pos = f.namespace.position();
+        if namespace_pos != Position::NONE {
+            start = start.min(namespace_pos);
+        }
+    }
+    start
 }
 
 /// Position de début d'une instruction : lhs pour une affectation (`y = 2;`
@@ -2582,6 +2595,52 @@ return;
         assert_eq!(dead.len(), 5, "cinq instructions mortes attendues, got {dead:?}");
 
         let expected: [(usize, &str); 5] = [(2, "y"), (3, "y"), (4, "y"), (5, "y"), (6, "!")];
+        for (finding, (line, token)) in dead.iter().zip(expected) {
+            assert_eq!(
+                finding.line,
+                Some(line),
+                "dead-code : ligne {line} attendue, got {finding:?}"
+            );
+            assert_eq!(
+                finding.column,
+                Some(column_of(source, line, token)),
+                "dead-code : colonne du premier caractère de l'instruction attendue, got {finding:?}"
+            );
+        }
+    }
+
+    /// Scenario : dead-code pointe le début d'un `in` et d'un appel qualifié.
+    ///
+    /// Après un `return;`, indentées, `y in a;`, `y !in a;`, `m::f(y);` et
+    /// `m::g();` : rhai compile `y in a` en `contains(a, y)` — l'opérande
+    /// gauche n'est pas le premier argument — et un appel qualifié porte son
+    /// espace de noms séparément ; chaque `rhai/dead-code` porte néanmoins la
+    /// colonne 1-based du premier caractère de l'instruction.
+    #[test]
+    fn dead_code_pointe_le_debut_dun_in_et_dun_appel_qualifie() {
+        let base_dir = get_fixture_dir("rhai-checks");
+        let pkg = read_package_yaml(&base_dir.join("package.yaml")).expect("Failed to load package");
+        let config = LintConfig::default();
+        let mut checker = RhaiChecker::new(&base_dir, &base_dir, None, &pkg, &config);
+
+        let source = "\
+return;
+    y in a;
+    y !in a;
+    m::f(y);
+    m::g();
+";
+
+        let findings = checker.check_file(&PathBuf::from("scripts/test.rhai"), source);
+
+        let dead: Vec<_> = findings.iter().filter(|f| f.rule == "rhai/dead-code").collect();
+        assert_eq!(
+            dead.len(),
+            4,
+            "quatre instructions mortes attendues, got {dead:?}"
+        );
+
+        let expected: [(usize, &str); 4] = [(2, "y"), (3, "y"), (4, "m"), (5, "m")];
         for (finding, (line, token)) in dead.iter().zip(expected) {
             assert_eq!(
                 finding.line,
