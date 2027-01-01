@@ -435,7 +435,8 @@ Example:
     syntax +/− : @rhai_syntax_error_detected, @valid_rhai_no_syntax_error
     unresolved-import −/+/exactly-1 : @resolved_import_no_error,
       @unresolved_import_produces_error, @unresolved_import_no_duplicate
-    dead-code : @dead_code_after_return_detected — ignoré, la règle n'a AUCUN test vivant
+    dead-code : @dead_code_pointe_le_debut_de_l_instruction (premier niveau) ;
+      @dead_code_after_return_detected (corps de fonction) reste ignoré
     unused-script +/− : @unused_script_produces_warning,
       @lifecycle_hook_script_not_flagged_as_unused (maigre, voir Tasks)
     unused-variable −/+/RHS/LHS/underscore/try-block/dot-base/directive :
@@ -637,7 +638,7 @@ Scenario: dead code inside function bodies is a documented non-behaviour
     uniquement les déclarations de premier niveau, et le commentaire d'AST privée porte la
     raison
   Test mappé @dead_code_after_return_detected (ignoré) ; la branche vivante de premier niveau
-    est elle-même non testée (Tasks).
+    est couverte par @dead_code_pointe_le_debut_de_l_instruction.
 
 Scenario: config reconfiguration reaches exactly the eight resolve_level rules
   Given un disable de manifeste pour `rhai/k8s-resource-plural` → ce @Warn peut disparaître ;
