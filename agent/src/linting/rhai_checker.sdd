@@ -123,7 +123,8 @@ Returns:
     `rhai/syntax` : la position du @ParseError ; `rhai/unresolved-import` : l'instruction
     `import` ; `rhai/dead-code` : le premier élément de l'instruction morte (l'opérande de gauche
     d'une affectation ou d'un opérateur binaire, jamais l'opérateur ; l'opérateur d'une
-    expression unaire) ; `rhai/undefined-variable` : la première
+    expression unaire ; le premier segment d'un appel qualifié `m::f()` ; une parenthèse
+    ouvrante n'est pas dans l'AST et n'est pas comptée) ; `rhai/undefined-variable` : la première
     référence du nom dans le corps (ordre du source) ; `rhai/unused-function` et
     `rhai/unused-parameter` : le mot-clé `fn` de la déclaration (voir ci-dessous) ;
     `rhai/wrong-api-mode` : l'appel ;
@@ -134,7 +135,7 @@ Returns:
   Position du `fn` : l'AST Rhai ne la porte pas (seul le bloc de corps est positionné), elle se
     retrouve dans le texte du fichier vérifié : en remontant depuis la ligne de l'accolade
     ouvrante (sur celle-ci, seul le texte avant l'accolade), la première ligne qui porte, hors
-    commentaire `//`, le mot `fn` suivi du nom de la fonction puis de `(`. Ligne et colonne
+    commentaires (`//`, `/* */` imbriqués) et littéraux chaîne ou caractère, le mot `fn` suivi du nom de la fonction puis de `(`. Ligne et colonne
     (1-based, en caractères) sont celles de ce `fn`. Introuvable, ou closure (`anon$…`) :
     la position du bloc de corps.
 
@@ -512,6 +513,18 @@ Scenario: les findings de fonction pointent le mot-clé fn
   Then `rhai/unused-function` et `rhai/unused-parameter` portent la ligne et la colonne du `fn`
   And avec `// vynil-lint-disable rhai/unused-function` en fin de ligne du `fn`, le finding est
     retiré par @apply_inline_disables
+
+Scenario: le fn est cherché hors commentaires et chaînes
+  Given des fonctions jamais appelées dont l'accolade est à la ligne suivante, précédées sur la
+    ligne du `fn` d'une chaîne `"http://x"`, ou suivies d'un commentaire bloc `/* fn nom( */`
+    (même ligne ou ligne intermédiaire, sur une ou plusieurs lignes)
+  When @check_file puis @finalize tournent
+  Then chaque `rhai/unused-function` porte la ligne et la colonne du vrai `fn`
+
+Scenario: dead-code pointe le début d'un `in` et d'un appel qualifié
+  Given après un `return;`, indentées, `y in a;`, `y !in a;`, `m::f(y);` et `m::g();`
+  When @check_file tourne
+  Then chaque `rhai/dead-code` porte la colonne 1-based du premier caractère de l'instruction
 
 Scenario: dead-code pointe le début de l'instruction
   Given après un `return;`, sur des lignes distinctes et indentées, `y = 2;`, `y + y;`,
