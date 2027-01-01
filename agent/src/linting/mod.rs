@@ -6,6 +6,7 @@ use junit_report::{ReportBuilder, TestCase, TestSuiteBuilder};
 use serde::{Deserialize, Serialize};
 use std::{fmt::Write as _, path::PathBuf, str::FromStr};
 
+use config::named_disables;
 pub use config::{LintConfig, parse_inline_disables};
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Copy, Serialize, Deserialize)]
@@ -73,20 +74,27 @@ impl LintResultCollector {
     /// des directives. `source_of` reçoit le fichier tel que stocké (avant `prefix_files`)
     /// et rend le texte dans lequel chercher ; `None` garde le finding. Un finding à ligne
     /// est retiré si la ligne porte sa règle ; un finding sans ligne (il vise le fichier
-    /// entier) est retiré si au moins une ligne du fichier porte sa règle. Les niveaux ne
-    /// sont pas modifiés et l'ordre des findings restants est conservé.
+    /// entier) est retiré si `named_disables` du texte contient sa règle — une directive
+    /// n'importe où dans le fichier compte, y compris seule sur la dernière ligne ou comme
+    /// unique contenu. Les niveaux ne sont pas modifiés et l'ordre des findings restants
+    /// est conservé.
     pub fn apply_inline_disables(&mut self, source_of: impl Fn(&std::path::Path) -> Option<String>) {
-        let mut parsed: std::collections::HashMap<
-            PathBuf,
-            Option<std::collections::HashMap<usize, std::collections::HashSet<String>>>,
-        > = std::collections::HashMap::new();
+        type Directives = (
+            std::collections::HashMap<usize, std::collections::HashSet<String>>,
+            std::collections::HashSet<String>,
+        );
+        let mut parsed: std::collections::HashMap<PathBuf, Option<Directives>> =
+            std::collections::HashMap::new();
         self.findings.retain(|finding| {
-            let directives = parsed
-                .entry(finding.file.clone())
-                .or_insert_with(|| source_of(&finding.file).map(|source| parse_inline_disables(&source)));
+            let directives = parsed.entry(finding.file.clone()).or_insert_with(|| {
+                source_of(&finding.file)
+                    .map(|source| (parse_inline_disables(&source), named_disables(&source)))
+            });
             match (directives, finding.line) {
-                (Some(map), Some(line)) => !map.get(&line).is_some_and(|rules| rules.contains(&finding.rule)),
-                (Some(map), None) => !map.values().any(|rules| rules.contains(&finding.rule)),
+                (Some((map, _)), Some(line)) => {
+                    !map.get(&line).is_some_and(|rules| rules.contains(&finding.rule))
+                }
+                (Some((_, named)), None) => !named.contains(&finding.rule),
                 (None, _) => true,
             }
         });
@@ -489,6 +497,63 @@ mod tests {
         assert!(
             text.contains("0 warning"),
             "le décompte du rapport doit retomber à zéro finding, texte :\n{text}"
+        );
+    }
+
+    /// Scenario : une directive en dernière ligne retire un finding sans ligne.
+    #[test]
+    fn une_directive_en_derniere_ligne_retire_un_finding_sans_ligne() {
+        // Source avec la directive en dernière ligne.
+        let source = "hello\n{{!-- vynil-lint-disable hbs/unused-partial --}}\n";
+        let mut collector = LintResultCollector::new();
+        collector.add(LintFinding {
+            rule: "hbs/unused-partial".to_string(),
+            level: LintLevel::Warn,
+            file: PathBuf::from("handlebars/partials/x.hbs"),
+            line: None,
+            column: None,
+            message: "Partial `x` defined but never used".to_string(),
+        });
+        collector.apply_inline_disables(|_| Some(source.to_string()));
+        assert!(
+            !collector.to_text(LintLevel::Info).contains("hbs/unused-partial"),
+            "la directive en dernière ligne doit retirer le finding sans ligne"
+        );
+
+        // Source réduite à la directive seule.
+        let mut only_directive = LintResultCollector::new();
+        only_directive.add(LintFinding {
+            rule: "hbs/unused-partial".to_string(),
+            level: LintLevel::Warn,
+            file: PathBuf::from("handlebars/partials/x.hbs"),
+            line: None,
+            column: None,
+            message: "Partial `x` defined but never used".to_string(),
+        });
+        only_directive.apply_inline_disables(|_| {
+            Some("{{!-- vynil-lint-disable hbs/unused-partial --}}\n".to_string())
+        });
+        assert!(
+            !only_directive
+                .to_text(LintLevel::Info)
+                .contains("hbs/unused-partial"),
+            "la directive réduite à elle-même doit retirer le finding sans ligne"
+        );
+
+        // But : un finding à ligne 1 de la même règle sur la première source reste.
+        let mut with_line = LintResultCollector::new();
+        with_line.add(LintFinding {
+            rule: "hbs/unused-partial".to_string(),
+            level: LintLevel::Warn,
+            file: PathBuf::from("handlebars/partials/x.hbs"),
+            line: Some(1),
+            column: None,
+            message: "Partial `x` defined but never used".to_string(),
+        });
+        with_line.apply_inline_disables(|_| Some(source.to_string()));
+        assert!(
+            with_line.to_text(LintLevel::Info).contains("hbs/unused-partial"),
+            "un finding à ligne 1 ne doit pas être retiré par une directive sur la ligne 2"
         );
     }
 
