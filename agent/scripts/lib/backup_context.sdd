@@ -191,9 +191,13 @@ Must:
   Poser `rustic_env` dans @from_args (#206) : le préfixe shell que les étapes placent devant
     chaque commande `rustic`, sans rien demander de nouveau au Secret `backup-settings`. En une
     seule ligne, terminé par `;` :
-    `export RUSTIC_REPOSITORY='rclone:backup:<chemin>' RUSTIC_PASSWORD="$RESTIC_PASSWORD" RCLONE_CONFIG=/dev/null RCLONE_CONFIG_BACKUP_TYPE=s3 RCLONE_CONFIG_BACKUP_PROVIDER=Other RCLONE_CONFIG_BACKUP_ENV_AUTH=true RCLONE_CONFIG_BACKUP_ENDPOINT='<endpoint>' RCLONE_CONFIG_BACKUP_REGION="$AWS_DEFAULT_REGION";`
+    `export RUSTIC_REPOSITORY='rclone:backup:<chemin>' RUSTIC_PASSWORD="$RESTIC_PASSWORD" RCLONE_CONFIG=/dev/null RCLONE_CONFIG_BACKUP_TYPE=s3 RCLONE_CONFIG_BACKUP_PROVIDER=Other RCLONE_CONFIG_BACKUP_ENV_AUTH=true RCLONE_CONFIG_BACKUP_ENDPOINT='<endpoint>' RCLONE_CONFIG_BACKUP_REGION="$AWS_DEFAULT_REGION" MALLOC_ARENA_MAX=1;`
     avec ` RCLONE_NO_CHECK_CERTIFICATE=true` avant le `;` si et seulement si `INSECURE_TLS`
     vaut `"true"`.
+  Garder `MALLOC_ARENA_MAX=1` dans ce préfixe : avec les arènes par défaut de la glibc, le pic
+    mémoire de `rustic` est trois fois plus haut à la sauvegarde et jusqu'à deux fois plus à la
+    restauration (mesuré sur 4 Gio, sauvegarde ralentie de 6 %). Posé ici, il vaut pour tous les
+    Pods, CronJobs existants compris.
   Déduire `<endpoint>` et `<chemin>` de `base_path` normalisé : le schéma est ce qui précède
     `://`, `https` à défaut ; `<endpoint>` est `schéma://autorité`, l'autorité s'arrêtant au
     premier `/` ; `<chemin>` joint par `/` ce qui suit l'autorité et `sub_path`, sans `/` en
@@ -379,8 +383,8 @@ Tasks:
   [?] #206 `GOMAXPROCS`/`GOMEMLIMIT`/`GOGC` ne servent plus qu'aux scripts de paquet qui
     appellent `restic` : ils partiront avec `restic`.
   [x] #206 `provider=Other`, `env_auth`, région vide et chemin réduit à un seau : listés en
-    lecture seule avec rclone 1.76.1 sur les 75 chemins des CronJobs et des `initFrom` de daltons
-    et kydah (2027-01-01), tous des dépôts existants. Écriture et ouverture par `rustic` restent à
+    lecture seule avec rclone 1.76.1 sur les dépôts existants des CronJobs et des `initFrom` de
+    deux clusters (2027-01-01), tous trouvés. Écriture et ouverture par `rustic` restent à
     constater (recette).
   [x] `RESTIC_PRUNE` et le warning des vitals non sauvegardés (#349, #339).
   [x] Rendre les noms d'env de base de données utilisables par le shell (issue vynil-org/vynil#368) :

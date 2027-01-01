@@ -123,11 +123,16 @@ how to undo what the installation caused indirectly.
 | Operation | Script | Role |
 |---|---|---|
 | `reconfigure` | `reconfigure.rhai` | Recomputes and reapplies without reinstalling everything (following an options change). |
-| `backup` | `backup.rhai` + `backup_run.rhai` + `backup_prepare_*` | Restic backup of vitals (PostgreSQL, MySQL, MongoDB, Redis, secrets). |
+| `backup` | `backup.rhai` + `backup_run.rhai` + `backup_prepare_*` | Backup of vitals with rustic, in the restic format, (PostgreSQL, MySQL, MongoDB, Redis, secrets). |
 | `restore` | `restore.rhai` + `restore_run.rhai` + `restore_*` | Restore from a snapshot. |
 | `maintenance_start` / `maintenance_stop` | — | Puts the application on pause (scale down) for data operations. |
 
 ## Backup content and retention
+
+The agent backs up and restores with `rustic`, using the `restic` repository format: existing
+repositories are reused as they are. `restic` stays in the image for package scripts that call
+it with `s3_url` and `restic_args`. `rustic` takes no lock and ignores `restic` locks: do not
+run a `restic` prune on a repository while it is in use.
 
 ### What belongs in `vitals/`
 
@@ -143,7 +148,7 @@ ones, so an old credential would replace the one the freshly installed applicati
 
 ### Retention
 
-Once a backup is written and checked, `restic forget … --prune` removes the snapshots that
+Once a backup is written and checked, `rustic forget … --prune` removes the snapshots that
 fall outside the retention policy. It is **enabled by default** and deletes them
 permanently. The `backup-settings` Secret configures it:
 
