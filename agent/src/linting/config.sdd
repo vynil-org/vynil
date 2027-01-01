@@ -47,6 +47,11 @@ Exposes:
     default_level: @LintLevel, inline_disabled: &@HashSet<@String>) -> @Option<@LintLevel>`.
   @parse_inline_disables — `pub fn parse_inline_disables(@source: &@str)
     -> @HashMap<@usize, @HashSet<@String>>` ; l'entrée visible de la crate (via la réexport ./mod.rs).
+  @named_disables — `pub fn named_disables(@source: &@str) -> @HashSet<@String>` : l'union des
+    règles nommées par toutes les directives de désactivation du texte, en mode bloc comme en
+    mode inline, quelle que soit leur position (dernière ligne comprise) ; mêmes familles de
+    marqueurs et même @parse_rules que @parse_inline_disables ; les directives `enable` sont
+    ignorées. Réexportée ou visible comme @parse_inline_disables selon le besoin de ./mod.rs.
   Mécanique privée au fichier (hors surface, gelée ci-dessous) : @extract_block_disable,
     @extract_block_enable, @parse_rules.
 
@@ -271,6 +276,12 @@ Scenario: override is accepted under both spellings with lowercase levels
   When @load s'exécute
   Then les trois réglages sont chargés
   And la même chose écrite avec `override_` et `Warn`/`Error` charge le même contenu
+
+Scenario: named_disables collecte les directives où qu'elles soient
+  Given un texte portant une directive bloc `a/b`, son `enable`, une directive inline `c/d`
+    après du code, et une directive bloc `e/f` en toute dernière ligne
+  When @named_disables s'exécute
+  Then l'ensemble vaut exactement `a/b`, `c/d`, `e/f`
 
 Scenario: inline suppression set wins over everything
   Given @inline_disabled contient `test/rule`, quel que soit un @override_/@disable global

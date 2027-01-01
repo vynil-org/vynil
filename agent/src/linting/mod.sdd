@@ -170,11 +170,12 @@ Must:
     du collecteur les findings qu'une directive `vynil-lint-disable` désigne, quelle que soit la
     règle et que le checker producteur ait ou non consulté la carte des directives.
   @source_of reçoit @file tel que stocké (avant @prefix_files) et rend le texte dans lequel
-    chercher ; @None garde le finding. Le texte passe par @parse_inline_disables.
+    chercher ; @None garde le finding. Le texte passe par @parse_inline_disables (finding à ligne)
+    ou @named_disables (finding sans ligne).
   Finding avec @line `Some(l)` : retiré ssi l'ensemble de la ligne `l` contient sa règle.
-  Finding avec @line @None (il vise le fichier entier) : retiré ssi l'ensemble d'AU MOINS UNE
-    ligne du fichier contient sa règle — une directive seule sur la dernière ligne, qui ne
-    couvre rien, ne compte pas.
+  Finding avec @line @None (il vise le fichier entier) : retiré ssi @named_disables du texte
+    contient sa règle — une directive de désactivation n'importe où dans le fichier compte, y
+    compris seule sur la dernière ligne ou comme unique contenu.
   Aucun niveau n'est modifié et l'ordre des findings restants est conservé.
   # Valeurs de niveau acceptées en désérialisation
   @LintLevel accepte `Info`/`info`, `Warn`/`warn`, `Error`/`error` (@serde alias) ; la
@@ -269,6 +270,13 @@ Scenario: un finding sans ligne est retiré par une directive n'importe où dans
     `{{!-- vynil-lint-disable hbs/unused-partial --}}` précède au moins une ligne
   When @apply_inline_disables tourne
   Then le finding disparaît
+
+Scenario: une directive en dernière ligne retire un finding sans ligne
+  Given un finding `hbs/unused-partial` sans ligne et une source `hello` suivie, en dernière
+    ligne, de `{{!-- vynil-lint-disable hbs/unused-partial --}}` — ou réduite à cette directive
+  When @apply_inline_disables tourne
+  Then le finding disparaît
+  But un finding à ligne 1 de la même règle sur la première source reste
 
 Scenario: la colonne complète la localisation
   Given un finding à la ligne 2 colonne 3 sur `a.hbs`

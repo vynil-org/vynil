@@ -121,13 +121,22 @@ Returns:
     une position absente donne @None aux deux, jamais 0 ; une colonne absente (début de ligne)
     donne `column` @None avec la ligne :
     `rhai/syntax` : la position du @ParseError ; `rhai/unresolved-import` : l'instruction
-    `import` ; `rhai/dead-code` : l'instruction morte ; `rhai/undefined-variable` : la première
-    référence du nom dans le corps (ordre du source) ; `rhai/unused-function` : le bloc de corps
-    de la fonction, comme `rhai/unused-parameter` ; `rhai/wrong-api-mode` : l'appel ;
+    `import` ; `rhai/dead-code` : le premier élément de l'instruction morte (l'opérande de gauche
+    d'une affectation ou d'un opérateur binaire, jamais l'opérateur ; l'opérateur d'une
+    expression unaire) ; `rhai/undefined-variable` : la première
+    référence du nom dans le corps (ordre du source) ; `rhai/unused-function` et
+    `rhai/unused-parameter` : le mot-clé `fn` de la déclaration (voir ci-dessous) ;
+    `rhai/wrong-api-mode` : l'appel ;
     `rhai/k8s-resource-plural` : le littéral de kind ; `rhai/prefer-module` : l'appel ;
     `rhai/wrong-package-type` : la variable ou la chaîne rhs ; `rhai/unused-variable`,
     `rhai/shadowed-variable` : la déclaration ; `rhai/empty-catch` : le `try`.
     `rhai/unused-script` et `rhai/context-hook-no-return` visent le fichier : @None.
+  Position du `fn` : l'AST Rhai ne la porte pas (seul le bloc de corps est positionné), elle se
+    retrouve dans le texte du fichier vérifié : en remontant depuis la ligne de l'accolade
+    ouvrante (sur celle-ci, seul le texte avant l'accolade), la première ligne qui porte, hors
+    commentaire `//`, le mot `fn` suivi du nom de la fonction puis de `(`. Ligne et colonne
+    (1-based, en caractères) sont celles de ce `fn`. Introuvable, ou closure (`anon$…`) :
+    la position du bloc de corps.
 
 Raises:
   Rien, jamais. Zéro site @unwrap, @expect ou @panic dans le code produit (répartition
@@ -494,6 +503,20 @@ Scenario: rhai findings carry line and column
   When @check_file tourne
   Then `rhai/unresolved-import`, `rhai/undefined-variable` et `rhai/dead-code` portent la ligne
     et la colonne 1-based de l'élément fautif
+
+Scenario: les findings de fonction pointent le mot-clé fn
+  Given `fn helper_unused(p)` jamais appelée dont l'accolade ouvrante est à la ligne suivante,
+    un commentaire `// fn helper_unused(` entre les deux
+  When @check_file puis @finalize tournent
+  Then `rhai/unused-function` et `rhai/unused-parameter` portent la ligne et la colonne du `fn`
+  And avec `// vynil-lint-disable rhai/unused-function` en fin de ligne du `fn`, le finding est
+    retiré par @apply_inline_disables
+
+Scenario: dead-code pointe le début de l'instruction
+  Given après un `return;`, sur des lignes distinctes et indentées, `y = 2;`, `y + y;`,
+    `y += 1;`, `y.len();` et `!y;`
+  When @check_file tourne
+  Then chaque `rhai/dead-code` porte la colonne 1-based du premier caractère de l'instruction
 
 Scenario: unused-script reports a package-relative path
   Given `scripts/orphan.rhai` jamais importé, sous un @package_dir relatif
