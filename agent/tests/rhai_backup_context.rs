@@ -330,6 +330,7 @@ const PREFIXE_COMPLET: &str = "export RUSTIC_REPOSITORY='rclone:backup:seau/pref
                                RCLONE_CONFIG_BACKUP_ENV_AUTH=true \
                                RCLONE_CONFIG_BACKUP_ENDPOINT='https://s3.exemple:9000' \
                                RCLONE_CONFIG_BACKUP_REGION=\"$AWS_DEFAULT_REGION\" \
+                               RCLONE_CONFIG_BACKUP_NO_CHECK_BUCKET=true \
                                MALLOC_ARENA_MAX=1;";
 
 /// Fait tourner `backup_context::from_args` sur l'env mocké `envs` et rend `[rustic_env,

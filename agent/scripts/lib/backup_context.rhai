@@ -68,7 +68,7 @@ fn from_args(context) {
             chemin = sub_path;
         }
     }
-    context["rustic_env"] = `export RUSTIC_REPOSITORY='rclone:backup:${chemin}' RUSTIC_PASSWORD="$RESTIC_PASSWORD" RCLONE_CONFIG=/dev/null RCLONE_CONFIG_BACKUP_TYPE=s3 RCLONE_CONFIG_BACKUP_PROVIDER=Other RCLONE_CONFIG_BACKUP_ENV_AUTH=true RCLONE_CONFIG_BACKUP_ENDPOINT='${scheme}://${authority}' RCLONE_CONFIG_BACKUP_REGION="$AWS_DEFAULT_REGION" MALLOC_ARENA_MAX=1`;
+    context["rustic_env"] = `export RUSTIC_REPOSITORY='rclone:backup:${chemin}' RUSTIC_PASSWORD="$RESTIC_PASSWORD" RCLONE_CONFIG=/dev/null RCLONE_CONFIG_BACKUP_TYPE=s3 RCLONE_CONFIG_BACKUP_PROVIDER=Other RCLONE_CONFIG_BACKUP_ENV_AUTH=true RCLONE_CONFIG_BACKUP_ENDPOINT='${scheme}://${authority}' RCLONE_CONFIG_BACKUP_REGION="$AWS_DEFAULT_REGION" RCLONE_CONFIG_BACKUP_NO_CHECK_BUCKET=true MALLOC_ARENA_MAX=1`;
     if host::get_env("INSECURE_TLS") == "true" {
         context["rustic_env"] += " RCLONE_NO_CHECK_CERTIFICATE=true";
     }
