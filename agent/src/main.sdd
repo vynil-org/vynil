@@ -5,7 +5,7 @@ Platform: Rust
 Purpose:
   Point d'entrée du binaire `agent` : installe le fournisseur crypto rustls, enregistre les
     accesseurs K8s du crate common dans `vynil_core`, initialise la journalisation d'environnement,
-    puis dispatche les neuf sous-commandes clap vers leurs modules. Tout le comportement opérationnel
+    puis dispatche les dix sous-commandes clap vers leurs modules. Tout le comportement opérationnel
     vit dans les specs des sous-commandes ; ce fichier ne possède que l'ordre de démarrage et la table de dispatch de haut niveau.
 
 Owns:
@@ -14,14 +14,14 @@ Owns:
 Exposes:
   Rien d'importable : c'est la cible bin `agent` ([[bin]] name = `agent`,
     path = src/main.rs, doc = false). La seule surface visible de l'extérieur est le
-    traitement des argv du processus et les codes de sortie. Les dix modules privés (boxes, crdgen,
+    traitement des argv du processus et les codes de sortie. Les onze modules privés (boxes, bucket, crdgen,
     linting, package, run, service, system, template, tenant, version) sont déclarés ici ;
     `linting` n'est PAS une sous-commande — c'est la bibliothèque de modèles/vérificateurs lint consommée par
     ./package/lint.sdd.
   @Parameters — clap `Parser`, `Debug` ; un seul @command : champ @Commands ; attributs de
     commande `author, version, about, long_about = None` et
     `propagate_version = true` (chaque feuille affiche la version du crate).
-  @Commands — clap `Subcommand`, `Debug`, neuf variantes, aide doc `///` verbatim :
+  @Commands — clap `Subcommand`, `Debug`, dix variantes, aide doc `///` verbatim :
     @Run(run::Parameters) `Run given git repo as a jukebox source`,
     @Crdgen(crdgen::Parameters) `generate CRDs`,
     @Package(package::Parameters) `package sub-command`,
@@ -30,6 +30,7 @@ Exposes:
     @Tenant(tenant::Parameters) `Tenant limited instance sub-command`,
     @Template(template::Parameters) `Template sub-command`,
     @Box(boxes::Parameters) `box sub-command`,
+    @Bucket(bucket::Parameters) `Bucket sub-command: backup and restore an S3 bucket through a rustic repository`,
     @Version(version::Parameters) `Version sub-command`.
   @main — entrée asynchrone via un @tokio::@main nu.
 
@@ -70,13 +71,14 @@ Must:
     les ponts `block_in_place` utilisés par common/core y sont légaux (ils garent un worker).
   Dispatcher de façon synchrone pour @Version (@run retourne ()), @Run (@unwrap_or_else → exit 1,
     `Run failed with: {e:}`), @Crdgen (`CRD generation failed with: {e:}` → exit 2),
+    @Bucket (@unwrap_or_else → exit 1, `Bucket sub-command failed with: {e:}`),
     @Template et @Package (leurs fn run sont sync et possèdent leurs voies de sortie) ; attendre
     @System/@Service/@Tenant/@Box.
   Ne jamais journaliser ni sortir à ce niveau au-delà de ce que les bras de dispatch font en ligne.
 
 Depends on:
   ./run.sdd, ./crdgen.sdd, ./package/mod.sdd, ./system/mod.sdd, ./service/mod.sdd,
-    ./tenant/mod.sdd, ./template/mod.sdd, ./boxes/mod.sdd, ./version.sdd — les neuf
+    ./tenant/mod.sdd, ./template/mod.sdd, ./boxes/mod.sdd, ./bucket.sdd, ./version.sdd — les dix
     bras ; ./../common/src/context.sdd — sémantique de wire_core_k8s ; ./../common/src/lib.sdd
     pour la constante VERSION partagée exposée par `--version` comme par VersionCmd.
 
@@ -92,7 +94,7 @@ Tasks:
       épinglée par /linting.sdd comme contrat du workspace (vérification croisée en attente ./../main.sdd
       homologues) ?
   [ ] Couvrir @main avec un harnais de test au niveau processus (style trycmd/assert_cmd) : zéro
-      test n'existe pour l'ordre de démarrage, la table de dispatch à neuf bras et la matrice
+      test n'existe pour l'ordre de démarrage, la table de dispatch à dix bras et la matrice
       des codes de sortie ci-dessus ; aucun des tests unitaires actuels n'exerce main.rs.
 
 Done when:

@@ -1,0 +1,102 @@
+Spec: AgentBucketCommand
+
+Platform: binaire agent (Rust), `rustic_core` 0.15, `rustic_backend` (rclone), `aws-sdk-s3` (S3)
+
+Purpose:
+  Copier un bucket S3 dans un dépôt au format restic, et l'en restaurer, à la volée : aucun
+    objet n'est écrit sur le disque du Pod (#206, shuss/vynil#47).
+
+Exposes:
+  `agent bucket backup` et `agent bucket restore`, appelées par ./../scripts/lib/backup_buckets.rhai
+    et ./../scripts/lib/restore_buckets.rhai. Elles ne connaissent ni Kubernetes ni COSI.
+
+Accepts:
+  Le bucket, par l'environnement : endpoint, région, nom, clés d'accès. Jamais en argument.
+  Le dépôt : les variables du préfixe `rustic_env` (./../scripts/lib/backup_context.sdd),
+    `<dépôt>` suivi de `/buckets`, mot de passe `RUSTIC_PASSWORD` (que `rustic_env` tire de `RESTIC_PASSWORD`).
+  `--host <nom logique>`, `--tag <tag>` (répétable), `--snapshot <id>` à la restauration.
+
+Returns:
+  Code 0 si tous les objets sont traités. Une ligne finale donne le nombre d'objets, leur taille,
+    les relus, les disparus.
+
+Raises:
+  Code non nul : listing, accès ou dépôt en échec, objet illisible ou tronqué, écriture refusée.
+
+Must:
+  Ranger chaque objet sous un chemin dérivé de l'empreinte de sa clé, et tenir dans le snapshot
+    un manifeste clé → chemin, taille, ETag, Content-Type, Content-Disposition, Content-Encoding,
+    Cache-Control et métadonnées utilisateur. Des clés `a` et `a/b`, une clé finissant par `/`,
+    contenant `..` ou dépassant 255 octets se restaurent à l'identique.
+  Ne pas relire un objet dont taille et date sont inchangées depuis le snapshot parent du même
+    `host` ; reprendre alors son entrée du manifeste parent.
+  Considérer comme en échec un objet dont le nombre d'octets lus diffère de la taille annoncée.
+  Un objet disparu entre le listing et la lecture (suppression légitime) est compté et signalé en
+    warning, sans échec.
+  En cas d'échec, supprimer le snapshot qui vient d'être écrit avant de sortir : aucun snapshot
+    partiel ne doit pouvoir être restauré.
+  Enregistrer un snapshot, même vide, pour un bucket vide.
+  Transmettre chaque clé telle quelle, au listing, à la lecture et à l'écriture : aucune
+    normalisation (`dossier/`, `a//b`, `x/../y`).
+  Adresser le bucket en chemin (path-style). Ne calculer et ne vérifier les sommes de contrôle que
+    si l'opération l'exige : les S3 hors AWS ne les acceptent pas toutes.
+  Ne borner par aucun délai global la lecture ou l'écriture d'un objet : seuls la connexion et un
+    arrêt du flux sont limités. La durée dépend de la taille.
+  Borner les lectures et écritures simultanées, réglables par environnement. Une part de
+    multipart fait au plus 10 Mio ; elle n'est agrandie, au strict nécessaire, que pour qu'un
+    objet tienne dans les 10 000 parts de S3.
+  Reprendre les erreurs réseau transitoires (3 essais avec attente croissante).
+  À la restauration, réécrire clés, contenus et métadonnées du manifeste ; vérifier la taille
+    écrite. Ne supprimer aucun objet du bucket cible.
+  Refermer le dépôt avant de sortir, y compris sur erreur, pour ne laisser aucun `rclone serve`.
+
+Must not:
+  Écrire le contenu d'un objet sur disque.
+  Journaliser une clé d'accès ou le mot de passe du dépôt.
+
+Scenario: second passage sans changement
+  Given un bucket déjà sauvegardé et inchangé
+  When `bucket backup` repasse
+  Then aucun objet n'est lu et un nouveau snapshot complet est écrit
+
+Scenario: clés hostiles
+  Given les objets `a`, `a/b`, `d/`, `x/../y` et une clé de 900 octets
+  When ils sont sauvegardés puis restaurés dans un bucket vide
+  Then les cinq clés et leurs contenus sont identiques
+
+Scenario: clés hostiles sur le protocole S3
+  Given un serveur S3 qui liste `dossier/`, `a//b` et `x/../y`
+  When ils sont sauvegardés
+  Then les requêtes de lecture portent exactement ces clés
+
+Scenario: métadonnées
+  Given un objet avec Content-Type et métadonnée utilisateur, inchangé au second passage
+  When le second snapshot est restauré
+  Then le Content-Type et la métadonnée sont restaurés
+
+Scenario: objet supprimé pendant la sauvegarde
+  Given un objet listé puis supprimé avant sa lecture
+  Then code 0, un warning, l'objet est absent du manifeste
+
+Scenario: lecture tronquée
+  Given un objet dont la lecture s'arrête avant la taille annoncée
+  Then code non nul et aucun nouveau snapshot ne reste
+
+Scenario: objet de plus de 10 000 parts
+  Given un objet plus grand que 10 000 fois la taille de part réglée
+  When il est restauré
+  Then il est écrit en au plus 10 000 parts
+
+Scenario: objet supprimé entre deux sauvegardes
+  Given un objet présent au premier passage, supprimé avant le second
+  When le premier snapshot est restauré
+  Then l'objet revient
+
+Tasks:
+  [ ] Tests contre un serveur S3 de test local, écrits depuis les Scenarios.
+  [ ] Vérifier que le CLI `rustic` 0.12.1 lit, purge et restaure le dépôt écrit par `rustic_core`.
+  [ ] Mesurer mémoire et durée : 100 000 objets, un objet de 4 Gio.
+  [x] Déclarer la sous-commande (./main.sdd) et les dépendances (../Cargo.toml).
+
+Done when:
+  Chaque Scenario a un test passant et les mesures sont consignées.
