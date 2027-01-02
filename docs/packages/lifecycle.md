@@ -153,6 +153,11 @@ repositories are reused as they are. `restic` stays in the image for package scr
 it with `s3_url` and `restic_args`. `rustic` takes no lock and ignores `restic` locks: do not
 run a `restic` prune on a repository while it is in use.
 
+**The backup bucket must exist.** It is the first level of the `BASE_REPO_URL` path, in the
+`backup-settings` Secret. The agent does not create it, whereas `restic init` did: if it is
+missing, the first backup of a repository fails. The folders below the bucket do not need to
+be created.
+
 ### What belongs in `vitals/`
 
 The backup saves the vitals of these kinds: `PersistentVolumeClaim`, `Secret`, `Cluster`
