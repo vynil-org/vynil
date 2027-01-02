@@ -1,0 +1,50 @@
+Spec: RestoreBucketsScript
+
+Platform: bibliothèque de scripts Rhai (moteur vynil-core)
+
+Purpose:
+  Restaurer les buckets d'une instance initialisée par `initFrom`, avec les vitals (#206).
+
+Exposes:
+  @run(@context) — atteint par @import_run("restore_buckets", context) depuis les deux
+    `restore.rhai`, après `restore_run`.
+
+Accepts:
+  @context — namespace, instance, `rustic_env`, `snapshot` (celui des vitals).
+
+Returns:
+  `()`.
+
+Raises:
+  Lève si un bucket qui a un snapshot ne peut pas être restauré.
+
+Must:
+  Retrouver les snapshots de `<dépôt>/buckets` tagués `vitals:<id complet du snapshot restauré>`.
+  Aucun snapshot de bucket (sauvegarde antérieure à cette fonction, ou pas de dépôt `buckets`) :
+    warning, et la restauration continue.
+  Apparier par nom logique (./backup_buckets.sdd).
+  Attendre que le claim soit prêt et son accès accordé, avec une limite ; à l'échéance, lever en
+    nommant le claim (#388).
+  Vérifier le `BucketInfo` comme à la sauvegarde.
+  Ne restaurer un bucket externe que s'il est vide ; sinon warning et bucket laissé intact.
+  Lever si un snapshot n'a pas de bucket cible, en le nommant.
+
+Scenario: restauration sur une nouvelle instance
+  Given un snapshot de bucket tagué du snapshot de vitals restauré
+  Then le claim de même nom logique reçoit les objets et leurs métadonnées
+
+Scenario: sauvegarde ancienne sans bucket
+  Then un warning, pas d'échec
+
+Scenario: claim jamais prêt
+  Then la restauration échoue après la limite et nomme le claim
+
+Scenario: bucket externe non vide
+  Then rien n'y est écrit et un warning le dit
+
+Tasks:
+  [ ] Tests depuis les Scenarios, puis le script et les appels dans les deux `restore.rhai`.
+  [ ] Documenter la restauration (en et fr).
+
+Done when:
+  Chaque Scenario a un test passant et une recette sur cluster a restauré un bucket.

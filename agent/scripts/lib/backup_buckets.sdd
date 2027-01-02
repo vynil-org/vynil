@@ -1,0 +1,78 @@
+Spec: BackupBucketsScript
+
+Platform: bibliothèque de scripts Rhai (moteur vynil-core)
+
+Purpose:
+  Sauvegarder les buckets d'une instance dans le Job de sauvegarde, après les vitals (#206).
+
+Exposes:
+  @run(@context) — atteint par @import_run("backup_buckets", context) depuis les deux
+    `backup.rhai`, après `backup_run` et `maintenance_stop`, avant `backup_check`.
+
+Accepts:
+  @context — namespace, instance, `rustic_env`, les vitals `BucketClaim` de l'instance.
+
+Returns:
+  `()`.
+
+Raises:
+  Lève dès qu'un bucket attendu n'est pas sauvegardé. Les autres buckets sont tentés avant.
+
+Must:
+  Traiter chaque `BucketClaim` des vitals, sauf annoté `vynil.solidite.fr/backup: "false"`
+    (données reconstructibles : loki, mimir, tempo).
+  Traiter chaque Secret du namespace étiqueté `vynil.solidite.fr/backup-bucket: <instance>` :
+    bucket externe, clés `endpoint`, `region`, `bucket`, `AWS_ACCESS_KEY_ID`,
+    `AWS_SECRET_ACCESS_KEY`.
+  Lire les accès au moment du Job : le `BucketAccess` du claim, accordé et non en suppression,
+    puis le `BucketInfo` de son Secret. Rien de tout cela ne figure dans le CronJob.
+  Exiger que `BucketInfo.spec.bucketName` égale `status.bucketName` du claim ; sinon échec.
+  Échouer, sans écrire de snapshot, si l'accès est absent, refusé ou en suppression.
+  Ne jamais modifier un `BucketClaim`, un `BucketAccess` ni son Secret : tout Update sur un accès
+    bloqué en suppression révoque l'utilisateur S3.
+  Donner au bucket un nom logique : nom du claim ou du Secret, sans le préfixe `<appslug>-`.
+    Il reste le même quand l'instance est recréée sous un autre nom.
+  Appeler `agent bucket backup` avec `--host <namespace>/<instance>/<nom logique>` et le tag
+    `vitals:<id>` du snapshot des vitals que ce Job vient d'écrire.
+  Créer le dépôt `<dépôt>/buckets` s'il n'existe pas, et échouer si la création échoue.
+  Vérifier le dépôt des buckets (`rustic check`) après les sauvegardes : un échec fait échouer
+    le Job.
+  Appliquer la même rétention qu'aux vitals (`RESTIC_MAX_*`, `RESTIC_PRUNE`), après les
+    sauvegardes réussies : un snapshot de vitals conservé garde ses buckets.
+  Avertir quand un bucket passe d'un contenu à zéro objet.
+
+Handles:
+  Instance sans bucket : ne rien faire, ne créer aucun dépôt.
+
+Scenario: instance sans bucket
+  Then aucune commande n'est lancée
+
+Scenario: paquet qui n'a que des buckets
+  Given des vitals limités à `BucketClaim` et `BucketAccess`
+  Then le CronJob existe et le bucket est sauvegardé
+
+Scenario: claim exclu
+  Given un claim annoté `vynil.solidite.fr/backup: "false"`
+  Then il est ignoré avec une ligne d'information
+
+Scenario: accès non accordé
+  Given un `BucketAccess` sans `accessGranted`
+  Then le Job échoue et aucun snapshot n'est écrit pour ce bucket
+
+Scenario: BucketInfo d'un autre bucket
+  Given un Secret dont le nom de bucket diffère de celui du claim
+  Then le Job échoue
+
+Scenario: un bucket en échec parmi deux
+  Then le second est sauvegardé et le Job échoue
+
+Tasks:
+  [ ] Tests depuis les Scenarios, puis le script et les appels dans les deux `backup.rhai`.
+  [ ] ClusterRole `<namespace>:backups` : `get`, `list` sur `bucketclaims` et `bucketaccesses`.
+  [ ] ./backup_context.sdd : ne plus avertir que `BucketClaim` et `BucketAccess` ne sont pas
+    sauvegardés.
+  [ ] Documenter (en et fr) : buckets couverts, exclusion, bucket externe, configuration du
+    bucket (politique, CORS, ACL) non sauvegardée.
+
+Done when:
+  Chaque Scenario a un test passant et une recette sur cluster a sauvegardé un vrai claim.

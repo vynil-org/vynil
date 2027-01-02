@@ -2,6 +2,7 @@
 #![cfg_attr(not(test), warn(clippy::arithmetic_side_effects, clippy::indexing_slicing))]
 
 mod boxes;
+mod bucket;
 mod crdgen;
 mod linting;
 mod package;
@@ -41,6 +42,8 @@ pub enum Commands {
     Template(template::Parameters),
     /// box sub-command
     Box(boxes::Parameters),
+    /// Bucket sub-command: backup and restore an S3 bucket through a rustic repository
+    Bucket(bucket::Parameters),
     /// Version sub-command
     Version(version::Parameters),
 }
@@ -76,5 +79,9 @@ async fn main() {
         Commands::Service(args) => service::run(args).await,
         Commands::Tenant(args) => tenant::run(args).await,
         Commands::Box(args) => boxes::run(args).await,
+        Commands::Bucket(args) => bucket::run(args).unwrap_or_else(|e| {
+            tracing::error!("Bucket sub-command failed with: {e:}");
+            process::exit(1)
+        }),
     }
 }

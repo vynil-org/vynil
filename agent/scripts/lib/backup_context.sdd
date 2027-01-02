@@ -195,7 +195,7 @@ Must:
     avec ` RCLONE_NO_CHECK_CERTIFICATE=true` avant le `;` si et seulement si `INSECURE_TLS`
     vaut `"true"`.
   Garder `RCLONE_CONFIG_BACKUP_NO_CHECK_BUCKET=true` dans ce préfixe : sans lui, `rclone` tente
-    de créer le bucket avant de créer un dépôt, et certains S3 (QNAP) répondent par une erreur au
+    de créer le bucket avant de créer un dépôt, et certains S3 répondent par une erreur au
     lieu de « existe déjà ». Le bucket, premier niveau du chemin, doit donc exister ; les dossiers
     au-dessous ne sont que des préfixes d'objets et n'ont pas à être créés.
   Garder `MALLOC_ARENA_MAX=1` dans ce préfixe : avec les arènes par défaut de la glibc, le pic
