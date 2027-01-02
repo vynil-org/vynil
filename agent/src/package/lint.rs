@@ -120,6 +120,7 @@ fn check_unexpected_dirs(
                         level: crate::linting::LintLevel::Warn,
                         file: PathBuf::from(dir_name),
                         line: None,
+                        column: None,
                         message: format!(
                             "Directory '{}' is not expected for {:?} packages",
                             dir_name, package.metadata.usage
@@ -209,6 +210,35 @@ fn run_rhai_checks(
     Ok(())
 }
 
+/// Le finding `package/invalid-manifest` du gate de parse : la position vient d'une
+/// redésérialisation du texte du manifeste par la même voie que `read_package_yaml`,
+/// seule façon de retrouver le `Location` que `serde_yaml::Error` porte (l'erreur
+/// remontée par `read_package_yaml` est déjà aplatie en chaîne).
+fn invalid_manifest_finding(
+    manifest_path: &std::path::Path,
+    error: &common::Error,
+) -> crate::linting::LintFinding {
+    let (line, column) = std::fs::read_to_string(manifest_path)
+        .ok()
+        .and_then(|text| {
+            let result: Result<VynilPackageSource, serde_yaml::Error> =
+                serde_yaml::with::singleton_map_recursive::deserialize(serde_yaml::Deserializer::from_str(
+                    &text,
+                ));
+            result.err().and_then(|e| e.location())
+        })
+        .map_or((None, None), |loc| (Some(loc.line()), Some(loc.column())));
+
+    crate::linting::LintFinding {
+        rule: "package/invalid-manifest".to_string(),
+        level: crate::linting::LintLevel::Error,
+        file: PathBuf::from("package.yaml"),
+        line,
+        column,
+        message: format!("Failed to parse package.yaml: {error}"),
+    }
+}
+
 pub fn run(args: &Parameters) -> Result<()> {
     let mut collector = crate::linting::LintResultCollector::new();
     let _config = crate::linting::LintConfig::load(&args.package_dir);
@@ -221,6 +251,7 @@ pub fn run(args: &Parameters) -> Result<()> {
             level: crate::linting::LintLevel::Error,
             file: PathBuf::from("package.yaml"),
             line: None,
+            column: None,
             message: "package.yaml is missing".to_string(),
         });
         collector.prefix_files(&args.package_dir);
@@ -232,13 +263,7 @@ pub fn run(args: &Parameters) -> Result<()> {
     let package = match read_package_yaml(&manifest_path) {
         Ok(pkg) => pkg,
         Err(e) => {
-            collector.add(crate::linting::LintFinding {
-                rule: "package/invalid-manifest".to_string(),
-                level: crate::linting::LintLevel::Error,
-                file: PathBuf::from("package.yaml"),
-                line: None,
-                message: format!("Failed to parse package.yaml: {e}"),
-            });
+            collector.add(invalid_manifest_finding(&manifest_path, &e));
             collector.prefix_files(&args.package_dir);
             let level_filter = level_filter_to_lint_level(&args.level);
             println!("{}", format_output(&collector, &args.format, level_filter));
@@ -268,6 +293,35 @@ pub fn run(args: &Parameters) -> Result<()> {
     );
 
     run_rhai_checks(&mut rhai_checker, &args.package_dir, &package, &mut collector)?;
+
+    // Directives en ligne : point unique d'application, après les deux familles de
+    // checkers et avant @prefix_files. La source d'un finding est le texte du script
+    // inline pour les identités virtuelles du manifeste, sinon le fichier lu sous
+    // package_dir ; illisible (répertoire compris) → None → le finding tient.
+    collector.apply_inline_disables(|file| {
+        let text = file.to_string_lossy();
+        if text == "package.yaml#value_script" {
+            return package.value_script.clone();
+        }
+        if let Some(name) = text
+            .strip_prefix("package.yaml#prefly(")
+            .and_then(|rest| rest.strip_suffix(')'))
+        {
+            return package.requirements.iter().find_map(|req| {
+                if let VynilPackageRequirement::Prefly {
+                    script,
+                    name: req_name,
+                } = req
+                    && req_name == name
+                {
+                    Some(script.clone())
+                } else {
+                    None
+                }
+            });
+        }
+        std::fs::read_to_string(args.package_dir.join(file)).ok()
+    });
 
     collector.prefix_files(&args.package_dir);
 
@@ -310,6 +364,7 @@ fn check_manifest_fields(
             level: crate::linting::LintLevel::Error,
             file: manifest.clone(),
             line: None,
+            column: None,
             message: format!("Missing required field: {field}"),
         });
     }
@@ -388,6 +443,7 @@ fn check_prerelease_versions(
             level: crate::linting::LintLevel::Warn,
             file: manifest.clone(),
             line: find_line_with_key(manifest_path, "app_version"),
+            column: None,
             message: format!("app_version '{app_version}' contains a pre-release marker (alpha/beta/rc)"),
         });
     }
@@ -401,6 +457,7 @@ fn check_prerelease_versions(
                     level: crate::linting::LintLevel::Warn,
                     file: manifest.clone(),
                     line: find_image_tag_line(manifest_path, name),
+                    column: None,
                     message: format!(
                         "Image '{name}' tag '{tag}' contains a pre-release marker (alpha/beta/rc)"
                     ),
@@ -426,6 +483,7 @@ fn check_options(
                 level: crate::linting::LintLevel::Error,
                 file: manifest.clone(),
                 line,
+                column: None,
                 message: format!("Option '{key}': must be an OpenAPI schema object, got scalar value"),
             });
             continue;
@@ -437,6 +495,7 @@ fn check_options(
                 level: crate::linting::LintLevel::Error,
                 file: manifest.clone(),
                 line,
+                column: None,
                 message: format!("Option '{key}': invalid OpenAPI schema: {e}"),
             });
             continue;
@@ -455,6 +514,7 @@ fn check_options(
                 level: crate::linting::LintLevel::Error,
                 file: manifest.clone(),
                 line,
+                column: None,
                 message: format!("Option '{key}': missing 'type' field in OpenAPI schema"),
             });
         }
@@ -464,6 +524,7 @@ fn check_options(
                 level: crate::linting::LintLevel::Info,
                 file: manifest.clone(),
                 line,
+                column: None,
                 message: format!("Option '{key}': no description provided"),
             });
         }
@@ -473,6 +534,7 @@ fn check_options(
                 level: crate::linting::LintLevel::Warn,
                 file: manifest.clone(),
                 line,
+                column: None,
                 message: format!(
                     "Option '{key}': nested 'properties' sub-schema is not supported for type:object; use a flat 'default:' map at the option root instead"
                 ),
@@ -933,5 +995,144 @@ mod tests {
         let mut collector = crate::linting::LintResultCollector::new();
         check_options(&package, std::path::Path::new(""), &mut collector);
         assert!(!collector.has_errors());
+    }
+
+    #[test]
+    fn a_manifest_syntax_error_is_located() {
+        let dir = tempfile::tempdir().unwrap();
+        let manifest = dir.path().join("package.yaml");
+        // La tabulation de la ligne 3 casse la syntaxe YAML (libyaml : « found a
+        // tab character that violates indentation ») ; serde_yaml la localise en
+        // ligne 3, et le finding doit porter cette ligne et une colonne.
+        std::fs::write(&manifest, "apiVersion: v1\nkind: Package\n\tmetadata: x\n").unwrap();
+
+        let error = common::vynilpackage::read_package_yaml(&manifest)
+            .expect_err("le YAML ci-dessus doit être invalide");
+
+        let finding = invalid_manifest_finding(&manifest, &error);
+        assert_eq!(finding.rule, "package/invalid-manifest");
+        assert_eq!(
+            finding.line,
+            Some(3),
+            "le finding doit porter la ligne de la casse (ligne 3) : {finding:?}"
+        );
+        assert!(
+            finding.column.is_some(),
+            "le finding doit porter une colonne : {finding:?}"
+        );
+    }
+
+    /// Scenario : an inline directive silences the finding and the verdict.
+    #[test]
+    fn an_inline_directive_silences_the_finding_and_the_verdict() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("package.yaml"),
+            "apiVersion: v1\nkind: VynilPackage\nmetadata:\n  name: inline-directive\n  category: test\n  description: Test package for inline directives\n  type: system\n  features: []\nrequirements: []\n",
+        )
+        .unwrap();
+        std::fs::create_dir(dir.path().join("handlebars")).unwrap();
+        let template = dir.path().join("handlebars").join("x.hbs");
+
+        let args = Parameters {
+            package_dir: dir.path().to_path_buf(),
+            config_dir: std::path::PathBuf::from("."),
+            script_dir: None,
+            format: OutputFormat::Text,
+            level: LevelFilter::All,
+            junit_output_filename: None,
+        };
+
+        // Contrôle : sans directive, le helper inconnu est la seule erreur du package
+        // et le verdict est bloquant.
+        std::fs::write(&template, "{{unknown x}}\n").unwrap();
+        assert!(
+            run(&args).is_err(),
+            "sans directive, le package doit échouer sur hbs/unknown-helper"
+        );
+
+        // La directive portant la règle sur la même ligne que l'appel retire le
+        // finding : le verdict devient Ok.
+        std::fs::write(
+            &template,
+            "{{unknown x}}{{!-- vynil-lint-disable hbs/unknown-helper --}}\n",
+        )
+        .unwrap();
+        assert!(
+            run(&args).is_ok(),
+            "la directive en ligne doit retirer le finding hbs/unknown-helper et le verdict doit être Ok"
+        );
+    }
+
+    /// Scenario : inline scripts are silenced by their own directives.
+    #[test]
+    fn inline_scripts_are_silenced_by_their_own_directives() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // value_script et l'exigence Prefly portent chacun un import non résolu
+        // (`rhai/unresolved-import`, niveau Error). Le checker résout ce niveau avec un
+        // ensemble de désactivations vide : seul le closure `apply_inline_disables` de
+        // `run` peut taire ce finding, et pour les identités virtuelles
+        // `package.yaml#value_script` / `package.yaml#prefly(gate)` il ne connaît que le
+        // texte du script inline lui-même (le chemin virtuel n'existe pas sur disque).
+        let write_manifest = |disable_value: bool, disable_prefly: bool| {
+            let value_line = if disable_value {
+                "import \"missing_module\"; // vynil-lint-disable rhai/unresolved-import"
+            } else {
+                "import \"missing_module\";"
+            };
+            let prefly_line = if disable_prefly {
+                "import \"missing_prefly\"; // vynil-lint-disable rhai/unresolved-import"
+            } else {
+                "import \"missing_prefly\";"
+            };
+            std::fs::write(
+                dir.path().join("package.yaml"),
+                format!(
+                    "apiVersion: v1\nkind: VynilPackage\nmetadata:\n  name: inline-script-directives\n  category: test\n  description: Test package for inline script directives\n  type: system\n  features: []\nvalue_script: |\n  {value_line}\nrequirements:\n  - prefly:\n      name: gate\n      script: |\n        {prefly_line}\n"
+                ),
+            )
+            .unwrap();
+        };
+
+        let args = Parameters {
+            package_dir: dir.path().to_path_buf(),
+            config_dir: std::path::PathBuf::from("."),
+            script_dir: None,
+            format: OutputFormat::Text,
+            level: LevelFilter::All,
+            junit_output_filename: None,
+        };
+
+        // Contrôle : sans directive, les deux imports non résolus sont les seules
+        // erreurs du package et le verdict est bloquant.
+        write_manifest(false, false);
+        assert!(
+            run(&args).is_err(),
+            "sans directive, le package doit échouer sur rhai/unresolved-import"
+        );
+
+        // Seule la branche value_script du closure est éprouvée ici : la directive ne
+        // porte que sur value_script, l'erreur du script Prefly tient toujours.
+        write_manifest(true, false);
+        assert!(
+            run(&args).is_err(),
+            "la directive ne portant que sur value_script ne doit pas taire l'erreur du script Prefly"
+        );
+
+        // Et inversement : la directive ne porte que sur le script Prefly, l'erreur de
+        // value_script tient toujours.
+        write_manifest(false, true);
+        assert!(
+            run(&args).is_err(),
+            "la directive ne portant que sur le script Prefly ne doit pas taire l'erreur de value_script"
+        );
+
+        // Chaque script porte sa propre directive : le verdict devient Ok.
+        write_manifest(true, true);
+        assert!(
+            run(&args).is_ok(),
+            "les directives en ligne dans les scripts inline doivent retirer les deux findings et le verdict doit être Ok"
+        );
     }
 }

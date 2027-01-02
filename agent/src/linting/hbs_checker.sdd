@@ -23,9 +23,8 @@ References:
     remplit ; @find_option_line_numbers et @find_section_key_line_numbers (./mod.rs) sont les
     localisateurs de ligne `package.yaml` que ce fichier consomme.
   ./config.sdd — la sémantique de @resolve_level, @parse_inline_disables (le parser de directives
-    vit LÀ-BAS, pas ici) ; le finding cross-seam `[?]` que config.sdd consigne sur les sites d'appel
-    `&@HashSet::new()` et `.get(&0)` est VÉRIFIÉ ici comme vrai (voir câblage Must) — la décision de
-    correctif est reprise dans Tasks ci-dessous selon l'allocation propre à config.sdd.
+    vit LÀ-BAS, pas ici) ; les directives des règles `hbs/…` sont appliquées par
+    @apply_inline_disables (./mod.sdd), pas par ce fichier.
   ./../package/lint.sdd — le seul driver : deux passes (`.hbs` récursif → @check_file,
     `.rhai` récursif → les quatre méthodes scan_rhai_*) sur les sous-répertoires immédiats de
     @package_dir, puis un seul @finalize ; les fichiers `.hbs` à la racine de package_dir ne sont
@@ -80,7 +79,7 @@ Exposes:
     scanners texte purs sur source `.rhai`, sans identité de chemin, sans findings propres —
     ils ne nourrissent que les ensembles d'usage que @finalize consomme.
   Mécanique privée au fichier (non-surface, gelée ici) : @KNOWN_HBS_ROOTS (liste const de
-    13 entrées), @NO_INLINE_DISABLES (@LazyLock de @HashSet vide), @HelperWalker (+ @walk_template
+    13 entrées), @HelperWalker (+ @walk_template
     @visit_element @check_helper @check_values_path @check_image_resource_helper @check_path
     @check_root_var @check_partial), @collect_option_leaf_paths, @is_value_path_covered.
 
@@ -88,8 +87,7 @@ Accepts:
   @new : n'importe quel @package_dir/@pkg/@config (les tests construisent via littéral de
     structure, court-circuitant le scan de répertoire) ; aucunes préconditions d'existence.
   @check_file : @source de TOUT contenu et @file de TOUT chemin — seul le garde d'extension
-    littérale `.hbs` en amont décide ce qui arrive ici ; @parse_inline_disables tourne sur la
-    source avant compilation (ses seules lectures sont les lookups morts gelés).
+    littérale `.hbs` en amont décide ce qui arrive ici.
   scan_rhai_* : textes `.rhai` entiers de la passe 2 du driver, dans l'ordre de l'arbre ;
     appels multiples en union, jamais de soustraction.
   @finalize : rien ; préconditions aucune — sûr sur un checker non parcouru (usage vide).
@@ -155,18 +153,18 @@ Must:
     sous-expressions en position expression/helper sont BIEN vérifiées (@visit_element en
     réentrée) ; commentaires et corps de raw-block ne contribuent à rien.
   # Modèle de ligne
-  Les findings portent `line` = la ligne source 1-based de la PREMIÈRE ligne de l'élément, prise
-    du appairage positionnel @TemplateMapping(@line, @col).0 `elements[i] ↔ mapping[i]` par
+  Les findings portent `line` et `column` = la position source 1-based du début de l'élément, prise
+    du appairage positionnel @TemplateMapping(@line, @col) `elements[i] ↔ mapping[i]` par
     portée de template (les templates de blocs imbriqués se mappent via leur propre mapping ; les
     positions restent absolues dans la source d'origine) ; déficit de mapping → @None (le
-    compilateur n'en produit jamais aujourd'hui). `hbs/syntax` et chaque finding de finalize
-    portent @line @None sauf les quatre règles `package.yaml`, dont la ligne est le résultat du
+    compilateur n'en produit jamais aujourd'hui). Chaque finding de finalize
+    porte @line et @column @None sauf les quatre règles `package.yaml`, dont la ligne est le résultat du
     localisateur texte ./mod.rs pour la clé — un non-located @None (YAML impair) garde le
     finding, sans ligne.
   # RULE hbs/syntax
   Déclencheur : @Template::compile en @Err. Message verbatim : `Syntax error: {e}` (l'affichage
-    Display de l'erreur de compilation handlebars embarque son propre texte ligne/col — non exposé
-    comme @line). Niveau @Error via @resolve_level avec un @HashSet vide NEUF (`&@HashSet::new()`,
+    Display de l'erreur de compilation handlebars embarque son propre texte ligne/col). @line et
+    @column viennent de @TemplateError::pos, @None toutes deux quand elle ne rend rien. Niveau @Error via @resolve_level avec un @HashSet vide NEUF (`&@HashSet::new()`,
     jamais un ensemble de directives). Sur cette voie le walker ne tourne jamais, donc le
     fichier enregistre ZÉRO usage — les touches option/partial/image utilisées UNIQUEMENT dans un
     template infalsable ressortent quand même en unused-* ailleurs (cascade gelée).
@@ -269,8 +267,8 @@ Must:
     section — les SEULS appelants in-crate non-options, cross-seam Tasks). Voie inline (la SEULE
     voie de directives VIVANTE de ce fichier) : relire `package.yaml`, @parse_inline_disables
     dessus, et passer l'ensemble À LA PROPRE LIGNE LOCALISÉE DE LA CLÉ (`@HashSet::default()`
-    quand la ligne est @None ou non couverte — clé sans ligne localisée = directives inertes pour
-    ce finding) ; les findings unused-option-field héritent de la ligne/ensemble de la clé option
+    quand la ligne est @None ou non couverte — un finding sans ligne reste retirable en aval par
+    @apply_inline_disables, voir ./mod.sdd) ; les findings unused-option-field héritent de la ligne/ensemble de la clé option
     PARENT, les lignes de feuille ne sont jamais localisées. Messages :
     `Option `{key}` defined but never used`, `Option `{leaf_path}` defined but never used`,
     `Image `{key}` defined but never used`, `Resource `{key}` defined but never used`.
@@ -289,22 +287,13 @@ Must:
     (gelé).
   # Câblage de niveau (les 15 règles atteignent TOUTES @resolve_level — chacune est
     reconfigurable via `.vynil-lint.yaml` ; c'est la table que lit config.sdd)
-  @Error : `hbs/syntax` (voie inline `&@HashSet::new()`), puis `hbs/unknown-helper`,
-    `hbs/unknown-value`, `hbs/unknown-partial`, `hbs/unknown-image`, `hbs/unknown-resource`
-    et `hbs/context-prefix` — ces six-là partagent la voie inline
-    `self.inline_disables.get(&0)`, physiquement sept sites de code puisque unknown-image et
-    unknown-resource passent par UNE SEULE lookup partagée ; @Warn :
-    `hbs/unknown-root-variable` et `hbs/wrong-package-type` (eux aussi `get(&0)`),
-    `hbs/unused-helper` et `hbs/unused-partial` (`&@HashSet::new()` chacun), et les quatre
-    règles package.yaml (voie VIVANTE par ligne localisée). Vérité directive gelée confirmée
-    depuis ces sites d'appel : les clés de @parse_inline_disables sont 1-based, la clé `0`
-    N'EXISTE JAMAIS, donc les sept sites de code `get(&0)` (8 positions de règle) plus les trois
-    sites `new()` (syntax, unused-helper, unused-partial — 10 sites / 11 positions de règle au
-    total) rendent les directives `{{!-- vynil-lint-disable … --}}` INERTES pour 11 des 15 règles
-    — elles s'appliquent UNIQUEMENT à unused-option/unused-option-field/unused-image/
-    unused-resource sur leurs lignes de clé package.yaml ; l'appel per-.hbs
-    @parse_inline_disables dans @check_file calcule la carte à chaque fichier mais ne la consomme
-    que via les lookups morts `&0`.
+  @Error : `hbs/syntax`, `hbs/unknown-helper`, `hbs/unknown-value`, `hbs/unknown-partial`,
+    `hbs/unknown-image`, `hbs/unknown-resource` et `hbs/context-prefix` ; @Warn :
+    `hbs/unknown-root-variable`, `hbs/wrong-package-type`, `hbs/unused-helper`,
+    `hbs/unused-partial` et les quatre règles package.yaml.
+  Seules les quatre règles package.yaml passent à @resolve_level l'ensemble des directives de
+    leur ligne de clé ; les onze autres passent un @HashSet vide. Ce fichier ne lit AUCUNE
+    directive des `.hbs` : @apply_inline_disables (./mod.sdd) les applique après collecte.
   # Modèle de croyance (contexte que le checker suppose exister)
   Racines via @KNOWN_HBS_ROOTS (ordre ci-dessus) ; `values.<k>` ↔ clés @VynilPackageSource.options
     ; clés image/resource ↔ @BTreeMaps du manifeste ; helpers ↔ liste const native ∪ tiges de
@@ -333,7 +322,7 @@ Handles:
   Fichier dont la compilation échoue — un finding `hbs/syntax`, zéro usage enregistré (cascade
     Must).
   `package.yaml` illisible pendant finalize — localisateurs et désactivations retombent à vide,
-    les findings unused-* s'émettent quand même avec ligne @None et sans voie inline.
+    les findings unused-* s'émettent quand même avec ligne @None.
   Option/schéma sans `properties` — aucun contrôle de feuille pour cette option du tout.
   Nom de partial ni @Name ni @Literal chaîne — saut silencieux (les partials dynamiques sont
     invisibles à l'usage ET à unknown-partial).
@@ -357,10 +346,6 @@ Example:
     hbs/unknown-image, hbs/unknown-resource, hbs/wrong-package-type, hbs/context-prefix,
     hbs/unknown-root-variable, hbs/unused-helper, hbs/unused-partial, hbs/unused-option,
     hbs/unused-option-field, hbs/unused-image, hbs/unused-resource
-  Carte des voies inline (gelée) : VIVANTES uniquement `hbs/unused-option`, `hbs/unused-option-field`,
-    `hbs/unused-image`, `hbs/unused-resource` (ensembles des lignes de clé package.yaml) ;
-    INERTES-PAR-CÂBLAGE pour les 11 autres (`get(&0)` ×7 sites de code sur 8 positions de règle,
-    `new()` ×3 sites sur 3 de plus — 10 sites, 11 règles).
   Les noms de helper que le checker traite spécialement comme des littéraux : `image_from_ctx` et
     `resources_from_ctx` (2e param = lookup de clé) ; les neuf noms enregistrés Vynil et
     l'appartenance à la liste CORE sont des faits possédés par /common/src/handlebarshandler.sdd,
@@ -414,19 +399,9 @@ Tasks:
       déclencheur `{{tenant}}` nu, et son absence dans les hashes.
   [ ] Couvrir le couplage de suppression context-prefix : désactiver `hbs/context-prefix` via
       config retourne `{{context.tenant.x}}` en `hbs/unknown-root-variable` (non testé).
-  [ ] Couvrir le câblage directive de bout en bout dans un package temporaire : les directives
-      `{{!-- … --}}` ne suppriment RIEN pour les 11 règles inertes, les directives en `#` sur une
-      ligne de clé option/image/resource de `package.yaml` suppriment les quatre règles vivantes,
-      les findings à ligne @None restent inertes aux directives ; plus le disable/override
-      `.vynil-lint.yaml` par règle et les voies virtual-path et glob `package.yaml`.
   [ ] Couvrir les contraintes de déterminisme de finalize (les blocs helper/partial arrivent en
       ordre HashSet — les tests doivent affirmer la présence, pas l'ordre) et la cascade d'usage
       sur échec de syntaxe.
-  [ ] Décider+corriger (consigné dans ./config.sdd comme `[?]` cross-seam, alloué ICI) : les 10
-      sites de voie inline — soit indexer le lookup sur la ligne réelle du finding (11 règles
-      gagnent des directives vivantes — mais les lignes des findings .hbs devront alors intersecter
-      la carte), soit supprimer l'appel @parse_inline_disables mort + le statique
-      @NO_INLINE_DISABLES par finding.
   [?] Dérive de table PARTIAL runtime-vs-lint : `register_partial_dir(context.config_dir)` (et
       les noms `render_named`/`register_template` qui suintent) fait que les templates à partial
       partagé déclenchent `hbs/unknown-partial` au lint mais réussissent au déploiement — donner
@@ -476,7 +451,8 @@ Done when:
 Scenario: an unparseable template reports syntax and records nothing else
   Given la source `{{#if foo}}oops` (bloc non fermé) vérifiée sur n'importe quel chemin
   When @check_file tourne
-  Then le seul finding est `hbs/syntax` @Error `Syntax error: {e}` avec @line @None
+  Then le seul finding est `hbs/syntax` @Error `Syntax error: {e}` avec la @line et la @column
+    de l'erreur handlebars
   And aucun usage n'est enregistré pour les clés/partials que ce texte utilisait — un
     `hbs/unused-option` pour eux pourra plus tard venir de @finalize (cascade gelée)
   Le test mappé @hbs_syntax_error_detected n'affirme que la présence règle+niveau, ni le texte du
@@ -644,14 +620,14 @@ Scenario: finalize order and the virtual-vs-real file identities
   And @finalize est répétable, ne muant rien
   Aucun test mappé n'existe.
 
-Scenario: inline directives live only on package.yaml key lines
+Scenario: walker findings carry line and column
+  Given un `.hbs` dont la deuxième ligne est `  {{nohelper x}}`
+  When @check_file tourne
+  Then `hbs/unknown-helper` porte la ligne 2 et la colonne 3
+
+Scenario: inline directives are applied downstream, not by this checker
   Given un fichier `.hbs` finissant par `{{unknown x}}{{!-- vynil-lint-disable hbs/unknown-helper --}}`
-    et une ligne `package.yaml` `host: …  # vynil-lint-disable hbs/unused-option`
-  When le driver vérifie le fichier puis finalise
-  Then la directive `.hbs` ne supprime RIEN (le walker ne lit jamais que la clé 0 de la carte,
-    que @parse_inline_disables n'émet jamais — câblage gelé) ; la directive yaml SILENCE
-    bien `hbs/unused-option` pour `host` (voie vivante), mais seulement si le localisateur a
-    résolu la ligne de `host` — le finding d'une clé non localisable est inerte aux directives
-  And chaque règle reste globalement reconfigurable via `disable`/`override_`/`files` puisque les
+  When @check_file tourne
+  Then le finding est émis ; c'est @apply_inline_disables (./mod.sdd) qui le retire
+  And chaque règle reste globalement reconfigurable via `disable`/`override`/`files` puisque les
     15 appellent @resolve_level
-  Aucun test mappé n'existe (Tasks).

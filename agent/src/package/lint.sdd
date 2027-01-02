@@ -40,8 +40,8 @@ References:
     divergent du code aujourd'hui (voir Tasks).
 
 Depends on:
-  ./../linting/ : @LintResultCollector (@new/@add/@extend/@has_errors/@prefix_files/@to_text/
-    @to_json/@to_junit), @LintFinding, @LintLevel (@Info/@Warn/@Error, @Ord = rang
+  ./../linting/ : @LintResultCollector (@new/@add/@extend/@apply_inline_disables/@has_errors/
+    @prefix_files/@to_text/@to_json/@to_junit), @LintFinding, @LintLevel (@Info/@Warn/@Error, @Ord = rang
     d'affichage), @LintConfig::load, @find_option_line_numbers, @hbs_checker::HbsChecker,
     @rhai_checker::RhaiChecker — specs pending.
   @common::vynilpackage::read_package_yaml et le modèle source — chargement du manifeste.
@@ -147,10 +147,22 @@ Must:
     @check_prerelease_versions) ; @check_unexpected_dirs ; @run_hbs_checks (@LintConfig::load
     une seconde fois, @HbsChecker::new frais) ; @run_rhai_checks (@RhaiChecker::new frais
     avec @package_dir, @config_dir, @script_dir.as_deref(), package, config) ;
-    @prefix_files(@package_dir) ; @println! le rapport filtré ; la voie junit ; le verdict
+    @apply_inline_disables (voir « Directives en ligne ») ; @prefix_files(@package_dir) ; @println! le rapport filtré ; la voie junit ; le verdict
     @has_errors.
   Le premier résultat de @LintConfig::load (dans `_config`) est jeté sans usage avant le
     pipeline — état mort, le second load est celui qui circule (Tasks `[?]`).
+  # Directives en ligne
+  Sur le chemin complet (pas les deux gates de retour anticipé), après les deux familles de
+    checkers et avant @prefix_files, le driver appelle @apply_inline_disables une fois. La
+    source d'un finding est : le texte de @value_script pour `package.yaml#value_script` ; le
+    script de l'exigence pour `package.yaml#prefly({name})` ; sinon le contenu de
+    @package_dir joint à @file, @None si illisible (répertoire compris). Les lignes d'un script
+    inline sont donc celles du script, pas du manifeste. Le rapport, junit et le verdict
+    @has_errors portent sur ce qui reste.
+  # Position d'un manifeste imparsable
+  Gate 2 : le finding `package/invalid-manifest` porte la @line et la @column que rend
+    @serde_yaml::Error::location en redésérialisant le texte du manifeste par la même voie que
+    @read_package_yaml ; @None toutes deux quand l'erreur n'a pas de position.
   # Règle de structure
   @expected_dirs gèle les ensembles attendus par type : @VynilPackageType::System →
     `systems`, `crds`, `scripts`, `handlebars` ; ::Service → `vitals`, `scalables`, `others`,
@@ -219,7 +231,7 @@ Must:
     absolu quand `-p` est absolu.
   # Voies output, artefact et sortie
   stdout est exactement un seul @println! de @format_output : @Json → @to_json, @Text →
-    @to_text (l'encadrement — blocs `[LEVEL] rule file[:line]`, le pied de page français
+    @to_text (l'encadrement — blocs `[LEVEL] rule file[:line[:column]]`, le pied de page français
     `Résultat : N erreur(s), M warning`, la forme JSON findings/summary — appartient à
     ./../linting/mod.rs, pending). Le rapport s'imprime sur tout chemin non-early et aussi
     sur les deux gates de retour anticipé, toujours avant tout @Err.
@@ -407,6 +419,23 @@ Scenario: unexpected known directory warns per type
     rien
   And un répertoire `pods/` warn sous tous les types (bizarrerie figée, Tasks `[?]`)
   Aucun test mappé n'existe.
+
+Scenario: an inline directive silences the finding and the verdict
+  Given un package dont la seule erreur est un helper inconnu, désactivé par une directive sur sa
+    ligne
+  When @run s'exécute
+  Then il retourne @Ok
+
+Scenario: inline scripts are silenced by their own directives
+  Given un @value_script et un script @Prefly qui portent chacun une erreur désactivée par une
+    directive dans le script lui-même
+  When @run s'exécute
+  Then il retourne @Ok
+
+Scenario: a manifest syntax error is located
+  Given un `package.yaml` dont la syntaxe YAML casse à la ligne 3
+  When le driver construit le finding `package/invalid-manifest`
+  Then il porte une ligne et une colonne
 
 Scenario: inline scripts report under virtual manifest paths
   Given un package avec `value_script:` défini et deux exigences @Prefly nommées `auth` et

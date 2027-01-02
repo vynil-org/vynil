@@ -117,17 +117,27 @@ Returns:
     `rhai/context-hook-no-return` ; en cas d'échec de @Engine::compile — exactement un finding
     `rhai/syntax` et rien d'autre, bookkeeping compris (cascade, `Handles`).
   @finalize — findings `rhai/unused-script`, puis findings `rhai/unused-function`.
-  Exactitude des numéros de ligne, gelée par règle : `rhai/syntax` porte la position du
-    @ParseError (@extract_position) ; `rhai/unused-parameter` porte la ligne de position du
-    bloc de corps de fonction ; `rhai/k8s-resource-plural` la ligne du littéral de kind ; `rhai/prefer-module` la ligne de
-    l'appel (@None si l'appel n'a pas de position) ;
-    `rhai/wrong-package-type` la position verbatim de la ligne de la variable ou de la chaîne
-    rhs (@Option, pas d'écrasement) ; `rhai/unused-variable`, `rhai/shadowed-variable` et
-    `rhai/empty-catch` rapportent la ligne de position mais écrasent un noeud sans position à
-    @Some(0) via @unwrap_or — et 0 est insupprimable car @parse_inline_disables ne le clé
-    jamais ; `rhai/unresolved-import` (la position EST en main au match et jetée),
-    `rhai/dead-code`, `rhai/undefined-variable`, `rhai/wrong-api-mode`,
-    `rhai/unused-script` et `rhai/unused-function` portent toujours @None.
+  Positions, gelées par règle — @line et @column viennent TOUJOURS de la même @rhai::Position ;
+    une position absente donne @None aux deux, jamais 0 ; une colonne absente (début de ligne)
+    donne `column` @None avec la ligne :
+    `rhai/syntax` : la position du @ParseError ; `rhai/unresolved-import` : l'instruction
+    `import` ; `rhai/dead-code` : le premier élément de l'instruction morte (l'opérande de gauche
+    d'une affectation ou d'un opérateur binaire, jamais l'opérateur ; l'opérateur d'une
+    expression unaire ; le premier segment d'un appel qualifié `m::f()` ; une parenthèse
+    ouvrante n'est pas dans l'AST et n'est pas comptée) ; `rhai/undefined-variable` : la première
+    référence du nom dans le corps (ordre du source) ; `rhai/unused-function` et
+    `rhai/unused-parameter` : le mot-clé `fn` de la déclaration (voir ci-dessous) ;
+    `rhai/wrong-api-mode` : l'appel ;
+    `rhai/k8s-resource-plural` : le littéral de kind ; `rhai/prefer-module` : l'appel ;
+    `rhai/wrong-package-type` : la variable ou la chaîne rhs ; `rhai/unused-variable`,
+    `rhai/shadowed-variable` : la déclaration ; `rhai/empty-catch` : le `try`.
+    `rhai/unused-script` et `rhai/context-hook-no-return` visent le fichier : @None.
+  Position du `fn` : l'AST Rhai ne la porte pas (seul le bloc de corps est positionné), elle se
+    retrouve dans le texte du fichier vérifié : en remontant depuis la ligne de l'accolade
+    ouvrante (sur celle-ci, seul le texte avant l'accolade), la première ligne qui porte, hors
+    commentaires (`//`, `/* */` imbriqués) et littéraux chaîne ou caractère, le mot `fn` suivi du nom de la fonction puis de `(`. Ligne et colonne
+    (1-based, en caractères) sont celles de ce `fn`. Introuvable, ou closure (`anon$…`) :
+    la position du bloc de corps.
 
 Raises:
   Rien, jamais. Zéro site @unwrap, @expect ou @panic dans le code produit (répartition
@@ -240,7 +250,8 @@ Must:
     ./config.sdd) : @Warn — `rhai/shadowed-variable`, `rhai/dead-code`, `rhai/wrong-api-mode`,
     `rhai/wrong-package-type`, `rhai/unused-variable`, `rhai/empty-catch` ;
     @Error — `rhai/context-hook-no-return`.
-  # Lanes de directive par règle, exactement :
+  # Lanes de directive par règle, exactement — elles décrivent ce que CE fichier consulte ; en
+    aval @apply_inline_disables (./mod.sdd) applique en plus les directives à toute règle :
     Lane FILE-UNION — l'union de tous les ids de règle des plages @parse_inline_disables du
     fichier est ce que reçoivent ces deux appels @resolve_level, donc UNE directive valide
     n'importe où supprime la règle pour le FICHIER ENTIER : `rhai/undefined-variable` et
@@ -271,7 +282,7 @@ Must:
     déclarations mortes produisent N findings répétés, pas un par bloc) ; scanné sur les
     @AST::statements() de premier niveau et les corps Block/If/TryCatch/While/Do/For descendus
     manuellement ; LES CORPS DE FONCTIONS NE SONT JAMAIS SCANNÉS (@AST::statements() est le
-    niveau top ; le test ignoré énonce la raison d'API privée) ; ligne toujours @None.
+    niveau top ; le test ignoré énonce la raison d'API privée) ; position de l'instruction morte.
   — `rhai/unused-variable` @Warn (codé en dur, directives par ligne) : déclarés = chaque
     @Stmt::Var via @AST::walk ; utilisés = le parcours @collect_used_vars_* sur le niveau top
     ET chaque corps de fonction — corps try/catch, arguments d'appels de méthode, côtés LHS et
@@ -295,7 +306,7 @@ Must:
     @collect_declared_vars_stmts (noms @Stmt::Var, variables de boucle for, bindings de catch
     TryCatch — le nom @Expr::Variable du catch) ; références = @collect_used_vars_stmts sur le
     corps ; une référence hors connus et sans préfixe `_` est marquée, DÉDUPLIQUÉE par nom et
-    TRIÉE par nom (le seul tri de ce fichier) ; ligne @None. Les corps de closures ne sont
+    TRIÉE par nom (le seul tri de ce fichier) ; position de la première référence. Les corps de closures ne sont
     jamais descendus (le collecteur ne matche pas l'expression de closure et les définitions
     `anon$` sont sautées), les noms utilisés UNIQUEMENT dans des closures semblent donc
     inutilisés à la passe unused-variable ; les déclarations DE PREMIER NIVEAU ne sont jamais
@@ -355,10 +366,9 @@ Must:
     elle-même n'est pas vérifiée) ; un finding à ligne @None.
   — `rhai/unused-script` @Warn (sensible à la config, directives inertes) : membre de
     @entry_scripts dont la tige n'est dans @imported_scripts ni dans
-    @scripts_with_entry_points ; le @file du finding est le chemin sur disque ancré à
-    @package_dir — la couche de globs de config (que ./config.sdd documente contre des chemins
-    relatifs) n'atteint donc ces findings que quand le flag de répertoire du driver a été
-    passé en relatif (Tasks `[?]).
+    @scripts_with_entry_points ; le @file du finding est RELATIF à @package_dir
+    (`scripts/{nom}.rhai`), comme pour toutes les autres règles : c'est ce chemin que voient les
+    globs de config, les directives et @prefix_files.
   — `rhai/unused-function` @Warn (sensible à la config, directives inertes) : chaque paire de
     @defined_functions (tous les fichiers au parse vérifié collectés par
     @accumulate_functions, noms `anon$` écartés) dont le nom n'est dans @called_functions ni
@@ -426,7 +436,8 @@ Example:
     syntax +/− : @rhai_syntax_error_detected, @valid_rhai_no_syntax_error
     unresolved-import −/+/exactly-1 : @resolved_import_no_error,
       @unresolved_import_produces_error, @unresolved_import_no_duplicate
-    dead-code : @dead_code_after_return_detected — ignoré, la règle n'a AUCUN test vivant
+    dead-code : @dead_code_pointe_le_debut_de_l_instruction (premier niveau) ;
+      @dead_code_after_return_detected (corps de fonction) reste ignoré
     unused-script +/− : @unused_script_produces_warning,
       @lifecycle_hook_script_not_flagged_as_unused (maigre, voir Tasks)
     unused-variable −/+/RHS/LHS/underscore/try-block/dot-base/directive :
@@ -488,10 +499,49 @@ Scenario: parse failure is the only finding, and erases the file's bookkeeping
   Tests mappés @rhai_syntax_error_detected, @valid_rhai_no_syntax_error ; la branche cascade
     n'en a aucun (Tasks).
 
-Scenario: the import ladder, one finding per unresolved literal import, @None line
+Scenario: rhai findings carry line and column
+  Given une source avec, sur des lignes distinctes et indentées, un `import` non résolu, une
+    référence à une variable non déclarée, un `return` suivi d'une instruction
+  When @check_file tourne
+  Then `rhai/unresolved-import`, `rhai/undefined-variable` et `rhai/dead-code` portent la ligne
+    et la colonne 1-based de l'élément fautif
+
+Scenario: les findings de fonction pointent le mot-clé fn
+  Given `fn helper_unused(p)` jamais appelée dont l'accolade ouvrante est à la ligne suivante,
+    un commentaire `// fn helper_unused(` entre les deux
+  When @check_file puis @finalize tournent
+  Then `rhai/unused-function` et `rhai/unused-parameter` portent la ligne et la colonne du `fn`
+  And avec `// vynil-lint-disable rhai/unused-function` en fin de ligne du `fn`, le finding est
+    retiré par @apply_inline_disables
+
+Scenario: le fn est cherché hors commentaires et chaînes
+  Given des fonctions jamais appelées dont l'accolade est à la ligne suivante, précédées sur la
+    ligne du `fn` d'une chaîne `"http://x"`, ou suivies d'un commentaire bloc `/* fn nom( */`
+    (même ligne ou ligne intermédiaire, sur une ou plusieurs lignes)
+  When @check_file puis @finalize tournent
+  Then chaque `rhai/unused-function` porte la ligne et la colonne du vrai `fn`
+
+Scenario: dead-code pointe le début d'un `in` et d'un appel qualifié
+  Given après un `return;`, indentées, `y in a;`, `y !in a;`, `m::f(y);`, `m::g();`,
+    `m::get().apply();`, `m::list()[0];`, `x == 1 && y == 2;`, `x > 0 || ready;` et `x + y ?? z;`
+  When @check_file tourne
+  Then chaque `rhai/dead-code` porte la colonne 1-based du premier caractère de l'instruction
+
+Scenario: dead-code pointe le début de l'instruction
+  Given après un `return;`, sur des lignes distinctes et indentées, `y = 2;`, `y + y;`,
+    `y += 1;`, `y.len();` et `!y;`
+  When @check_file tourne
+  Then chaque `rhai/dead-code` porte la colonne 1-based du premier caractère de l'instruction
+
+Scenario: unused-script reports a package-relative path
+  Given `scripts/orphan.rhai` jamais importé, sous un @package_dir relatif
+  When @finalize tourne
+  Then le @file du finding est `scripts/orphan.rhai`
+
+Scenario: the import ladder, one finding per unresolved literal import
   Given `import "mylib" as lib;` avec scripts/mylib.rhai SUR DISQUE → silencieux
   Given `import "nonexistent" as x;` → EXACTEMENT UN @Error avec le gabarit d'import et la
-    ligne @None, et le nom compte quand même comme importé
+    ligne et colonne de l'`import`, et le nom compte quand même comme importé
   But les branches de résolution @config_dir et des deux @script_dir n'ont AUCUN test (chaque
     suite passe @config_dir = le répertoire des fixtures et @script_dir @None)
   Tests mappés @resolved_import_no_error, @unresolved_import_produces_error,
@@ -529,7 +579,7 @@ Scenario: parameters and undefined variables share the file-union directive lane
   Given ce code plus la directive unused-parameter sur une ligne → suppression SUR FICHIER
     ENTIER pour cette règle (la lane file-union, pas par-ligne)
   Given un corps de fonction utilisant le `con_bug_text` non déclaré (et appelant le nom de
-    helper non vérifié `log_info`) → un finding @Error jamais-déclaré à la ligne @None ; les
+    helper non vérifié `log_info`) → un finding @Error jamais-déclaré à la position de la référence ; les
     paramètres, les lets et le nom bound par catch restent propres ; une directive
     undefined-variable n'importe où dans le fichier supprime tout le fichier
   Tests mappés selon la carte ; @parameter_used_in_closure_operator_no_warning assert une
@@ -602,7 +652,7 @@ Scenario: dead code inside function bodies is a documented non-behaviour
     uniquement les déclarations de premier niveau, et le commentaire d'AST privée porte la
     raison
   Test mappé @dead_code_after_return_detected (ignoré) ; la branche vivante de premier niveau
-    est elle-même non testée (Tasks).
+    est couverte par @dead_code_pointe_le_debut_de_l_instruction.
 
 Scenario: config reconfiguration reaches exactly the eight resolve_level rules
   Given un disable de manifeste pour `rhai/k8s-resource-plural` → ce @Warn peut disparaître ;
@@ -630,9 +680,7 @@ Tasks:
       directive par ligne de `rhai/k8s-resource-plural`, la scission FILE-UNION vs par-ligne
       (directive sur une AUTRE ligne supprimant
       `rhai/undefined-variable`/`rhai/unused-parameter`), la cascade d'échec de parse, les
-      lanes de manifeste virtuelles de bout en bout (y compris leur pseudo-tige partagée), et
-      les bords insupprimables à ligne @Some(0) pour `rhai/unused-variable`,
-      `rhai/shadowed-variable` et `rhai/empty-catch`.
+      lanes de manifeste virtuelles de bout en bout (y compris leur pseudo-tige partagée).
   [ ] Corriger le test vacieux @parameter_used_in_closure_operator_no_warning (il grepe dans
       le message un nom entre guillemets doubles que le gabarit à backticks ne peut pas
       émettre) et @lifecycle_hook_script_not_flagged_as_unused (son fichier hook n'est pas sur
@@ -691,18 +739,8 @@ Tasks:
       normalisant les lanes FILE-UNION (un commentaire isolé réduit actuellement tout un
       fichier au silence) et les deux lookups par-ligne bruts qui ne peuvent jamais recevoir
       d'override.
-  [?] Câblage de `rhai/unused-script` : directives inertes (un ensemble vide frais atteint
-      @resolve_level), ordre d'itération pseudo-aléatoire selon le processus (@HashSet — la
-      promesse d'ordre d'insertion du collecteur devient non déterministe ici), et des fichiers
-      de finding sous le chemin sur disque ancré au package qu'une couche de globs
-      documentée-en-relatif ne peut atteindre quand le flag de répertoire du driver était
-      absolu. Corriger le câblage et geler l'ordre.
-  [?] Inventaire des positions jetées : `rhai/unresolved-import` (position en main, jetée),
-      `rhai/dead-code`, `rhai/undefined-variable`, `rhai/wrong-api-mode` et les deux règles du
-      finalize rapportent toujours @None, tandis que `rhai/unused-variable`,
-      `rhai/shadowed-variable` et `rhai/empty-catch` rapportent @Some(0) pour les noeuds sans
-      position — et 0 est hors de la plage 1-based de @parse_inline_disables donc aucune
-      directive ne peut le clé. Rapporter la meilleure position connue ou @None — pas 0.
+  [?] Ordre d'itération de `rhai/unused-script` pseudo-aléatoire selon le processus (@HashSet —
+      la promesse d'ordre d'insertion du collecteur devient non déterministe ici) : geler l'ordre.
   [?] Contrat d'import des lanes virtuelles : les commentaires du driver déclarent un contexte
       d'opérateur full-API sans résolution d'import attendue, et le runtime construit bien des
       moteurs au répertoire de résolution vide pour ces textes-là, pourtant ce fichier résout

@@ -9,6 +9,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// `(ligne, colonne)` 1-based (en caractères) d'un point du source vérifiée ;
+/// chaque composante vaut `None` quand la position Rhai ne la porte pas.
+type LineColumn = (Option<usize>, Option<usize>);
+
 const ENTRY_POINT_PATTERNS: &[&str] = &["install.rhai", "delete.rhai", "reconfigure.rhai"];
 
 // (plural, singular) pairs — k8s_resource must be called with the singular kind
@@ -51,7 +55,9 @@ pub struct RhaiChecker<'a> {
     entry_scripts: HashSet<PathBuf>,
     imported_scripts: HashSet<String>,
     scripts_with_entry_points: HashSet<String>,
-    defined_functions: Vec<(String, PathBuf)>,
+    // (nom, fichier, position `(ligne, colonne)` du mot-clé `fn` — position du
+    // bloc de corps en repli), ordre de déclaration.
+    defined_functions: Vec<(String, PathBuf, LineColumn)>,
     called_functions: HashSet<String>,
 }
 
@@ -87,7 +93,10 @@ impl<'a> RhaiChecker<'a> {
                 {
                     let is_entry_point = ENTRY_POINT_PATTERNS.contains(&name) || name.starts_with("context_");
                     if !is_entry_point {
-                        entry_scripts.insert(path);
+                        // Chemin relatif à la racine du paquet (`scripts/{nom}.rhai`) :
+                        // c'est ce chemin que voient les globs de config, les directives
+                        // et @prefix_files — pas le chemin joint absolus du scan disque.
+                        entry_scripts.insert(PathBuf::from("scripts").join(name));
                     }
                 }
             }
@@ -124,7 +133,8 @@ impl<'a> RhaiChecker<'a> {
                 let var_findings = check_unused_variables(&ast, file, &inline_disables);
                 findings.extend(var_findings);
 
-                let param_findings = check_unused_parameters(&ast, file, self.config, &inline_disables);
+                let param_findings =
+                    check_unused_parameters(&ast, file, source, self.config, &inline_disables);
                 findings.extend(param_findings);
 
                 let empty_catch_findings = check_empty_catch(&ast, file, &inline_disables);
@@ -156,18 +166,20 @@ impl<'a> RhaiChecker<'a> {
                 let context_findings = check_context_hook_no_return(&ast, file);
                 findings.extend(context_findings);
 
-                self.accumulate_functions(&ast, file);
+                self.accumulate_functions(&ast, file, source);
             }
             Err(e) => {
                 if let Some(level) =
                     self.config
                         .resolve_level("rhai/syntax", file, LintLevel::Error, &HashSet::new())
                 {
+                    let (line, column) = extract_position(&e);
                     findings.push(LintFinding {
                         rule: "rhai/syntax".to_string(),
                         level,
                         file: file.to_path_buf(),
-                        line: extract_position(&e),
+                        line,
+                        column,
                         message: format!("Syntax error: {e}"),
                     });
                 }
@@ -183,7 +195,7 @@ impl<'a> RhaiChecker<'a> {
         ast.walk(&mut |nodes: &[ASTNode]| {
             if let Some(node) = nodes.last()
                 && let ASTNode::Stmt(stmt) = node
-                && let Stmt::Import(import_data, _) = stmt
+                && let Stmt::Import(import_data, pos) = stmt
             {
                 let (path_expr, _alias) = &**import_data;
                 if let Expr::StringConstant(module_name, _) = path_expr {
@@ -196,11 +208,13 @@ impl<'a> RhaiChecker<'a> {
                             &HashSet::new(),
                         )
                     {
+                        let (line, column) = line_and_column(*pos);
                         findings.push(LintFinding {
                             rule: "rhai/unresolved-import".to_string(),
                             level,
                             file: file.to_path_buf(),
-                            line: None,
+                            line,
+                            column,
                             message: format!("Cannot resolve import \"{module_name}\""),
                         });
                     }
@@ -235,11 +249,12 @@ impl<'a> RhaiChecker<'a> {
         .any(|d| d.key == key)
     }
 
-    fn accumulate_functions(&mut self, ast: &AST, file: &Path) {
+    fn accumulate_functions(&mut self, ast: &AST, file: &Path, source: &str) {
         for fn_def in ast.iter_fn_def() {
             let name = fn_def.name.to_string();
             if !name.starts_with("anon$") {
-                self.defined_functions.push((name, file.to_path_buf()));
+                let position = fn_keyword_position(source, &name, fn_def.body.position());
+                self.defined_functions.push((name, file.to_path_buf(), position));
             }
         }
 
@@ -277,13 +292,14 @@ impl<'a> RhaiChecker<'a> {
                     level,
                     file: script_path.clone(),
                     line: None,
+                    column: None,
                     message: format!("Script `{file_stem}` defined but never imported"),
                 });
             }
         }
 
         // Check unused-function
-        for (func_name, func_file) in &self.defined_functions {
+        for (func_name, func_file, func_position) in &self.defined_functions {
             if !self.called_functions.contains(func_name)
                 && !ENTRY_POINT_FUNCTIONS.contains(&func_name.as_str())
                 && let Some(level) = self.config.resolve_level(
@@ -293,11 +309,13 @@ impl<'a> RhaiChecker<'a> {
                     &HashSet::new(),
                 )
             {
+                let (line, column) = *func_position;
                 findings.push(LintFinding {
                     rule: "rhai/unused-function".to_string(),
                     level,
                     file: func_file.clone(),
-                    line: None,
+                    line,
+                    column,
                     message: format!("Function `{func_name}` defined but never called"),
                 });
             }
@@ -310,11 +328,12 @@ impl<'a> RhaiChecker<'a> {
 /// Recursively collects variable names used in an expression.
 /// Unlike `ast.walk()`, this correctly descends into method call arguments
 /// (rhai 1.20.0 `ast.walk()` skips them).
-fn collect_used_vars_expr(expr: &Expr, vars: &mut HashSet<String>) {
+fn collect_used_vars_expr(expr: &Expr, vars: &mut HashMap<String, Position>) {
     match expr {
-        Expr::Variable(var_data, _, _) => {
+        Expr::Variable(var_data, _, pos) => {
             let (_, name, _, _) = &**var_data;
-            vars.insert(name.to_string());
+            // La première référence gagne : c'est elle que porte le finding.
+            vars.entry(name.to_string()).or_insert(*pos);
         }
         Expr::Dot(data, _, _) | Expr::Index(data, _, _) => {
             collect_used_vars_expr(&data.lhs, vars);
@@ -356,13 +375,13 @@ fn collect_used_vars_expr(expr: &Expr, vars: &mut HashSet<String>) {
     }
 }
 
-fn collect_used_vars_stmts(stmts: &[Stmt], vars: &mut HashSet<String>) {
+fn collect_used_vars_stmts(stmts: &[Stmt], vars: &mut HashMap<String, Position>) {
     for stmt in stmts {
         collect_used_vars_stmt(stmt, vars);
     }
 }
 
-fn collect_used_vars_stmt(stmt: &Stmt, vars: &mut HashSet<String>) {
+fn collect_used_vars_stmt(stmt: &Stmt, vars: &mut HashMap<String, Position>) {
     match stmt {
         Stmt::Var(var_data, _, _) => {
             let (_, init, _) = &**var_data;
@@ -420,11 +439,13 @@ fn check_shadowing_scoped(
                 let name = ident.name.to_string();
                 if !name.starts_with('_') {
                     if scope_stack.iter().any(|s| s.contains(&name)) {
+                        let (line, column) = line_and_column(*pos);
                         findings.push(LintFinding {
                             rule: "rhai/shadowed-variable".to_string(),
                             level: LintLevel::Warn,
                             file: file.to_path_buf(),
-                            line: Some(pos.line().unwrap_or(0)),
+                            line,
+                            column,
                             message: format!("Variable `{name}` shadows a previous declaration"),
                         });
                     }
@@ -473,12 +494,14 @@ fn check_dead_code(ast: &AST, file: &Path) -> Vec<LintFinding> {
 fn check_statements_for_dead_code(statements: &[Stmt], file: &Path, findings: &mut Vec<LintFinding>) {
     for (idx, stmt) in statements.iter().enumerate() {
         if matches!(stmt, Stmt::Return(..) | Stmt::BreakLoop(..)) {
-            for _dead_idx in idx.saturating_add(1)..statements.len() {
+            for dead_stmt in statements.iter().skip(idx.saturating_add(1)) {
+                let (line, column) = line_and_column(stmt_start_position(dead_stmt));
                 findings.push(LintFinding {
                     rule: "rhai/dead-code".to_string(),
                     level: LintLevel::Warn,
                     file: file.to_path_buf(),
-                    line: None,
+                    line,
+                    column,
                     message: "Unreachable code after return or break".to_string(),
                 });
             }
@@ -501,6 +524,57 @@ fn check_statements_for_dead_code(statements: &[Stmt], file: &Path, findings: &m
             }
             _ => {}
         }
+    }
+}
+
+/// Position de début d'une expression : pour un appel — opérateur binaire ou
+/// unaire compris, dont rhai stocke la position de l'OPÉRATEUR, qui se situe
+/// entre les opérandes pour un binaire — la plus petite position entre l'appel
+/// et son premier argument (récursivement) ; `Dot`/`Index` descendent vers
+/// leur opérande gauche et `And`/`Or`/`Coalesce` vers leur premier opérande,
+/// en récursant, pour ne jamais reprendre la position brute d'un appel ou
+/// d'un opérande imbriqué (rhai ne descend lui-même que d'un niveau) ; sinon
+/// `Expr::start_position`.
+fn expr_start_position(expr: &Expr) -> Position {
+    match expr {
+        Expr::FnCall(f, pos) => fn_call_start_position(f, *pos),
+        Expr::Dot(x, ..) | Expr::Index(x, ..) => expr_start_position(&x.lhs),
+        Expr::And(x, ..) | Expr::Or(x, ..) | Expr::Coalesce(x, ..) => {
+            x.first().map_or(Position::NONE, expr_start_position)
+        }
+        other => other.start_position(),
+    }
+}
+
+/// Plus petite position entre un appel et TOUS ses arguments : rhai compile
+/// `y in a` en `contains(a, y)`, donc l'opérande gauche n'est pas le premier
+/// argument — le minimum porte sur chacun d'eux. Pour un appel qualifié
+/// (`m::f`), la position de l'espace de noms compte aussi ; un appel nu a un
+/// espace de noms vide dont `position()` panique, d'où le garde `is_empty()`,
+/// et `Position::NONE` se compare plus petite que tout, donc est exclue.
+fn fn_call_start_position(f: &FnCallExpr, pos: Position) -> Position {
+    let mut start = pos;
+    for arg in &f.args {
+        start = start.min(expr_start_position(arg));
+    }
+    if !f.namespace.is_empty() {
+        let namespace_pos = f.namespace.position();
+        if namespace_pos != Position::NONE {
+            start = start.min(namespace_pos);
+        }
+    }
+    start
+}
+
+/// Position de début d'une instruction : lhs pour une affectation (`y = 2;`
+/// et `y += 1;` pointent sinon l'opérateur), début de l'expression pour
+/// `Stmt::Expr`/`Stmt::FnCall`, position propre pour le reste (`let`, blocs…).
+fn stmt_start_position(stmt: &Stmt) -> Position {
+    match stmt {
+        Stmt::Assignment(data) => expr_start_position(&data.1.lhs),
+        Stmt::Expr(expr) => expr_start_position(expr),
+        Stmt::FnCall(f, pos) => fn_call_start_position(f, *pos),
+        other => other.position(),
     }
 }
 
@@ -566,24 +640,26 @@ fn check_undefined_variables(
             .collect();
         collect_declared_vars_stmts(fn_def.body.statements(), &mut known);
 
-        let mut refs = HashSet::new();
+        let mut refs: HashMap<String, Position> = HashMap::new();
         collect_used_vars_stmts(fn_def.body.statements(), &mut refs);
 
-        let mut flagged: Vec<String> = refs
+        let mut flagged: Vec<(String, Position)> = refs
             .into_iter()
-            .filter(|name| !known.contains(name) && !name.starts_with('_'))
+            .filter(|(name, _)| !known.contains(name) && !name.starts_with('_'))
             .collect();
-        flagged.sort();
+        flagged.sort_by(|a, b| a.0.cmp(&b.0));
 
-        for name in flagged {
+        for (name, pos) in flagged {
             if let Some(level) =
                 config.resolve_level("rhai/undefined-variable", file, LintLevel::Error, &file_disabled)
             {
+                let (line, column) = line_and_column(pos);
                 findings.push(LintFinding {
                     rule: "rhai/undefined-variable".to_string(),
                     level,
                     file: file.to_path_buf(),
-                    line: None,
+                    line,
+                    column,
                     message: format!("Variable `{name}` is used but never declared"),
                 });
             }
@@ -606,14 +682,16 @@ fn check_empty_catch(
     ast.walk(&mut |nodes: &[ASTNode]| {
         if let Some(ASTNode::Stmt(Stmt::TryCatch(data, pos))) = nodes.last() {
             if data.branch.statements().is_empty() {
-                let line = pos.line().unwrap_or(0);
-                let disabled = empty_catch_disabled(line, data.branch.end_position(), inline_disables);
+                let (line, column) = line_and_column(*pos);
+                let disabled =
+                    empty_catch_disabled(line.unwrap_or(0), data.branch.end_position(), inline_disables);
                 if !disabled {
                     findings.push(LintFinding {
                         rule: "rhai/empty-catch".to_string(),
                         level: LintLevel::Warn,
                         file: file.to_path_buf(),
-                        line: Some(line),
+                        line,
+                        column,
                         message: "Empty catch block silently ignores errors".to_string(),
                     });
                 }
@@ -653,14 +731,16 @@ fn check_stmts_for_empty_catch(
         match stmt {
             Stmt::TryCatch(data, pos) => {
                 if data.branch.statements().is_empty() {
-                    let line = pos.line().unwrap_or(0);
-                    let disabled = empty_catch_disabled(line, data.branch.end_position(), inline_disables);
+                    let (line, column) = line_and_column(*pos);
+                    let disabled =
+                        empty_catch_disabled(line.unwrap_or(0), data.branch.end_position(), inline_disables);
                     if !disabled {
                         findings.push(LintFinding {
                             rule: "rhai/empty-catch".to_string(),
                             level: LintLevel::Warn,
                             file: file.to_path_buf(),
-                            line: Some(line),
+                            line,
+                            column,
                             message: "Empty catch block silently ignores errors".to_string(),
                         });
                     }
@@ -691,8 +771,203 @@ fn check_stmts_for_empty_catch(
     }
 }
 
-const fn extract_position(e: &ParseError) -> Option<usize> {
-    e.position().line()
+const fn extract_position(e: &ParseError) -> (Option<usize>, Option<usize>) {
+    (e.position().line(), e.position().position())
+}
+
+/// `(line, column)` 1-based d'une position Rhai ; une position absente donne `None`
+/// aux deux, une colonne absente (début de ligne) ne donne que la ligne.
+const fn line_and_column(pos: Position) -> LineColumn {
+    (pos.line(), pos.position())
+}
+
+/// Position `(ligne, colonne)` 1-based du mot-clé `fn` d'une déclaration, d'après
+/// le texte vérifié : l'AST Rhai ne positionne que le bloc de corps. En remontant
+/// depuis la ligne de l'accolade ouvrante (sur celle-ci, seul le texte avant
+/// l'accolade), la première ligne qui porte, hors commentaires (`//`, `/* */`
+/// imbriqués) et littéraux (`"..."`, backtick, `'c'`), le mot `fn` suivi du nom
+/// de la fonction puis de `(` — ligne et colonne (1-based, en caractères) de ce
+/// `fn`. Introuvable, ou closure (`anon$…`) : la position du bloc de corps.
+fn fn_keyword_position(source: &str, name: &str, body: Position) -> LineColumn {
+    let body_position = line_and_column(body);
+    if name.starts_with("anon$") {
+        return body_position;
+    }
+    let Some(body_line) = body_position.0 else {
+        return body_position;
+    };
+    let blanked = blank_comments_and_literals(source);
+    let lines: Vec<&str> = blanked.lines().collect();
+    let Some(brace_index) = body_line.checked_sub(1).filter(|index| *index < lines.len()) else {
+        return body_position;
+    };
+
+    for (index, &line) in lines.iter().enumerate().take(body_line).rev() {
+        // Sur la ligne de l'accolade ouvrante, seul le texte avant l'accolade
+        // compte ; ailleurs, la ligne hors commentaires et littéraux — déjà
+        // vidés d'espaces par `blank_comments_and_literals`.
+        let text = if index == brace_index {
+            body_position
+                .1
+                .and_then(|column| char_column_prefix(line, column))
+                .unwrap_or("")
+        } else {
+            line
+        };
+        if let Some(column) = find_fn_keyword(text, name) {
+            return (Some(index.saturating_add(1)), Some(column));
+        }
+    }
+
+    body_position
+}
+
+/// Copie de `source` où le contenu des commentaires (`//` jusqu'à fin de ligne ;
+/// `/* */` imbriqués, multi-lignes) et des littéraux (`"..."` avec échappements,
+/// backtick multi-lignes, `'c'`) est remplacé par des espaces. Les retours à la
+/// ligne sont préservés et chaque ligne garde le même nombre de caractères : les
+/// colonnes 1-based en caractères de `source` restent valides sur la copie.
+fn blank_comments_and_literals(source: &str) -> String {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Mode {
+        Code,
+        LineComment,
+        BlockComment { depth: usize },
+        DoubleQuoted,
+        Backtick,
+        CharLiteral,
+    }
+
+    let mut masked = String::with_capacity(source.len());
+    let mut mode = Mode::Code;
+    // Vrai juste après un `\` dans un littéral : le caractère suivant est
+    // échappé, jamais un délimiteur (les backticks n'ont pas d'échappement).
+    let mut escaped = false;
+    let mut chars = source.chars().peekable();
+    while let Some(c) = chars.next() {
+        match mode {
+            Mode::Code => match c {
+                '/' if chars.peek() == Some(&'/') => {
+                    chars.next();
+                    mode = Mode::LineComment;
+                    masked.push(' ');
+                    masked.push(' ');
+                }
+                '/' if chars.peek() == Some(&'*') => {
+                    chars.next();
+                    mode = Mode::BlockComment { depth: 1 };
+                    masked.push(' ');
+                    masked.push(' ');
+                }
+                '"' => {
+                    mode = Mode::DoubleQuoted;
+                    escaped = false;
+                    masked.push(' ');
+                }
+                '`' => {
+                    mode = Mode::Backtick;
+                    escaped = false;
+                    masked.push(' ');
+                }
+                '\'' => {
+                    mode = Mode::CharLiteral;
+                    escaped = false;
+                    masked.push(' ');
+                }
+                _ => masked.push(c),
+            },
+            Mode::LineComment => {
+                if c == '\n' || c == '\r' {
+                    mode = Mode::Code;
+                    masked.push(c);
+                } else {
+                    masked.push(' ');
+                }
+            }
+            Mode::BlockComment { depth } => match c {
+                '*' if chars.peek() == Some(&'/') => {
+                    chars.next();
+                    masked.push(' ');
+                    masked.push(' ');
+                    mode = if depth == 1 {
+                        Mode::Code
+                    } else {
+                        Mode::BlockComment {
+                            depth: depth.saturating_sub(1),
+                        }
+                    };
+                }
+                '/' if chars.peek() == Some(&'*') => {
+                    chars.next();
+                    masked.push(' ');
+                    masked.push(' ');
+                    mode = Mode::BlockComment {
+                        depth: depth.saturating_add(1),
+                    };
+                }
+                '\n' | '\r' => masked.push(c),
+                _ => masked.push(' '),
+            },
+            Mode::DoubleQuoted | Mode::Backtick | Mode::CharLiteral => {
+                if c == '\n' || c == '\r' {
+                    masked.push(c);
+                } else if escaped {
+                    masked.push(' ');
+                    escaped = false;
+                } else if c == '\\' && mode != Mode::Backtick {
+                    masked.push(' ');
+                    escaped = true;
+                } else if (c == '"' && mode == Mode::DoubleQuoted)
+                    || (c == '`' && mode == Mode::Backtick)
+                    || (c == '\'' && mode == Mode::CharLiteral)
+                {
+                    mode = Mode::Code;
+                    masked.push(' ');
+                } else {
+                    masked.push(' ');
+                }
+            }
+        }
+    }
+    masked
+}
+
+/// Colonne 1-based (en caractères) du mot-clé `fn` que `line` porte devant le nom
+/// de fonction `name` puis `(` ; `None` si cette ligne ne le porte pas. Le mot `fn`
+/// doit être isolé — pas collé à un autre identifiant.
+fn find_fn_keyword(line: &str, name: &str) -> Option<usize> {
+    for (byte_index, _) in line.char_indices() {
+        if !line[byte_index..].starts_with("fn") {
+            continue;
+        }
+        let before = &line[..byte_index];
+        let glued_before = before
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_alphanumeric() || c == '_');
+        let after_keyword = line.get(byte_index.saturating_add(2)..).unwrap_or("");
+        let glued_after = after_keyword
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_alphanumeric() || c == '_');
+        if glued_before || glued_after {
+            continue;
+        }
+        let Some(after_name) = after_keyword.trim_start().strip_prefix(name) else {
+            continue;
+        };
+        if after_name.trim_start().starts_with('(') {
+            return Some(before.chars().count().saturating_add(1));
+        }
+    }
+    None
+}
+
+/// Préfixe de `text` avant la colonne 1-based (en caractères) `column` ; `None`
+/// si la colonne dépasse le texte.
+fn char_column_prefix(text: &str, column: usize) -> Option<&str> {
+    let (byte_index, _) = text.char_indices().nth(column.checked_sub(1)?)?;
+    text.get(..byte_index)
 }
 
 fn check_unused_variables(
@@ -701,14 +976,14 @@ fn check_unused_variables(
     inline_disables: &HashMap<usize, HashSet<String>>,
 ) -> Vec<LintFinding> {
     let mut findings = Vec::new();
-    let mut declarations: Vec<(String, usize)> = Vec::new();
-    let mut used: HashSet<String> = HashSet::new();
+    let mut declarations: Vec<(String, Position)> = Vec::new();
+    let mut used: HashMap<String, Position> = HashMap::new();
 
     // Collect variable declarations
     ast.walk(&mut |nodes: &[ASTNode]| {
         if let Some(ASTNode::Stmt(Stmt::Var(var_data, _, pos))) = nodes.last() {
             let (ident, _, _) = &**var_data;
-            declarations.push((ident.name.to_string(), pos.line().unwrap_or(0)));
+            declarations.push((ident.name.to_string(), *pos));
         }
         true
     });
@@ -737,17 +1012,21 @@ fn check_unused_variables(
     }
 
     // Check for unused variables
-    for (name, line) in declarations {
-        if !name.starts_with('_') && !used.contains(&name) {
-            let disabled = inline_disables
-                .get(&line)
-                .is_some_and(|rules| rules.contains("rhai/unused-variable"));
+    for (name, pos) in declarations {
+        if !name.starts_with('_') && !used.contains_key(&name) {
+            let (line, column) = line_and_column(pos);
+            let disabled = line.is_some_and(|l| {
+                inline_disables
+                    .get(&l)
+                    .is_some_and(|rules| rules.contains("rhai/unused-variable"))
+            });
             if !disabled {
                 findings.push(LintFinding {
                     rule: "rhai/unused-variable".to_string(),
                     level: LintLevel::Warn,
                     file: file.to_path_buf(),
-                    line: Some(line),
+                    line,
+                    column,
                     message: format!("Variable `{name}` is declared but never used"),
                 });
             }
@@ -760,6 +1039,7 @@ fn check_unused_variables(
 fn check_unused_parameters(
     ast: &AST,
     file: &Path,
+    source: &str,
     config: &LintConfig,
     inline_disables: &HashMap<usize, HashSet<String>>,
 ) -> Vec<LintFinding> {
@@ -772,14 +1052,14 @@ fn check_unused_parameters(
     let mut findings = Vec::new();
 
     for fn_def in ast.iter_fn_def() {
-        let mut used_params: HashSet<String> = HashSet::new();
+        let mut used_params: HashMap<String, Position> = HashMap::new();
         collect_used_vars_stmts(fn_def.body.statements(), &mut used_params);
 
-        let fn_line = fn_def.body.position().line();
+        let (fn_line, fn_column) = fn_keyword_position(source, &fn_def.name, fn_def.body.position());
         for param_name in &fn_def.params {
             let param_str = param_name.to_string();
             if !param_str.starts_with('_')
-                && !used_params.contains(&param_str)
+                && !used_params.contains_key(&param_str)
                 && let Some(level) =
                     config.resolve_level("rhai/unused-parameter", file, LintLevel::Warn, &file_disabled)
             {
@@ -788,6 +1068,7 @@ fn check_unused_parameters(
                     level,
                     file: file.to_path_buf(),
                     line: fn_line,
+                    column: fn_column,
                     message: format!(
                         "Parameter `{}` in function `{}` is never used",
                         param_str, fn_def.name
@@ -817,18 +1098,20 @@ fn check_wrong_api_mode(file: &Path, ast: &AST) -> Vec<LintFinding> {
     }
 
     ast.walk(&mut |nodes: &[ASTNode]| {
-        if let Some(ASTNode::Expr(Expr::FnCall(fn_call, _))) = nodes.last() {
+        if let Some(ASTNode::Expr(Expr::FnCall(fn_call, pos))) = nodes.last() {
             let fn_name = if is_k8s_module_resource(fn_call) {
                 "k8s::resource".to_string()
             } else {
                 fn_call.name.to_string()
             };
             if fn_name == "k8s::resource" || FULL_ONLY_FUNCTIONS.contains(&fn_name.as_str()) {
+                let (line, column) = line_and_column(*pos);
                 findings.push(LintFinding {
                     rule: "rhai/wrong-api-mode".to_string(),
                     level: LintLevel::Warn,
                     file: file.to_path_buf(),
-                    line: None,
+                    line,
+                    column,
                     message: format!("Function `{fn_name}` is not available in core mode scripts"),
                 });
             }
@@ -869,11 +1152,13 @@ fn check_wrong_package_type(ast: &AST, file: &Path, pkg: &VynilPackageSource) ->
                 Expr::Variable(var_data, _, pos) => {
                     let (_, name, _, _) = &**var_data;
                     if *name == "tenant" {
+                        let (line, column) = line_and_column(*pos);
                         findings.push(LintFinding {
                             rule: "rhai/wrong-package-type".to_string(),
                             level: LintLevel::Warn,
                             file: file.to_path_buf(),
-                            line: pos.line(),
+                            line,
+                            column,
                             message: "System packages cannot access tenant context".to_string(),
                         });
                     }
@@ -888,11 +1173,13 @@ fn check_wrong_package_type(ast: &AST, file: &Path, pkg: &VynilPackageSource) ->
                             if let Some(prop) = first_property_in_dot_chain(&data.rhs)
                                 && (prop == "namespace" || prop == "tenant")
                             {
+                                let (line, column) = line_and_column(data.rhs.position());
                                 findings.push(LintFinding {
                                     rule: "rhai/wrong-package-type".to_string(),
                                     level: LintLevel::Warn,
                                     file: file.to_path_buf(),
-                                    line: data.rhs.position().line(),
+                                    line,
+                                    column,
                                     message: format!(
                                         "System packages cannot access context.{prop} (not available for type:system)",
                                     ),
@@ -940,6 +1227,7 @@ fn check_context_hook_no_return(ast: &AST, file: &Path) -> Vec<LintFinding> {
             level: LintLevel::Error,
             file: file.to_path_buf(),
             line: None,
+            column: None,
             message: "Context hook must return the context".to_string(),
         });
     }
@@ -1024,7 +1312,7 @@ fn check_prefer_module(
                 .iter()
                 .find(|(bare, _)| *bare == fn_call.name.as_str())
         {
-            let line = pos.line();
+            let (line, column) = line_and_column(*pos);
             let disabled = line
                 .and_then(|l| inline_disables.get(&l))
                 .cloned()
@@ -1036,6 +1324,7 @@ fn check_prefer_module(
                     level,
                     file: file.to_path_buf(),
                     line,
+                    column,
                     message: format!("`{bare}(...)` is called by its global name; use `{qualified}(...)`"),
                 });
             }
@@ -1067,7 +1356,7 @@ fn check_k8s_resource_plural(
                 .iter()
                 .find(|(plural, _)| *plural == kind.as_str())
         {
-            let line = pos.line();
+            let (line, column) = line_and_column(*pos);
             let disabled = line
                 .and_then(|l| inline_disables.get(&l))
                 .cloned()
@@ -1085,6 +1374,7 @@ fn check_k8s_resource_plural(
                     level,
                     file: file.to_path_buf(),
                     line,
+                    column,
                     message: format!(
                         "`{spelling}(\"{kind}\", ...)` uses plural kind; use \"{singular}\" instead"
                     ),
@@ -1365,6 +1655,35 @@ requirements:
                 .iter()
                 .any(|f| f.rule == "rhai/unused-script" && f.message.contains("orphan")),
             "Expected rhai/unused-script finding for orphan"
+        );
+    }
+
+    /// Scenario : unused-script reports a package-relative path.
+    #[test]
+    fn unused_script_reports_a_package_relative_path() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir(dir.path().join("scripts")).expect("create scripts dir");
+        std::fs::write(
+            dir.path().join("scripts/orphan.rhai"),
+            "fn unused_helper() { 42 }\n",
+        )
+        .expect("write orphan.rhai");
+
+        let base_dir = get_fixture_dir("rhai-checks");
+        let pkg = read_package_yaml(&base_dir.join("package.yaml")).expect("Failed to load package");
+        let config = LintConfig::default();
+        let checker = RhaiChecker::new(dir.path(), &base_dir, None, &pkg, &config);
+
+        let findings = checker.finalize();
+
+        let orphan = findings
+            .iter()
+            .find(|f| f.rule == "rhai/unused-script")
+            .expect("expected a rhai/unused-script finding for the orphan script");
+        assert_eq!(
+            orphan.file,
+            PathBuf::from("scripts/orphan.rhai"),
+            "le finding unused-script doit porter le chemin relatif au paquet (scripts/orphan.rhai)"
         );
     }
 
@@ -2293,5 +2612,326 @@ requirements:
             !findings.iter().any(|f| f.rule == "rhai/wrong-package-type"),
             "context.cluster is valid in system packages, should not warn"
         );
+    }
+
+    /// Colonne 1-based (en caractères) du premier `token` de la `line` (1-based) de `source`.
+    fn column_of(source: &str, line: usize, token: &str) -> usize {
+        let text = source.lines().nth(line - 1).expect("la ligne doit exister");
+        text.find(token).expect("le token doit être sur la ligne") + 1
+    }
+
+    /// Scenario : rhai findings carry line and column.
+    ///
+    /// Une source avec, sur des lignes distinctes et indentées, un `import` non
+    /// résolu, une référence à une variable non déclarée et un `return` suivi
+    /// d'une instruction : `rhai/unresolved-import`, `rhai/undefined-variable`
+    /// et `rhai/dead-code` portent la ligne et la colonne 1-based de l'élément
+    /// fautif.
+    #[test]
+    fn rhai_findings_carry_line_and_column() {
+        let base_dir = get_fixture_dir("rhai-checks");
+        let pkg = read_package_yaml(&base_dir.join("package.yaml")).expect("Failed to load package");
+        let config = LintConfig::default();
+        let mut checker = RhaiChecker::new(&base_dir, &base_dir, None, &pkg, &config);
+
+        let source = "\
+// commentaire
+    import \"nonexistent_mod\" as m;
+fn helper() {
+    let z = undefined_ref;
+}
+return;
+    let dead_stmt = 1;
+";
+
+        let findings = checker.check_file(&PathBuf::from("scripts/test.rhai"), source);
+
+        let import = findings
+            .iter()
+            .find(|f| f.rule == "rhai/unresolved-import")
+            .expect("rhai/unresolved-import attendu");
+        assert_eq!(import.line, Some(2), "import : ligne 2 attendue, got {import:?}");
+        assert_eq!(
+            import.column,
+            Some(column_of(source, 2, "import")),
+            "import : colonne de l'instruction `import` attendue, got {import:?}"
+        );
+
+        let undefined = findings
+            .iter()
+            .find(|f| f.rule == "rhai/undefined-variable")
+            .expect("rhai/undefined-variable attendu");
+        assert_eq!(
+            undefined.line,
+            Some(4),
+            "undefined-variable : ligne 4 attendue, got {undefined:?}"
+        );
+        assert_eq!(
+            undefined.column,
+            Some(column_of(source, 4, "undefined_ref")),
+            "undefined-variable : colonne de la première référence attendue, got {undefined:?}"
+        );
+
+        let dead = findings
+            .iter()
+            .find(|f| f.rule == "rhai/dead-code")
+            .expect("rhai/dead-code attendu");
+        // L'instruction morte (`let dead_stmt = 1;`) est la ligne 7 ; le `return`
+        // qui la rend morte est la ligne 6. La règle vise l'instruction morte.
+        assert_eq!(dead.line, Some(7), "dead-code : ligne 7 attendue, got {dead:?}");
+        assert_eq!(
+            dead.column,
+            Some(column_of(source, 7, "let")),
+            "dead-code : colonne de l'instruction morte attendue, got {dead:?}"
+        );
+    }
+
+    /// Scenario : dead-code pointe le début de l'instruction.
+    ///
+    /// Après un `return;`, sur des lignes distinctes et indentées, `y = 2;`,
+    /// `y + y;`, `y += 1;`, `y.len();` et `!y;` : chaque `rhai/dead-code`
+    /// porte la colonne 1-based du premier caractère de l'instruction — pas
+    /// celle de l'opérateur d'affectation ni celle de l'opérateur binaire.
+    #[test]
+    fn dead_code_pointe_le_debut_de_l_instruction() {
+        let base_dir = get_fixture_dir("rhai-checks");
+        let pkg = read_package_yaml(&base_dir.join("package.yaml")).expect("Failed to load package");
+        let config = LintConfig::default();
+        let mut checker = RhaiChecker::new(&base_dir, &base_dir, None, &pkg, &config);
+
+        let source = "\
+return;
+    y = 2;
+    y + y;
+    y += 1;
+    y.len();
+    !y;
+";
+
+        let findings = checker.check_file(&PathBuf::from("scripts/test.rhai"), source);
+
+        let dead: Vec<_> = findings.iter().filter(|f| f.rule == "rhai/dead-code").collect();
+        assert_eq!(dead.len(), 5, "cinq instructions mortes attendues, got {dead:?}");
+
+        let expected: [(usize, &str); 5] = [(2, "y"), (3, "y"), (4, "y"), (5, "y"), (6, "!")];
+        for (finding, (line, token)) in dead.iter().zip(expected) {
+            assert_eq!(
+                finding.line,
+                Some(line),
+                "dead-code : ligne {line} attendue, got {finding:?}"
+            );
+            assert_eq!(
+                finding.column,
+                Some(column_of(source, line, token)),
+                "dead-code : colonne du premier caractère de l'instruction attendue, got {finding:?}"
+            );
+        }
+    }
+
+    /// Scenario : dead-code pointe le début d'un `in` et d'un appel qualifié.
+    ///
+    /// Après un `return;`, indentées, `y in a;`, `y !in a;`, `m::f(y);`,
+    /// `m::g();`, `m::get().apply();`, `m::list()[0];`, `x == 1 && y == 2;`,
+    /// `x > 0 || ready;` et `x + y ?? z;` : rhai compile `y in a` en
+    /// `contains(a, y)` — l'opérande gauche n'est pas le premier argument —,
+    /// un appel qualifié porte son espace de noms séparément, et Dot/Index/
+    /// And/Or/Coalesce peuvent reprendre la position brute d'un élément
+    /// imbriqué ; chaque `rhai/dead-code` porte néanmoins la colonne 1-based
+    /// du premier caractère de l'instruction.
+    #[test]
+    fn dead_code_pointe_le_debut_dun_in_et_dun_appel_qualifie() {
+        let base_dir = get_fixture_dir("rhai-checks");
+        let pkg = read_package_yaml(&base_dir.join("package.yaml")).expect("Failed to load package");
+        let config = LintConfig::default();
+        let mut checker = RhaiChecker::new(&base_dir, &base_dir, None, &pkg, &config);
+
+        let source = "\
+return;
+    y in a;
+    y !in a;
+    m::f(y);
+    m::g();
+    m::get().apply();
+    m::list()[0];
+    x == 1 && y == 2;
+    x > 0 || ready;
+    x + y ?? z;
+";
+
+        let findings = checker.check_file(&PathBuf::from("scripts/test.rhai"), source);
+
+        let dead: Vec<_> = findings.iter().filter(|f| f.rule == "rhai/dead-code").collect();
+        assert_eq!(dead.len(), 9, "neuf instructions mortes attendues, got {dead:?}");
+
+        let expected: [(usize, &str); 9] = [
+            (2, "y"),
+            (3, "y"),
+            (4, "m"),
+            (5, "m"),
+            (6, "m"),
+            (7, "m"),
+            (8, "x"),
+            (9, "x"),
+            (10, "x"),
+        ];
+        for (finding, (line, token)) in dead.iter().zip(expected) {
+            assert_eq!(
+                finding.line,
+                Some(line),
+                "dead-code : ligne {line} attendue, got {finding:?}"
+            );
+            assert_eq!(
+                finding.column,
+                Some(column_of(source, line, token)),
+                "dead-code : colonne du premier caractère de l'instruction attendue, got {finding:?}"
+            );
+        }
+    }
+
+    /// Scenario : les findings de fonction pointent le mot-clé fn.
+    ///
+    /// Un `fn helper_unused(p)` jamais appelée dont l'accolade ouvrante est à la
+    /// ligne suivante, avec un commentaire `// fn helper_unused(` entre les deux :
+    /// `rhai/unused-parameter` (via `check_file`) et `rhai/unused-function` (via
+    /// `finalize`) portent la ligne et la colonne du `fn`, pas celles du bloc de
+    /// corps. Et avec `// vynil-lint-disable rhai/unused-function` en fin de ligne
+    /// du `fn`, le finding est retiré par `apply_inline_disables` — ce que la
+    /// position du bloc de corps laissait échapper (directive et finding alors sur
+    /// des lignes différentes).
+    #[test]
+    fn les_findings_de_fonction_pointent_le_mot_cle_fn() {
+        use crate::linting::LintResultCollector;
+
+        let base_dir = get_fixture_dir("rhai-checks");
+        let pkg = read_package_yaml(&base_dir.join("package.yaml")).expect("Failed to load package");
+        let config = LintConfig::default();
+
+        let source = "\
+    fn helper_unused(p)
+    // fn helper_unused(
+    {
+        42
+    }
+";
+        let mut checker = RhaiChecker::new(&base_dir, &base_dir, None, &pkg, &config);
+        let findings = checker.check_file(&PathBuf::from("scripts/test.rhai"), source);
+
+        let param = findings
+            .iter()
+            .find(|f| f.rule == "rhai/unused-parameter")
+            .expect("rhai/unused-parameter attendu pour le paramètre `p`");
+        assert_eq!(
+            param.line,
+            Some(1),
+            "unused-parameter : ligne du `fn` attendue, got {param:?}"
+        );
+        assert_eq!(
+            param.column,
+            Some(column_of(source, 1, "fn")),
+            "unused-parameter : colonne du `fn` attendue, got {param:?}"
+        );
+
+        let finalized = checker.finalize();
+        let unused = finalized
+            .iter()
+            .find(|f| f.rule == "rhai/unused-function" && f.message.contains("helper_unused"))
+            .expect("rhai/unused-function attendu pour `helper_unused`");
+        assert_eq!(
+            unused.line,
+            Some(1),
+            "unused-function : ligne du `fn` attendue, got {unused:?}"
+        );
+        assert_eq!(
+            unused.column,
+            Some(column_of(source, 1, "fn")),
+            "unused-function : colonne du `fn` attendue, got {unused:?}"
+        );
+
+        // Directive en fin de ligne du `fn` : le finding doit être retiré par le
+        // collecteur, dont la suppression se juge sur `finding.line`.
+        let source_with_directive = "\
+    fn helper_unused(p) // vynil-lint-disable rhai/unused-function
+    // fn helper_unused(
+    {
+        42
+    }
+";
+        let mut directive_checker = RhaiChecker::new(&base_dir, &base_dir, None, &pkg, &config);
+        let mut collector = LintResultCollector::new();
+        collector
+            .extend(directive_checker.check_file(&PathBuf::from("scripts/test.rhai"), source_with_directive));
+        collector.extend(directive_checker.finalize());
+        collector.apply_inline_disables(|_| Some(source_with_directive.to_string()));
+        let report = collector.to_text(LintLevel::Warn);
+        assert!(
+            !report.contains("rhai/unused-function"),
+            "la directive en fin de ligne du `fn` doit retirer le finding : {report}"
+        );
+        assert!(
+            report.contains("rhai/unused-parameter"),
+            "la directive ne nomme que rhai/unused-function : {report}"
+        );
+    }
+
+    /// Scenario : le fn est cherché hors commentaires et chaînes.
+    ///
+    /// Des fonctions jamais appelées dont l'accolade ouvrante est à la ligne
+    /// suivante : une chaîne `"http://x"` devant le mot-clé sur sa ligne, un
+    /// commentaire bloc `/* fn nom( */` sur la même ligne, ou un bloc
+    /// multi-lignes (ici imbriqué) sur les lignes intermédiaires — chaque
+    /// `rhai/unused-function` porte la ligne et la colonne du vrai `fn`, pas
+    /// celles d'un commentaire ou d'une chaîne.
+    #[test]
+    fn le_fn_est_cherche_hors_commentaires_et_chaines() {
+        let base_dir = get_fixture_dir("rhai-checks");
+        let pkg = read_package_yaml(&base_dir.join("package.yaml")).expect("Failed to load package");
+        let config = LintConfig::default();
+        let mut checker = RhaiChecker::new(&base_dir, &base_dir, None, &pkg, &config);
+
+        let source = "\
+\"http://x\"; fn helper_str(p)
+/* fn helper_str( */
+{
+    42
+}
+fn helper_block(p)
+/* fn helper_block(
+   toujours dedans /* imbriqué */
+   fn helper_block( */
+{
+    42
+}
+fn helper_nested(p)
+/* /* */ fn helper_nested( */
+{
+    42
+}
+";
+
+        checker.check_file(&PathBuf::from("scripts/test.rhai"), source);
+        let finalized = checker.finalize();
+
+        // (nom, ligne, colonne du `fn`), lignes numérotées sur `source`.
+        let expected: [(&str, usize, usize); 3] = [
+            ("helper_str", 1, 13),
+            ("helper_block", 6, 1),
+            ("helper_nested", 13, 1),
+        ];
+        for (name, line, column) in expected {
+            let finding = finalized
+                .iter()
+                .find(|f| f.rule == "rhai/unused-function" && f.message.contains(name))
+                .unwrap_or_else(|| panic!("rhai/unused-function attendu pour `{name}` : {finalized:?}"));
+            assert_eq!(
+                finding.line,
+                Some(line),
+                "`{name}` : ligne du `fn` attendue, got {finding:?}"
+            );
+            assert_eq!(
+                finding.column,
+                Some(column),
+                "`{name}` : colonne du `fn` attendue, got {finding:?}"
+            );
+        }
     }
 }

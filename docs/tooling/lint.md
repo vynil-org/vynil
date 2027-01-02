@@ -58,8 +58,11 @@ still yields `hbs/unused-option`.
 Placed at the package root, it customizes behavior.
 
 ```yaml
+# `rhai/shadowed-variable`, `dead-code`, `wrong-api-mode`, `wrong-package-type`,
+# `unused-variable`, `empty-catch` and `context-hook-no-return` ignore this file:
+# silence them with an inline directive.
 disable:
-  - rhai/unused-variable
+  - rhai/unused-parameter
   - hbs/unused-helper
 
 override:
@@ -72,7 +75,7 @@ files:
       - rhai/unused-function
   - glob: "scripts/context_*.rhai"
     override:
-      rhai/context-hook-no-return: error
+      hbs/unused-partial: info
 ```
 
 ## Inline disabling
@@ -83,6 +86,12 @@ Disable a rule for a single line:
 - Handlebars: `{{!-- vynil-lint-disable hbs/unknown-helper --}}`
 
 Block mode support (enable/disable)
+
+A directive applies to any rule of a file or inline script (not to an unparsable
+`package.yaml` nor to `package/unexpected-dir`). A finding that has a line is silenced by a directive covering
+that line; a finding about a whole file (unused partial, helper or script) is silenced by a
+directive anywhere in that file. Findings carry `file:line:column` when the position is known.
+Levels are `info`, `warn` and `error`.
 
 ## Exit codes
 

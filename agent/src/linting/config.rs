@@ -9,7 +9,7 @@ use std::{
 pub struct LintConfig {
     #[serde(default)]
     pub disable: Vec<String>,
-    #[serde(default)]
+    #[serde(default, rename = "override", alias = "override_")]
     pub override_: HashMap<String, LintLevel>,
     #[serde(default)]
     pub files: Vec<FileRule>,
@@ -20,7 +20,7 @@ pub struct FileRule {
     pub glob: String,
     #[serde(default)]
     pub disable: Vec<String>,
-    #[serde(default)]
+    #[serde(default, rename = "override", alias = "override_")]
     pub override_: HashMap<String, LintLevel>,
 }
 
@@ -153,39 +153,63 @@ pub fn parse_inline_disables(source: &str) -> HashMap<usize, HashSet<String>> {
                 .extend(active_blocks.iter().cloned());
         }
 
-        // Inline mode: comment after code on the same line
-
-        // Rhai: // vynil-lint-disable
-        if let Some(pos) = line.find("// vynil-lint-disable") {
-            let rest = line.get(pos.saturating_add(21)..).unwrap_or("");
-            let rules = parse_rules(rest);
-            if !rules.is_empty() {
-                result.entry(line_number).or_default().extend(rules);
-                continue;
-            }
-        }
-
-        // HBS: {{!-- vynil-lint-disable
-        if let Some(pos) = line.find("{{!-- vynil-lint-disable") {
-            let rest = line.get(pos.saturating_add(24)..).unwrap_or("");
-            let rules = parse_rules(rest);
-            if !rules.is_empty() {
-                result.entry(line_number).or_default().extend(rules);
-                continue;
-            }
-        }
-
-        // YAML: # vynil-lint-disable
-        if let Some(pos) = line.find("# vynil-lint-disable") {
-            let rest = line.get(pos.saturating_add(20)..).unwrap_or("");
-            let rules = parse_rules(rest);
-            if !rules.is_empty() {
-                result.entry(line_number).or_default().extend(rules);
-            }
+        // Inline mode: comment after code on the same line (Rhai → HBS → YAML precedence)
+        let rules = inline_disable_rules(line);
+        if !rules.is_empty() {
+            result.entry(line_number).or_default().extend(rules);
         }
     }
 
     result
+}
+
+/// Collect the rules named by every disable directive in the source text, block or
+/// inline, wherever they appear (a directive alone on the last line, or as the sole
+/// content, counts). `enable` directives are ignored: they never remove a named rule.
+pub fn named_disables(source: &str) -> HashSet<String> {
+    let mut named: HashSet<String> = HashSet::new();
+    for line in source.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = extract_block_disable(trimmed) {
+            named.extend(parse_rules(rest));
+            continue;
+        }
+        // Block-enable lines are directives too: `enable` is ignored here and the
+        // line never reaches the inline scan, mirroring parse_inline_disables.
+        if extract_block_enable(trimmed).is_some() {
+            continue;
+        }
+        named.extend(inline_disable_rules(line));
+    }
+    named
+}
+
+/// Rules named by an inline disable directive on this line, Rhai → HBS → YAML
+/// family precedence: the first family with a non-empty rule set wins, an empty
+/// result falls through to the next family.
+fn inline_disable_rules(line: &str) -> HashSet<String> {
+    // Rhai: // vynil-lint-disable
+    if let Some(pos) = line.find("// vynil-lint-disable") {
+        let rest = line.get(pos.saturating_add(21)..).unwrap_or("");
+        let rules = parse_rules(rest);
+        if !rules.is_empty() {
+            return rules;
+        }
+    }
+    // HBS: {{!-- vynil-lint-disable
+    if let Some(pos) = line.find("{{!-- vynil-lint-disable") {
+        let rest = line.get(pos.saturating_add(24)..).unwrap_or("");
+        let rules = parse_rules(rest);
+        if !rules.is_empty() {
+            return rules;
+        }
+    }
+    // YAML: # vynil-lint-disable
+    if let Some(pos) = line.find("# vynil-lint-disable") {
+        let rest = line.get(pos.saturating_add(20)..).unwrap_or("");
+        return parse_rules(rest);
+    }
+    HashSet::new()
 }
 
 /// Parse comma-separated rule IDs from a string.
@@ -424,5 +448,67 @@ mod tests {
         let line4 = map.get(&4).expect("line 4 should have rhai/bar");
         assert!(!line4.contains("rhai/foo"), "rhai/foo should be re-enabled");
         assert!(line4.contains("rhai/bar"), "rhai/bar still disabled");
+    }
+
+    /// Scenario : `named_disables` collecte les directives où qu'elles soient.
+    #[test]
+    fn named_disables_collecte_les_directives() {
+        let src = "// vynil-lint-disable a/b\ncode();\n// vynil-lint-enable a/b\n\
+                   code2(); // vynil-lint-disable c/d\ne/f-line\n# vynil-lint-disable e/f";
+        let named = named_disables(src);
+        let expected: HashSet<String> = ["a/b", "c/d", "e/f"].iter().map(|s| (*s).to_string()).collect();
+        assert_eq!(
+            named, expected,
+            "named_disables doit collecter les blocs et inline, y compris en dernière ligne"
+        );
+    }
+
+    /// Scenario : override is accepted under both spellings with lowercase levels.
+    #[test]
+    fn override_is_accepted_under_both_spellings_with_lowercase_levels() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let config_path = dir.path().join(".vynil-lint.yaml");
+
+        // Orthographe gelée `override` + niveaux en minuscules, à la racine et dans une règle de fichier.
+        std::fs::write(
+            &config_path,
+            "disable: [a/b]\noverride:\n  hbs/unknown-helper: warn\nfiles:\n  - glob: \"scripts/**\"\n    override:\n      rhai/unused-function: error\n",
+        )
+        .expect("write config");
+        let config = LintConfig::load(dir.path());
+        assert_eq!(
+            config.disable,
+            vec!["a/b".to_string()],
+            "`disable` doit se charger : {config:?}"
+        );
+        assert_eq!(
+            config.override_.get("hbs/unknown-helper"),
+            Some(&LintLevel::Warn),
+            "la clé `override` avec niveau minuscule doit se charger : {config:?}"
+        );
+        assert_eq!(
+            config.files.len(),
+            1,
+            "la règle de fichier doit se charger : {config:?}"
+        );
+        assert_eq!(
+            config.files[0].override_.get("rhai/unused-function"),
+            Some(&LintLevel::Error),
+            "l'`override` de la règle de fichier doit se charger : {config:?}"
+        );
+
+        // La même chose écrite avec l'ancienne orthographe `override_` et des niveaux capitalisés
+        // charge le même contenu.
+        std::fs::write(
+            &config_path,
+            "disable: [a/b]\noverride_:\n  hbs/unknown-helper: Warn\nfiles:\n  - glob: \"scripts/**\"\n    override_:\n      rhai/unused-function: Error\n",
+        )
+        .expect("write config");
+        let legacy = LintConfig::load(dir.path());
+        assert_eq!(legacy.disable, config.disable);
+        assert_eq!(legacy.override_, config.override_);
+        assert_eq!(legacy.files.len(), config.files.len());
+        assert_eq!(legacy.files[0].glob, config.files[0].glob);
+        assert_eq!(legacy.files[0].override_, config.files[0].override_);
     }
 }
