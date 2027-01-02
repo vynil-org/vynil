@@ -380,6 +380,16 @@ impl FakeApi {
         Ok(Dynamic::from_map(list))
     }
 
+    /// Comme la vraie API : `replace` est sur la ressource et prend l'objet entier.
+    /// Il n'y a ni `patch` partiel sur l'objet, ni suppression de champ implicite.
+    #[allow(clippy::unnecessary_wraps, clippy::needless_pass_by_value)]
+    fn replace(&mut self, name: String, body: Dynamic) -> common::RhaiRes<Dynamic> {
+        let mut state = self.state.lock().unwrap();
+        state.timeline.push(format!("replace:{name}:{}", to_json(&body)));
+        drop(state);
+        Ok(body)
+    }
+
     fn create(&mut self, body: Dynamic) -> common::RhaiRes<Dynamic> {
         {
             let mut state = self.state.lock().unwrap();
@@ -422,16 +432,6 @@ impl FakeObj {
             .as_map_ref()
             .map_err(|error| -> Box<rhai::EvalAltResult> { error.to_string().into() })?;
         Ok(map.get("metadata").cloned().unwrap_or(Dynamic::UNIT))
-    }
-
-    // `patch` de l'API réelle : seul le contenu et l'ordre sont observés ici.
-    #[allow(clippy::unnecessary_wraps, clippy::needless_pass_by_value)]
-    fn patch(&mut self, body: Dynamic) -> common::RhaiRes<()> {
-        let body = to_json(&body);
-        let mut state = self.state.lock().unwrap();
-        state.timeline.push(format!("patch:{}:{}", self.name, body));
-        drop(state);
-        Ok(())
     }
 
     // L'API réelle peut échouer ; le faux ne modélise pas cette panne, d'où le Result
@@ -543,13 +543,13 @@ fn fake_script(instance: Dynamic, state: FakeState) -> FakeHandles {
         .register_fn("get", FakeApi::get)
         .register_fn("get_obj", FakeApi::get_obj)
         .register_fn("list", FakeApi::list)
-        .register_fn("create", FakeApi::create);
+        .register_fn("create", FakeApi::create)
+        .register_fn("replace", FakeApi::replace);
     script
         .engine
         .register_type_with_name::<FakeObj>("FakeObj")
         .register_get("metadata", FakeObj::get_metadata)
         .register_fn("delete", FakeObj::delete)
-        .register_fn("patch", FakeObj::patch)
         .register_fn("wait_deleted", FakeObj::wait_deleted)
         .register_fn("wait_for", FakeObj::wait_for);
     (script, fake_state, created)
@@ -1121,7 +1121,9 @@ fn waiting_is_published_before_each_wait_and_the_cronjob_is_suspended() {
             .position(|event| event.starts_with(start) && event.contains(part))
             .unwrap_or_else(|| panic!("{start} {part} absent de {timeline:?}"))
     };
-    let suspended = at(&format!("patch:{CRON_NAME}:"), r#""suspend":true"#);
+    let suspended = at(&format!("replace:{CRON_NAME}:"), r#""suspend":true"#);
+    // L'objet entier est renvoyé : un envoi partiel effacerait la planification.
+    assert!(timeline[suspended].contains("jobTemplate"), "{timeline:?}");
     assert!(suspended < at("wait:", "shop-backup-2789"), "{timeline:?}");
     assert!(
         at("pending:", "shop-backup-2789") < at("wait:", "shop-backup-2789"),

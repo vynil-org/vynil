@@ -267,7 +267,11 @@ fn run(instance, context) {
     // Suspendu avant d'attendre : aucune sauvegarde planifiée ne doit démarrer à
     // côté de la dernière, rustic ne pose aucun verrou.
     try {
-        k8s::resource("CronJob", ns).get_obj(cron_name).patch(#{ spec: #{ suspend: true } });
+        // L'objet entier : `patch` est un server-side apply, un envoi partiel
+        // retirerait les champs posés par l'installation.
+        let suspended = cron;
+        suspended.spec.suspend = true;
+        k8s::resource("CronJob", ns).replace(cron_name, suspended);
     } catch (e) {
         fail_backup(instance, `Cannot suspend CronJob ${cron_name}: ${e}`);
     }
