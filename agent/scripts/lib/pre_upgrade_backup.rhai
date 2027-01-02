@@ -6,7 +6,23 @@ fn run(instance, context) {
     import "required_backup" as rb;
     let current = context.instance.current;
     let requested = context.instance.requested;
-    if current == () || current == "" || current == requested || !rb::has_vitals(instance) {
+    if current == () || current == "" {
+        return;
+    }
+    if current == requested {
+        // La sauvegarde d'un passage abandonné ne vaut plus : sans ce retrait, un
+        // nouvel essai la prendrait pour celle du jour.
+        let ns = instance.metadata.namespace;
+        let name = rb::job_name(context.instance.appslug, "pre-upgrade-backup");
+        try {
+            rb::remove_pods(ns, name);
+            rb::remove_job(ns, name, "pre-upgrade-backup");
+        } catch (e) {
+            rb::fail_backup(instance, `Cannot remove the outdated backup job ${name}: ${e}`);
+        }
+        return;
+    }
+    if !rb::has_vitals(instance) {
         return;
     }
 

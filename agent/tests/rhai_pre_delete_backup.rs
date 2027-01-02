@@ -244,6 +244,7 @@ struct FakeState {
     /// Journal des effets observés (`wait:<nom>`, `create:<nom>`, `delete:<nom>`),
     /// pour épigner les ordres (attente avant création).
     timeline: Vec<String>,
+    delete_error: Option<String>,
 }
 
 fn plural(kind: &str) -> String {
@@ -439,6 +440,9 @@ impl FakeObj {
     #[allow(clippy::unnecessary_wraps)]
     fn delete(&mut self) -> common::RhaiRes<()> {
         let mut state = self.state.lock().unwrap();
+        if let Some(error) = state.delete_error.clone() {
+            return Err(error.into());
+        }
         state.deletions.push(self.name.clone());
         state.timeline.push(format!("delete:{}", self.name));
         state.objects.retain(|object| {
@@ -1088,6 +1092,7 @@ struct Upgrade {
     requested: &'static str,
     use_backup: bool,
     skip: Option<&'static str>,
+    delete_error: Option<&'static str>,
     objects: Vec<Dynamic>,
 }
 
@@ -1098,6 +1103,7 @@ impl Upgrade {
             requested,
             use_backup: true,
             skip: None,
+            delete_error: None,
             objects,
         }
     }
@@ -1116,6 +1122,7 @@ impl Upgrade {
         }));
         let state = FakeState {
             objects: self.objects,
+            delete_error: self.delete_error.map(str::to_string),
             complete_on_wait: true,
             ..FakeState::default()
         };
@@ -1164,6 +1171,45 @@ fn first_install_and_same_version_back_up_nothing() {
             "{current} -> {requested}"
         );
     }
+}
+
+#[test]
+fn going_back_removes_the_abandoned_backup_so_the_next_try_takes_a_new_one() {
+    let mut objects = configured();
+    objects.push(upgrade_job_json("1.0.0 -> 1.1.0", &complete()));
+    objects.push(job_pod_json(UPGRADE_JOB));
+    // Retour à la version installée après une installation en échec.
+    let (result, state) = Upgrade::new("1.0.0", "1.0.0", objects).run();
+    result.unwrap();
+    let after_return = {
+        let state = state.lock().unwrap();
+        assert_eq!(state.deletions, [
+            format!("{UPGRADE_JOB}-abcde"),
+            UPGRADE_JOB.to_string()
+        ]);
+        state.objects.clone()
+    };
+
+    let (result, state) = Upgrade::new("1.0.0", "1.1.0", after_return).run();
+    result.unwrap();
+    let state = state.lock().unwrap();
+    assert!(
+        state.timeline.contains(&format!("create:{UPGRADE_JOB}")),
+        "une nouvelle sauvegarde est prise: {:?}",
+        state.timeline
+    );
+    drop(state);
+}
+
+#[test]
+fn undeletable_abandoned_backup_blocks_the_lane() {
+    let mut objects = configured();
+    objects.push(upgrade_job_json("1.0.0 -> 1.1.0", &complete()));
+    let mut upgrade = Upgrade::new("1.0.0", "1.0.0", objects);
+    upgrade.delete_error = Some("connection reset by peer");
+    let (result, _state) = upgrade.run();
+    let error = result.expect_err("un Job périmé ne reste pas en silence");
+    assert!(error.contains("connection reset by peer"), "{error}");
 }
 
 #[test]

@@ -21,11 +21,16 @@ Returns:
 Raises:
   Comme ./pre_delete_backup.sdd : lève, après `set_status_backup_failed`, dès qu'une sauvegarde est
     attendue et n'est pas acquise.
+  Lève aussi, de même, si le Job à supprimer à version inchangée ne peut pas l'être, ou si les Jobs
+    ne peuvent pas être lus.
 
 Must:
   Ne rien faire si `current` est vide (première installation) ou égal à `requested`
     (reconfiguration, réinstallation forcée). Tout autre écart compte, retour à une version
     antérieure compris.
+  Quand `current` est non vide et égal à `requested`, supprimer le Job
+    `<appslug>-pre-upgrade-backup` et ses Pods s'il existe, avant de revenir, avec ou sans vitals.
+    Une sauvegarde d'un passage abandonné ne vaut plus pour un essai ultérieur.
   Appliquer les mêmes conditions que ./pre_delete_backup.sdd : vitals, `use_backup`, Secret
     `backup-settings`.
   Vérifier comme lui un `use_backup` faux avant d'y croire, et publier comme lui l'attente et le
@@ -56,6 +61,16 @@ Scenario: première installation
 Scenario: reconfiguration sans changement de version
   Given `current` égal à `requested`
   Then rien n'est créé
+
+Scenario: retour à la version précédente puis nouvel essai
+  Given le Job réussi du passage 1.0.0 -> 1.1.0, une installation en échec, puis `requested` revenu
+    à 1.0.0
+  When la lane passe, puis `requested` repasse à 1.1.0
+  Then le Job et ses Pods ont été supprimés au retour, et une nouvelle sauvegarde est prise
+
+Scenario: Job abandonné impossible à supprimer
+  Given `current` égal à `requested` et un Job de montée de version dont la suppression échoue
+  Then le statut d'échec est posé et la lane lève
 
 Scenario: montée de version réussie
   Given `current` 1.0.0, `requested` 1.1.0 et une sauvegarde active
