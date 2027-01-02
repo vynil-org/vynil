@@ -1311,6 +1311,21 @@ mod tests {
         common::yamlhandler::yaml_str_to_json(&rendered).unwrap()
     }
 
+    // Scenario: le Job d'agent se laisse évincer (#358)
+    #[test]
+    fn agent_job_pod_declares_its_disposable_volumes() {
+        for oci_mount in [false, true] {
+            let mut context = render_context();
+            context["oci_mount"] = json!(oci_mount);
+            let job = render_job(&context);
+            assert_eq!(
+                job.pointer("/spec/template/metadata/annotations/cluster-autoscaler.kubernetes.io~1safe-to-evict-local-volumes"),
+                Some(&json!("package,cache")),
+                "oci_mount={oci_mount}"
+            );
+        }
+    }
+
     /// Variable `EXPORTS_HASH` du conteneur principal, `None` quand le Job ne la
     /// porte pas.
     fn exports_hash_of(job: &Value) -> Option<String> {

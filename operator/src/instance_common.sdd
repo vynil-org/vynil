@@ -307,7 +307,13 @@ Handles:
     ordinaire de 5 minutes par l'error policy du kind.
   Les recos d'une liste @Some vide vont quand même chercher l'index complet des services ; @None ne paie rien.
 
+Scenario: le Job d'agent se laisse évincer (#358)
+  Given le rendu de `package.yaml.hbs`, avec ou sans `oci_mount`
+  Then le pod template porte `cluster-autoscaler.kubernetes.io/safe-to-evict-local-volumes:
+    package,cache` : ces volumes sont reconstruits à chaque lancement
+
 Tasks:
+  [x] #358 Annoter le pod template des Jobs d'agent dans /operator/templates/package.yaml.hbs.
   [x] #361-T4 Dans @do_reconcile, après les recommandations : calculer
       `declared_services(requirements, recommandations)` (/common/src/exports.sdd). Liste
       vide : aucun appel API. Sinon lister les `ServiceInstance` du cluster et, pour un

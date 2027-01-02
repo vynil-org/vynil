@@ -19,6 +19,7 @@ spec:
     metadata:
       annotations:
         mayfly.cloud.namecheap.com/expire: 120h
+        cluster-autoscaler.kubernetes.io/safe-to-evict-local-volumes: package,cache
       labels:
         app.kubernetes.io/name: {{job_name}}
         app.kubernetes.io/component: agent
