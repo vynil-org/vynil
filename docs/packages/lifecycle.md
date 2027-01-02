@@ -99,6 +99,16 @@ a `BackupPending` event naming that Job: check its Pod if it does not start. The
 suspended during that time. A namespace that cannot be read stops the deletion, and an existing
 backup CronJob is enough to require the backup.
 
+### Backup before an upgrade
+
+When the package version changes (downgrades included), and under the same conditions as the
+backup before deletion, the install lane backs up the vitals **before changing anything**, with a
+Job `<appslug>-pre-upgrade-backup`. If that backup fails, the upgrade is blocked and the instance
+stays on its previous version. An install that fails and is retried keeps the first backup.
+
+To go ahead anyway, set `vynil.solidite.fr/skip-backup-on-upgrade: "<target version>"` on the
+instance: the annotation only applies to that version.
+
 ## Extension points (hooks)
 
 For each phase and each operation, `*_pre`/`*_post` hooks can be provided by

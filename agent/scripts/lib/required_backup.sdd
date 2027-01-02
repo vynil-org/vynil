@@ -1,0 +1,33 @@
+Spec: RequiredBackupScript
+
+Platform: bibliothèque de scripts Rhai (moteur vynil-core)
+
+Purpose:
+  Mécanique commune des sauvegardes obligatoires, avant suppression et avant montée de version.
+
+Exposes:
+  @has_vitals(@instance) — vitals présents.
+  @configured(@instance, @context) — `use_backup` vrai, ou, à défaut, CronJob `<appslug>-backups`
+    présent. Lève si le Namespace ou le CronJob sont illisibles.
+  @job_name(@appslug, @suffix) — `<appslug>-<suffix>`, tronqué à 63 caractères, suffixe gardé.
+  @remove_job(@ns, @name, @component) — supprime le Job s'il existe, Pods compris, et attend.
+  @ensure(@instance, @context, @opts) — sauvegarde les vitals ou lève. `opts` : `suffix`, `label`,
+    `escape` (annotation à poser pour passer outre), `passage` (`()` ou texte), `suspend` (bool).
+
+Raises:
+  Comme ./pre_delete_backup.sdd : toute levée suit `set_status_backup_failed`.
+
+Must:
+  Suivre pour le Job les règles de ./pre_delete_backup.sdd, avec `<appslug>-<suffix>` pour nom et
+    `suffix` pour label `component`.
+  Avec un `passage`, le noter dans l'annotation `vynil.solidite.fr/upgrade` du Job et remplacer un
+    Job existant d'un autre passage.
+  Citer `escape` dans tout motif qui propose de passer outre.
+  Publier l'attente avant chaque attente, et le succès, comme ./pre_delete_backup.sdd.
+  Ne suspendre le CronJob que si `suspend` est vrai.
+
+Scenario: couvert par les appelants
+  Then les Scenarios de ./pre_delete_backup.sdd et ./pre_upgrade_backup.sdd exercent ce module
+
+Done when:
+  Les tests des deux appelants passent.
