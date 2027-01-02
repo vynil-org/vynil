@@ -46,6 +46,7 @@ pub const RESERVED_KEYS: &[&str] = &[
     "apps",
     "backup",
     "backup_check",
+    "backup_cleanup",
     "backup_context",
     "backup_init",
     "backup_prepare_mongodb",

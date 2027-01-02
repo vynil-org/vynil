@@ -152,11 +152,16 @@ how to undo what the installation caused indirectly.
 | Operation | Script | Role |
 |---|---|---|
 | `reconfigure` | `reconfigure.rhai` | Recomputes and reapplies without reinstalling everything (following an options change). |
-| `backup` | `backup.rhai` + `backup_run.rhai` + `backup_prepare_*` | Restic backup of vitals (PostgreSQL, MySQL, MongoDB, Redis, secrets). |
+| `backup` | `backup.rhai` + `backup_run.rhai` + `backup_prepare_*` | Backup of vitals with rustic, in the restic format, (PostgreSQL, MySQL, MongoDB, Redis, secrets). |
 | `restore` | `restore.rhai` + `restore_run.rhai` + `restore_*` | Restore from a snapshot. |
 | `maintenance_start` / `maintenance_stop` | — | Puts the application on pause (scale down) for data operations. |
 
 ## Backup content and retention
+
+The agent backs up and restores with `rustic`, using the `restic` repository format: existing
+repositories are reused as they are. `restic` stays in the image for package scripts that call
+it with `s3_url` and `restic_args`. `rustic` takes no lock and ignores `restic` locks: do not
+run a `restic` prune on a repository while it is in use.
 
 ### What belongs in `vitals/`
 
@@ -172,7 +177,7 @@ ones, so an old credential would replace the one the freshly installed applicati
 
 ### Retention
 
-Once a backup is written and checked, `restic forget … --prune` removes the snapshots that
+Once a backup is written and checked, `rustic forget … --prune` removes the snapshots that
 fall outside the retention policy. It is **enabled by default** and deletes them
 permanently. The `backup-settings` Secret configures it:
 
@@ -186,6 +191,18 @@ permanently. The `backup-settings` Secret configures it:
 
 A failed prune logs a warning and does not fail the backup Job. A package that replaces the
 whole backup with its own `backup.sh` is not pruned: retention is then up to that script.
+
+### Failed backup Jobs
+
+Kubernetes keeps the last failed Job of a CronJob (`failedJobsHistoryLimit: 1`) even after
+successful backups: the failure stays signalled indefinitely, and its logs — often the only
+trace of why a backup failed — remain readable in the Job's Pods.
+
+After every successful backup, the agent deletes the older failed backup Jobs of the same
+instance (and, by propagation, their Pods), so a failure is only ever kept until the next
+success. If you need the logs of a failed backup, read them before the next successful
+backup runs. The cleanup never deletes a successful, active, newer, or differently-scoped
+(`restore`, other instance) Job, and never fails the backup itself.
 
 ## Reusable library
 

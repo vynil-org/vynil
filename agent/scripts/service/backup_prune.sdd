@@ -3,10 +3,9 @@ Spec: ServiceBackupPruneScript
 Platform: scripts Rhai (moteur vynil-core)
 
 Purpose:
-  Appliquer la rétention au dépôt après chaque backup (#349) : `restic forget` avec quatre
-    flags keep-* pris des clés `max_*` puis `--prune`. Appelé par ./backup.sdd entre check et
-    `backup_post`, des deux côtés (service et tenant). Fichier identique à l'octet près à
-    ./../tenant/backup_prune.rhai (jumeau sans spec) : lockstep obligatoire.
+  Appliquer la rétention après chaque backup (#349) : `rustic forget --prune`. Appelé par
+    ./backup.sdd entre check et `backup_post`. Fichier identique à l'octet près à
+    ./../tenant/backup_prune.rhai : cette spec est la source des deux copies.
 
 Owns:
   ./backup_prune.rhai
@@ -15,43 +14,59 @@ Exposes:
   @run(context) — seul @fn.
 
 Accepts:
-  @context — la carte de @ctx::from_args (./../lib/backup_context.sdd). Clés lues : `prune`
-    (bool), `s3_url`, `restic_args`, `max_dayly`, `max_weekly`, `max_monthly`, `max_yearly`.
+  @context — la carte de @ctx::from_args. Clés lues : `prune` (bool), `rustic_env`, `max_dayly`,
+    `max_weekly`, `max_monthly`, `max_yearly`.
 
 Returns:
   Unité.
 
 Raises:
-  Rien sur un rc non nul de restic : le snapshot du jour est déjà écrit et vérifié, faire
-    échouer le Job le relancerait en entier (doublons). Les levées moteur ne sont pas gardées.
+  Rien sur un rc non nul : le snapshot du jour est déjà écrit et vérifié, faire échouer le Job le
+    rejouerait en entier.
 
 Handles:
   `context.prune` false → un @log_info, aucune commande, aucun hook.
-  rc `0` → hook post ; rc non nul → @log_warn portant le rc, hook post non appelé.
-  `forget --prune` est destructif : les snapshots hors rétention sont supprimés sans dry-run.
+  rc non nul → @log_warn(`rustic prune FAILED returning ${rc}`), hook post non appelé.
 
 Must:
-  Dérouler : garde `prune` → hook `backup_prune_pre` → @log_info("Pruning restic backup") →
-    commande → `rc != 0` : @log_warn(`restic prune FAILED returning ${rc}`), sinon hook
-    `backup_prune_post`.
+  Dérouler : garde `prune` → hook `backup_prune_pre` → @log_info("Pruning rustic backup") →
+    commande → `rc != 0` : warning, sinon hook `backup_prune_post`.
   Invoquer verbatim :
-    `export RESTIC_REPOSITORY="${context.s3_url}";restic forget ${context.restic_args} --keep-daily "${context.max_dayly}" --keep-weekly "${context.max_weekly}" --keep-monthly "${context.max_monthly}" --keep-yearly "${context.max_yearly}" --prune`
+    `${context.rustic_env}rustic --no-progress forget --keep-daily "${context.max_dayly}" --keep-weekly "${context.max_weekly}" --keep-monthly "${context.max_monthly}" --keep-yearly "${context.max_yearly}" --prune`
+
+Must not:
+  Passer `--instant-delete` : sans verrou, c'est la suppression différée des packs (marquage puis
+    effacement à un passage ultérieur) qui protège un lecteur ou un écrivain concurrent.
 
 Depends on:
-  ./../lib/backup_context.sdd — producteur des clés lues.
-  ./backup.sdd — site d'appel.
+  ./../lib/backup_context.sdd
+  ./backup.sdd
 
 Scenario: rétention appliquée
   Given `prune` true et les quatre `max_*`
-  When @run(context) s'exécute et restic répond `0`
-  Then la commande de `Must` tourne puis `backup_prune_post` est import_run
+  When @run(context) s'exécute et la commande répond `0`
+  Then la commande de `Must` tourne, sans `--instant-delete`, puis `backup_prune_post` est
+    import_run
 
 Scenario: échec du prune non bloquant
-  Given restic répondant `1` sur le forget
+  Given la commande répondant `1`
   When @run s'exécute
-  Then aucun throw, un warning porte le rc et `backup_prune_post` n'est pas appelé
+  Then rien ne lève, un warning porte le rc et `backup_prune_post` n'est pas appelé
 
 Scenario: prune désactivé
   Given `prune` false
   When @run s'exécute
-  Then aucune commande restic n'est lancée
+  Then aucune commande n'est lancée
+
+Scenario: retour arrière
+  Given un dépôt créé par `restic`, sauvegardé puis élagué par `rustic` avec des packs
+    effectivement marqués et supprimés
+  When `restic check` et `restic restore` le relisent
+  Then les deux réussissent
+
+Tasks:
+  [ ] #206 Basculer les deux jumeaux sur `rustic` et adapter /agent/tests/rhai_backup_prune.rs.
+
+Done when:
+  Les trois premiers Scenario passent sur les deux jumeaux, et le retour arrière est constaté
+    sur un dépôt réel (recette).

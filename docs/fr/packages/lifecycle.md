@@ -155,11 +155,16 @@ hooks savent défaire ce que l'installation a provoqué indirectement.
 | Opération | Script | Rôle |
 |---|---|---|
 | `reconfigure` | `reconfigure.rhai` | Recalcule et réapplique sans tout réinstaller (suite à un changement d'options). |
-| `backup` | `backup.rhai` + `backup_run.rhai` + `backup_prepare_*` | Sauvegarde Restic des vitals (PostgreSQL, MySQL, MongoDB, Redis, secrets). |
+| `backup` | `backup.rhai` + `backup_run.rhai` + `backup_prepare_*` | Sauvegarde des vitals avec rustic, au format restic, (PostgreSQL, MySQL, MongoDB, Redis, secrets). |
 | `restore` | `restore.rhai` + `restore_run.rhai` + `restore_*` | Restauration depuis un snapshot. |
 | `maintenance_start` / `maintenance_stop` | — | Met l'application en pause (scale down) pour les opérations de données. |
 
 ## Contenu et rétention des sauvegardes
+
+L'agent sauvegarde et restaure avec `rustic`, au format de dépôt `restic` : les dépôts
+existants sont repris tels quels. `restic` reste présent dans l'image pour les scripts de
+paquet qui l'appellent avec `s3_url` et `restic_args`. `rustic` ne pose aucun verrou et ignore
+ceux de `restic` : ne lancez pas de purge `restic` sur un dépôt pendant qu'il est utilisé.
 
 ### Ce qui va dans `vitals/`
 
@@ -176,7 +181,7 @@ qu'utilise l'application fraîchement installée.
 
 ### Rétention
 
-Une fois le backup écrit et vérifié, `restic forget … --prune` supprime les snapshots qui
+Une fois le backup écrit et vérifié, `rustic forget … --prune` supprime les snapshots qui
 sortent de la politique de rétention. Elle est **active par défaut** et la suppression est
 définitive. Elle se règle dans le Secret `backup-settings` :
 
@@ -191,6 +196,19 @@ définitive. Elle se règle dans le Secret `backup-settings` :
 Un échec du prune écrit un warning et ne fait pas échouer le Job de backup. Un paquet qui
 remplace tout le backup par son propre `backup.sh` n'est pas purgé : la rétention est alors
 à la charge de ce script.
+
+### Jobs de backup en échec
+
+Kubernetes garde le dernier Job en échec d'un CronJob (`failedJobsHistoryLimit: 1`) même
+après des sauvegardes réussies : l'échec reste signalé indéfiniment, et ses logs — souvent
+la seule trace de la raison de l'échec — restent lisibles dans les Pods du Job.
+
+Après chaque sauvegarde réussie, l'agent supprime les Jobs de sauvegarde en échec plus
+anciens de la même instance (et, par propagation, leurs Pods) : un échec n'est donc jamais
+conservé au-delà du succès suivant. Si vous avez besoin des logs d'un backup en échec,
+lisez-les avant que la sauvegarde réussie suivante ne tourne. Le nettoyage ne supprime
+jamais un Job réussi, actif, plus récent, ni d'un autre périmètre (`restore`, autre
+instance), et ne fait jamais échouer le backup lui-même.
 
 ## Bibliothèque réutilisable
 
