@@ -1,0 +1,83 @@
+Spec: BackupCleanupScript
+
+Platform: bibliothèque de scripts Rhai (moteur vynil-core)
+
+Purpose:
+  Après une sauvegarde réussie, supprimer les Jobs de sauvegarde en échec plus anciens de la même
+    instance. Kubernetes garde le dernier Job en échec d'un CronJob
+    (`failedJobsHistoryLimit: 1`) même après des sauvegardes réussies : il reste signalé en échec
+    indéfiniment.
+
+Exposes:
+  @run(@context) — atteint par @import_run("backup_cleanup", context) depuis
+    ./../service/backup.rhai et ./../tenant/backup.rhai. Un `scripts/backup_cleanup.rhai` de paquet
+    le remplace.
+
+Accepts:
+  @context — lu pour `namespace`. Le nom du Pod courant vient de l'env `POD_NAME`.
+
+Returns:
+  `()`.
+
+Raises:
+  Rien. Toute erreur est avalée après une ligne @log_warn : la sauvegarde est déjà acquise, le
+    nettoyage ne peut pas la faire échouer.
+
+Must:
+  Retrouver le Job courant par l'`ownerReference` de kind `Job` du Pod `POD_NAME`. Sans Pod, sans
+    `ownerReference` ou sans Job, ne rien supprimer.
+  Reprendre du Job courant les labels `app.kubernetes.io/component`, `app.kubernetes.io/instance` et
+    `app.kubernetes.io/name` pour lister les Jobs du namespace. Si l'un manque, ou si `component`
+    n'est pas `backup`, ne rien supprimer.
+  Supprimer uniquement les Jobs listés qui portent la condition `Failed=True` et dont le
+    `creationTimestamp` est strictement antérieur à celui du Job courant. Que le Job vienne d'un
+    CronJob ou d'un lancement manuel ne change rien.
+  Supprimer aussi les Pods de ces Jobs (suppression propagée).
+  Loguer le nom de chaque Job supprimé.
+
+Must not:
+  Supprimer un Job réussi, actif, plus récent que le Job courant, ou d'un autre `component`
+    (`restore`, `pre-delete-backup`).
+  Nettoyer quoi que ce soit quand une étape précédente de la sauvegarde a échoué.
+
+Handles:
+  Droit manquant sur les Jobs (agent monté de version avant le paquet `vynil`) : warning, rien n'est
+    supprimé.
+  Job déjà disparu au moment de la suppression : ignoré, les autres sont traités.
+
+Scenario: un succès efface les échecs plus anciens
+  Given deux Jobs `backup` en échec créés avant le Job courant
+  When @run s'exécute
+  Then les deux sont supprimés avec leurs Pods
+
+Scenario: un échec plus récent est conservé
+  Given un Job `backup` en échec créé après le Job courant
+  When @run s'exécute
+  Then il reste
+
+Scenario: seuls les échecs de sauvegarde sont visés
+  Given des Jobs plus anciens : un réussi, un actif, un `restore` en échec, et un `backup` en échec
+    d'une autre instance
+  When @run s'exécute
+  Then aucun n'est supprimé
+
+Scenario: droit manquant
+  Given la liste des Jobs refusée par l'API
+  When @run s'exécute
+  Then un warning est écrit et @run revient sans lever
+
+Scenario: Job courant introuvable
+  Given un `POD_NAME` vide, ou un Pod sans `ownerReference` de kind `Job`
+  When @run s'exécute
+  Then rien n'est supprimé
+
+Tasks:
+  [x] Écrire `agent/tests/rhai_backup_cleanup.rs` depuis les Scenarios, puis le script.
+  [x] Appeler @import_run("backup_cleanup", context) dans les deux `backup.rhai`.
+  [x] Ajouter au ClusterRole `<namespace>:backups` de `box/vynil/systems/rbac.yaml.hbs` la règle
+    `batch` / `jobs` : `get`, `list`, `delete`.
+  [x] Documenter dans `docs/` (en et fr) que les logs d'un échec disparaissent au succès suivant.
+
+Done when:
+  Chaque Scenario a un test passant, les deux lanes appellent le nettoyage, le rôle porte la règle,
+    et `specdd lint` est vert.
