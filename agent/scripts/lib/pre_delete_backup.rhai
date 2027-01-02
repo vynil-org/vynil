@@ -224,7 +224,9 @@ fn run(instance, context) {
             foreign.wait_deleted(5 * 60);
         } else if job_done(existing) {
             // Terminé avec succès : la sauvegarde est acquise, même si le
-            // CronJob a déjà été balayé par delete_backup.
+            // CronJob a déjà été balayé par delete_backup. Le passage qui l'a
+            // attendu a pu être tué avant de le dire.
+            publish(instance, "done", `Backup job ${name} completed`);
             remove_pods(ns, name);
             return;
         } else if job_failed(existing) {

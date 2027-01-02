@@ -1132,3 +1132,25 @@ fn waiting_is_published_before_each_wait_and_the_cronjob_is_suspended() {
     assert!(at("pending:", JOB_NAME) < at("wait:", JOB_NAME), "{timeline:?}");
     assert!(at("wait:", JOB_NAME) < at("done:", JOB_NAME), "{timeline:?}");
 }
+
+#[test]
+fn replayed_lane_after_success_says_the_backup_is_done() {
+    // Le passage précédent a publié « en attente » puis a été tué.
+    let state = FakeState {
+        objects: vec![
+            secret_json(),
+            job_json(JOB_NAME, UID, "ServiceInstance", &complete(), "pre-delete-backup"),
+        ],
+        ..FakeState::default()
+    };
+    let (mut script, state, _created) = fake_script(instance_json("ServiceInstance", true, None), state);
+    pin_service_instance_type(&mut script);
+    let _ = script
+        .eval(&run_src("service", true, APPSLUG))
+        .expect("le Job réussi laisse passer");
+    let timeline = state.lock().unwrap().timeline.clone();
+    assert!(
+        timeline.iter().any(|event| event.starts_with("done:")),
+        "{timeline:?}"
+    );
+}
