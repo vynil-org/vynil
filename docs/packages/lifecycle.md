@@ -163,6 +163,18 @@ permanently. The `backup-settings` Secret configures it:
 A failed prune logs a warning and does not fail the backup Job. A package that replaces the
 whole backup with its own `backup.sh` is not pruned: retention is then up to that script.
 
+### Failed backup Jobs
+
+Kubernetes keeps the last failed Job of a CronJob (`failedJobsHistoryLimit: 1`) even after
+successful backups: the failure stays signalled indefinitely, and its logs — often the only
+trace of why a backup failed — remain readable in the Job's Pods.
+
+After every successful backup, the agent deletes the older failed backup Jobs of the same
+instance (and, by propagation, their Pods), so a failure is only ever kept until the next
+success. If you need the logs of a failed backup, read them before the next successful
+backup runs. The cleanup never deletes a successful, active, newer, or differently-scoped
+(`restore`, other instance) Job, and never fails the backup itself.
+
 ## Reusable library
 
 `agent/scripts/lib/` provides shared functions:

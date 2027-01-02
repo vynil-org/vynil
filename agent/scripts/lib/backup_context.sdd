@@ -191,9 +191,13 @@ Must:
   Poser `rustic_env` dans @from_args (#206) : le préfixe shell que les étapes placent devant
     chaque commande `rustic`, sans rien demander de nouveau au Secret `backup-settings`. En une
     seule ligne, terminé par `;` :
-    `export RUSTIC_REPOSITORY='rclone:backup:<chemin>' RUSTIC_PASSWORD="$RESTIC_PASSWORD" RCLONE_CONFIG=/dev/null RCLONE_CONFIG_BACKUP_TYPE=s3 RCLONE_CONFIG_BACKUP_PROVIDER=Other RCLONE_CONFIG_BACKUP_ENV_AUTH=true RCLONE_CONFIG_BACKUP_ENDPOINT='<endpoint>' RCLONE_CONFIG_BACKUP_REGION="$AWS_DEFAULT_REGION" MALLOC_ARENA_MAX=1;`
+    `export RUSTIC_REPOSITORY='rclone:backup:<chemin>' RUSTIC_PASSWORD="$RESTIC_PASSWORD" RCLONE_CONFIG=/dev/null RCLONE_CONFIG_BACKUP_TYPE=s3 RCLONE_CONFIG_BACKUP_PROVIDER=Other RCLONE_CONFIG_BACKUP_ENV_AUTH=true RCLONE_CONFIG_BACKUP_ENDPOINT='<endpoint>' RCLONE_CONFIG_BACKUP_REGION="$AWS_DEFAULT_REGION" RCLONE_CONFIG_BACKUP_NO_CHECK_BUCKET=true MALLOC_ARENA_MAX=1;`
     avec ` RCLONE_NO_CHECK_CERTIFICATE=true` avant le `;` si et seulement si `INSECURE_TLS`
     vaut `"true"`.
+  Garder `RCLONE_CONFIG_BACKUP_NO_CHECK_BUCKET=true` dans ce préfixe : sans lui, `rclone` tente
+    de créer le bucket avant de créer un dépôt, et certains S3 (QNAP) répondent par une erreur au
+    lieu de « existe déjà ». Le bucket, premier niveau du chemin, doit donc exister ; les dossiers
+    au-dessous ne sont que des préfixes d'objets et n'ont pas à être créés.
   Garder `MALLOC_ARENA_MAX=1` dans ce préfixe : avec les arènes par défaut de la glibc, le pic
     mémoire de `rustic` est trois fois plus haut à la sauvegarde et jusqu'à deux fois plus à la
     restauration (mesuré sur 4 Gio, sauvegarde ralentie de 6 %). Posé ici, il vaut pour tout

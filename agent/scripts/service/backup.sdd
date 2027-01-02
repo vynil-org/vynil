@@ -112,6 +112,9 @@ Handles:
     maintenant.
 
 Must:
+  Appeler `import_run("backup_cleanup", context);` après backup_prune et avant backup_post
+    (./../lib/backup_cleanup.sdd). La sortie par `backup.sh` réussi l'appelle aussi, avant son
+    backup_post.
   Exécuter exactement cet ordre sans rien d'autre entrelacé : @ctx::from_args(args) → une
     ligne @log_info `Starting backup using target: ${context.s3_url}` (l'unique statement de
     log à ce niveau) → @import_run("backup_pre") → gate `backup.sh` (exécuter | retomber) →
@@ -221,6 +224,7 @@ Scenario: le prune suit le check
   Then `backup_prune` est import_run après `backup_check` et avant `backup_post`
 
 Tasks:
+  [x] Appeler `backup_cleanup` ; l'ordre des appels ci-dessus est à revoir avec le code.
   [ ] Mapper les six Scenarios sur des tests : /agent/tests/rhai_backup_redis.rs fait tourner
       un moteur mock sur scripts/lib + scripts/tenant et ne nomme que
       `backup_prepare_redis`/`restore_redis` — zéro couverture de cet orchestrateur ni
