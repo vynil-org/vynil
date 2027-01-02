@@ -67,6 +67,9 @@ fn owner_uid(obj, kind, inst_name) {
 // Le prédicat de wait_for est inliné : l'attente se termine sur Complete=True ou
 // Failed=True. Il ne lève jamais : un status absent signifie « pas encore fini ».
 fn wait_finished(instance, api, name) {
+    // Publié avant l'attente : le Job de suppression est remplacé au bout de 3
+    // minutes, un Job qui ne démarre pas ne remonterait jamais autrement.
+    publish(instance, "pending", `Waiting for backup job ${name} to finish: if it does not start, check its Pod, or set annotation vynil.solidite.fr/skip-backup-on-delete to "true" to skip the backup`);
     try {
         api.get_obj(name).wait_for(
             |o| {
@@ -87,6 +90,41 @@ fn wait_finished(instance, api, name) {
     } catch (e) {
         fail_backup(instance, `Backup job ${name} did not finish: ${e}`);
     }
+}
+
+// Un statut qui ne se publie pas n'arrête pas la lane.
+fn publish(instance, state, message) {
+    try {
+        if state == "pending" {
+            instance.set_status_backup_pending(message);
+        } else {
+            instance.set_status_backup_done(message);
+        }
+    } catch (e) {
+        host::log_warn(`Cannot publish the backup status: ${e}`);
+    }
+}
+
+// Le contexte dit « pas de sauvegarde » : le vérifier. Son script, surchargeable,
+// avale une lecture de namespace en échec. Le CronJob de l'instance, lui, prouve
+// que la sauvegarde était active à la dernière installation.
+fn backup_configured(instance, ns, cron_name) {
+    try {
+        k8s::resource("Namespace").get(ns);
+    } catch (e) {
+        if !is_not_found(e) {
+            fail_backup(instance, `Cannot read Namespace ${ns}: ${e}`);
+        }
+    }
+    try {
+        k8s::resource("CronJob", ns).get(cron_name);
+    } catch (e) {
+        if is_not_found(e) {
+            return false;
+        }
+        fail_backup(instance, `Cannot read CronJob ${cron_name}: ${e}`);
+    }
+    true
 }
 
 fn failed_motif(name) {
@@ -133,15 +171,16 @@ fn run(instance, context) {
     if instance.status == () || instance.status.vitals == () || instance.status.vitals.len() == 0 {
         return;
     }
-    if context.namespace.use_backup != true {
-        return;
-    }
     let annotations = instance.metadata.annotations;
     if type_of(annotations) == "map" && annotations["vynil.solidite.fr/skip-backup-on-delete"] == "true" {
         host::log_warn(
             `Skipping the pre-delete backup of ${instance.metadata.namespace}/${instance.metadata.name}: annotation vynil.solidite.fr/skip-backup-on-delete is set`
         );
         remove_job(instance.metadata.namespace, job_name(context.instance.appslug));
+        return;
+    }
+    if context.namespace.use_backup != true
+        && !backup_configured(instance, instance.metadata.namespace, `${context.instance.appslug}-backups`) {
         return;
     }
 
@@ -198,12 +237,40 @@ fn run(instance, context) {
             if job_failed(job_api.get(name)) {
                 fail_backup(instance, failed_motif(name));
             }
+            publish(instance, "done", `Backup job ${name} completed`);
             remove_pods(ns, name);
             return;
         }
     }
 
     // ── Chemin de création ──
+
+    // La définition du Job est reprise de spec.jobTemplate.spec du CronJob
+    // <appslug>-backups, telle quelle (y compris s'il est suspendu), sans être
+    // re-rendue. CronJob absent alors qu'une sauvegarde est configurée :
+    // installation interrompue — la lane lève, seule l'annotation débloque.
+    let cron_name = `${appslug}-backups`;
+    let cron = ();
+    try {
+        cron = k8s::resource("CronJob", ns).get(cron_name);
+    } catch (e) {
+        if is_not_found(e) {
+            fail_backup(
+                instance,
+                `CronJob ${cron_name} is absent while a backup is configured (was the installation interrupted?): create it, or set annotation vynil.solidite.fr/skip-backup-on-delete to "true" to skip the backup`
+            );
+        }
+        // fail_backup lève dans le cas NotFound ; ici, autre erreur d'API.
+        fail_backup(instance, `Cannot read CronJob ${cron_name}: ${e}`);
+    }
+
+    // Suspendu avant d'attendre : aucune sauvegarde planifiée ne doit démarrer à
+    // côté de la dernière, rustic ne pose aucun verrou.
+    try {
+        k8s::resource("CronJob", ns).get_obj(cron_name).patch(#{ spec: #{ suspend: true } });
+    } catch (e) {
+        fail_backup(instance, `Cannot suspend CronJob ${cron_name}: ${e}`);
+    }
 
     // Attendre la fin des sauvegardes encore actives de l'instance. Un Job planifié
     // appartient à son CronJob : il se reconnaît à ses labels, pas à son propriétaire.
@@ -225,25 +292,6 @@ fn run(instance, context) {
         }
         host::log_info(`Waiting for backup job ${j.metadata.name} to finish`);
         wait_finished(instance, job_api, j.metadata.name);
-    }
-
-    // La définition du Job est reprise de spec.jobTemplate.spec du CronJob
-    // <appslug>-backups, telle quelle (y compris s'il est suspendu), sans être
-    // re-rendue. CronJob absent alors qu'une sauvegarde est configurée :
-    // installation interrompue — la lane lève, seule l'annotation débloque.
-    let cron_name = `${appslug}-backups`;
-    let cron = ();
-    try {
-        cron = k8s::resource("CronJob", ns).get(cron_name);
-    } catch (e) {
-        if is_not_found(e) {
-            fail_backup(
-                instance,
-                `CronJob ${cron_name} is absent while a backup is configured (was the installation interrupted?): create it, or set annotation vynil.solidite.fr/skip-backup-on-delete to "true" to skip the backup`
-            );
-        }
-        // fail_backup lève dans le cas NotFound ; ici, autre erreur d'API.
-        fail_backup(instance, `Cannot read CronJob ${cron_name}: ${e}`);
     }
 
     // Ni TTL ni annotation d'expiration posés sur le Job : il reste consultable
@@ -279,6 +327,7 @@ fn run(instance, context) {
     if job_failed(job_api.get(name)) {
         fail_backup(instance, failed_motif(name));
     }
+    publish(instance, "done", `Backup job ${name} completed`);
     remove_pods(ns, name);
     host::log_info(`Pre-delete backup job ${name} completed`);
 }

@@ -232,6 +232,8 @@ struct FakeState {
     objects: Vec<Dynamic>,
     /// Si posé, la lecture du Secret `backup-settings` lève cette erreur.
     secret_error: Option<String>,
+    /// Si posé, la lecture du Namespace lève cette erreur.
+    namespace_error: Option<String>,
     /// Si posé, la création d'un objet lève cette erreur (namespace en suppression).
     create_error: Option<String>,
     /// Noms des objets supprimés, dans l'ordre.
@@ -334,6 +336,12 @@ impl FakeApi {
                 return Err(error.into());
             }
         }
+        if self.kind == "Namespace" {
+            let error = self.state.lock().unwrap().namespace_error.clone();
+            if let Some(error) = error {
+                return Err(error.into());
+            }
+        }
         let state = self.state.lock().unwrap();
         find_object(&state, &self.kind, &self.ns, name).ok_or_else(|| Box::new(not_found(&self.kind, name)))
     }
@@ -414,6 +422,16 @@ impl FakeObj {
             .as_map_ref()
             .map_err(|error| -> Box<rhai::EvalAltResult> { error.to_string().into() })?;
         Ok(map.get("metadata").cloned().unwrap_or(Dynamic::UNIT))
+    }
+
+    // `patch` de l'API réelle : seul le contenu et l'ordre sont observés ici.
+    #[allow(clippy::unnecessary_wraps, clippy::needless_pass_by_value)]
+    fn patch(&mut self, body: Dynamic) -> common::RhaiRes<()> {
+        let body = to_json(&body);
+        let mut state = self.state.lock().unwrap();
+        state.timeline.push(format!("patch:{}:{}", self.name, body));
+        drop(state);
+        Ok(())
     }
 
     // L'API réelle peut échouer ; le faux ne modélise pas cette panne, d'où le Result
@@ -499,7 +517,26 @@ fn fake_script(instance: Dynamic, state: FakeState) -> FakeHandles {
             state: shared.clone(),
         })
     });
+    let shared = fake_state.clone();
+    module.set_native_fn("resource", move |kind: String| {
+        Ok(FakeApi {
+            kind,
+            ns: String::new(),
+            state: shared.clone(),
+        })
+    });
     script.engine.register_static_module("k8s", module.into());
+    for (name, label) in [
+        ("set_status_backup_pending", "pending"),
+        ("set_status_backup_done", "done"),
+    ] {
+        let shared = fake_state.clone();
+        script
+            .engine
+            .register_fn(name, move |_: &mut K8sInstanceMock, message: &str| {
+                shared.lock().unwrap().timeline.push(format!("{label}:{message}"));
+            });
+    }
     script
         .engine
         .register_type_with_name::<FakeApi>("FakeApi")
@@ -512,6 +549,7 @@ fn fake_script(instance: Dynamic, state: FakeState) -> FakeHandles {
         .register_type_with_name::<FakeObj>("FakeObj")
         .register_get("metadata", FakeObj::get_metadata)
         .register_fn("delete", FakeObj::delete)
+        .register_fn("patch", FakeObj::patch)
         .register_fn("wait_deleted", FakeObj::wait_deleted)
         .register_fn("wait_for", FakeObj::wait_for);
     (script, fake_state, created)
@@ -531,13 +569,18 @@ fn no_vitals_returns_without_creating() {
 
 #[test]
 fn backup_disabled_returns_without_creating() {
-    let (mut script, created) = official_script(vec![instance_json("ServiceInstance", true, None)]);
+    // Ni annotation sur le namespace ni CronJob : rien n'a jamais été sauvegardé.
+    let state = FakeState {
+        objects: vec![secret_json()],
+        ..FakeState::default()
+    };
+    let (mut script, state, _created) = fake_script(instance_json("ServiceInstance", true, None), state);
     pin_service_instance_type(&mut script);
     let _ = script
         .eval(&run_src("service", false, APPSLUG))
-        .expect("use_backup faux, la lane revient sans lever");
+        .expect("use_backup faux et pas de CronJob, la lane revient sans lever");
     assert!(
-        created.lock().unwrap().is_empty(),
+        objects_of(&state.lock().unwrap(), "Job").is_empty(),
         "rien n'est créé quand les sauvegardes sont désactivées"
     );
 }
@@ -1017,4 +1060,73 @@ fn skip_annotation_removes_the_failed_job() {
     assert_eq!(state.deletions, vec![JOB_NAME.to_string()]);
     assert!(state.timeline.contains(&format!("wait_deleted:{JOB_NAME}")));
     drop(state);
+}
+
+// ── Scenario: namespace illisible ────────────────────────────────────────────
+
+#[test]
+fn unreadable_namespace_raises_when_the_context_says_no_backup() {
+    let state = FakeState {
+        objects: vec![secret_json()],
+        namespace_error: Some("connection reset by peer".to_string()),
+        ..FakeState::default()
+    };
+    let (mut script, _state, _created) = fake_script(instance_json("ServiceInstance", true, None), state);
+    pin_service_instance_type(&mut script);
+    let error = script
+        .eval(&run_src("service", false, APPSLUG))
+        .expect_err("un namespace illisible ne vaut pas « pas de sauvegarde »");
+    assert!(error.to_string().contains("connection reset by peer"), "{error}");
+}
+
+// ── Scenario: sauvegarde active que le contexte n'a pas vue ──────────────────
+
+#[test]
+fn existing_cronjob_is_backed_up_even_when_the_context_says_no_backup() {
+    let state = FakeState {
+        objects: vec![secret_json(), cronjob_json(APPSLUG)],
+        complete_on_wait: true,
+        ..FakeState::default()
+    };
+    let (mut script, state, _created) = fake_script(instance_json("ServiceInstance", true, None), state);
+    pin_service_instance_type(&mut script);
+    let _ = script
+        .eval(&run_src("service", false, APPSLUG))
+        .expect("la sauvegarde est prise");
+    assert_eq!(objects_of(&state.lock().unwrap(), "Job").len(), 1);
+}
+
+// ── Scenario: attente visible sur l'instance ─────────────────────────────────
+
+#[test]
+fn waiting_is_published_before_each_wait_and_the_cronjob_is_suspended() {
+    let state = FakeState {
+        objects: vec![
+            secret_json(),
+            cronjob_json(APPSLUG),
+            scheduled_job_json("shop-backup-2789", INST, &active()),
+        ],
+        complete_on_wait: true,
+        ..FakeState::default()
+    };
+    let (mut script, state, _created) = fake_script(instance_json("ServiceInstance", true, None), state);
+    pin_service_instance_type(&mut script);
+    let _ = script
+        .eval(&run_src("service", true, APPSLUG))
+        .expect("la sauvegarde réussit");
+    let timeline = state.lock().unwrap().timeline.clone();
+    let at = |start: &str, part: &str| {
+        timeline
+            .iter()
+            .position(|event| event.starts_with(start) && event.contains(part))
+            .unwrap_or_else(|| panic!("{start} {part} absent de {timeline:?}"))
+    };
+    let suspended = at(&format!("patch:{CRON_NAME}:"), r#""suspend":true"#);
+    assert!(suspended < at("wait:", "shop-backup-2789"), "{timeline:?}");
+    assert!(
+        at("pending:", "shop-backup-2789") < at("wait:", "shop-backup-2789"),
+        "{timeline:?}"
+    );
+    assert!(at("pending:", JOB_NAME) < at("wait:", JOB_NAME), "{timeline:?}");
+    assert!(at("wait:", JOB_NAME) < at("done:", JOB_NAME), "{timeline:?}");
 }

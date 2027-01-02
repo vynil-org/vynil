@@ -94,6 +94,11 @@ is waited on, never duplicated; a completed one lets the lane through.
 To skip the backup and proceed with the deletion anyway, set the annotation
 `vynil.solidite.fr/skip-backup-on-delete: "true"` on the instance (a warning is logged).
 
+While the deletion waits for a backup Job, the instance carries the condition `Backuped=False` and
+a `BackupPending` event naming that Job: check its Pod if it does not start. The backup CronJob is
+suspended during that time. A namespace that cannot be read stops the deletion, and an existing
+backup CronJob is enough to require the backup.
+
 ## Extension points (hooks)
 
 For each phase and each operation, `*_pre`/`*_post` hooks can be provided by

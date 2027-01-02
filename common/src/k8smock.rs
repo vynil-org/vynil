@@ -433,6 +433,24 @@ impl K8sInstanceMock {
         Ok(self.clone())
     }
 
+    /// No-op, comme `set_status_backup_failed`.
+    ///
+    /// # Errors
+    ///
+    /// Never fails; the mock always succeeds.
+    pub fn set_status_backup_pending(&mut self, _reason: String) -> RhaiRes<Self> {
+        Ok(self.clone())
+    }
+
+    /// No-op, comme `set_status_backup_failed`.
+    ///
+    /// # Errors
+    ///
+    /// Never fails; the mock always succeeds.
+    pub fn set_status_backup_done(&mut self, _reason: String) -> RhaiRes<Self> {
+        Ok(self.clone())
+    }
+
     // ── Services ────────────────────────────────────────────────────────
 
     /// Stores the published services in the mocked `status`.
@@ -851,7 +869,12 @@ fn register_instance_children(engine: &mut Engine) {
         .register_fn(
             "set_status_backup_failed",
             K8sInstanceMock::set_status_backup_failed,
-        );
+        )
+        .register_fn(
+            "set_status_backup_pending",
+            K8sInstanceMock::set_status_backup_pending,
+        )
+        .register_fn("set_status_backup_done", K8sInstanceMock::set_status_backup_done);
 }
 
 pub fn k8smock_rhai_register(engine: &mut Engine, mocks: Vec<Dynamic>, created: Arc<Mutex<Vec<Dynamic>>>) {

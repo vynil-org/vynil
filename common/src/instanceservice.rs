@@ -300,6 +300,14 @@ pub fn service_rhai_register(engine: &mut Engine) {
             ServiceInstance::rhai_set_status_backup_failed,
         )
         .register_fn(
+            "set_status_backup_pending",
+            ServiceInstance::rhai_set_status_backup_pending,
+        )
+        .register_fn(
+            "set_status_backup_done",
+            ServiceInstance::rhai_set_status_backup_done,
+        )
+        .register_fn(
             "set_status_init_failed",
             ServiceInstance::rhai_set_status_init_failed,
         )
@@ -477,6 +485,44 @@ mod tests {
             "le corps du patch de set_exports doit porter la carte publiée : {}",
             String::from_utf8_lossy(&requests[1].body)
         );
+    }
+
+    #[tokio::test]
+    async fn set_status_backup_progress_patches_backuped_without_touching_ready() {
+        use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
+
+        let server = MockServer::start().await;
+        Mock::given(method("PATCH"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "apiVersion": "vynil.solidite.fr/v1",
+                "kind": "ServiceInstance",
+                "metadata": { "name": "web", "namespace": "default" },
+                "spec": { "jukebox": "jb", "category": "cat", "package": "pkg" },
+            })))
+            .mount(&server)
+            .await;
+        rustls::crypto::ring::default_provider().install_default().ok();
+
+        for (done, status) in [(false, "False"), (true, "True")] {
+            let client =
+                kube::Client::try_from(kube::Config::new(server.uri().as_str().parse().unwrap())).unwrap();
+            let mut instance = make_service_instance(Some(make_status(vec![])));
+            instance
+                .set_status_backup_progress_with_client(client, "backup job x".to_string(), done)
+                .await
+                .unwrap();
+            let requests = server.received_requests().await.unwrap();
+            let patch = requests
+                .iter()
+                .rev()
+                .find(|request| request.method.as_str() == "PATCH")
+                .expect("un patch de status");
+            let body: serde_json::Value = serde_json::from_slice(&patch.body).unwrap();
+            let conditions = body["status"]["conditions"].as_array().expect("conditions");
+            assert_eq!(conditions.len(), 1, "Ready n'est pas touché : {conditions:?}");
+            assert_eq!(conditions[0]["type"], "Backuped");
+            assert_eq!(conditions[0]["status"], status);
+        }
     }
 
     // ── Scenario (#206, pre_delete_backup.sdd): set_status_backup_failed ──
