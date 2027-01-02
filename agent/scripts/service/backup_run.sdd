@@ -3,120 +3,53 @@ Spec: ServiceBackupRunScript
 Platform: scripts Rhai (moteur vynil-core)
 
 Purpose:
-  Prendre le snapshot lui-même : `restic backup /backup` taggé, l'étape pivot de la lane,
-    appelée par @import_run("backup_run", context) de ./backup.sdd entre le gate
-    `backup_before.sh` et @import_run("maintenance_stop"). Un seul @throw, fatal dès que
-    restic ne rend pas `0`. Fichier identique à l'octet près à
-    ./../tenant/backup_run.rhai (diff vérifié, jumeau sans spec) : cette spec est la source
-    des deux copies, lockstep obligatoire.
+  Prendre le snapshot : `rustic backup /backup` taggé, étage pivot de ./backup.sdd. Fichier
+    identique à l'octet près à ./../tenant/backup_run.rhai : cette spec est la source des deux
+    copies.
 
 Owns:
   ./backup_run.rhai
 
 Exposes:
-  @run(context) — seul @fn, appelé par @import_run("backup_run", context) ; remplaçable
-    sans toucher l'appelant par un module éponyme sous `${package_dir}/scripts` (première
-    priorité du résolveur, gelée dans ./backup.sdd).
+  @run(context) — seul @fn ; remplaçable par un module éponyme sous `${package_dir}/scripts`.
 
 Accepts:
-  @context — la carte de @ctx::from_args (producteur ./../lib/backup_context.sdd, cité sans
-    re-spécification). Trois clés lues :
-      `context.s3_url` — destination, exportée inline avant la commande ;
-      `context.restic_args` — flags globaux `""` ou `" --insecure-tls"`, interpolés APRÈS le
-        sous-ordre `backup` ;
-      `context.restic_tags` — chaîne virgule `namespace:…,instance:…,component:…,version:…`
-        produite par backup_context, passée telle quelle en UN seul flag `--tag`.
-  La source `/backup` est codée en dur : l'arborescence que les étages prepare d'avant ont
-    remplie (« prepared dumps under /backup », ./backup.sdd) plus les mounts posés par la
-    moitié @run de ./../lib/backup_context.sdd ; ce qui vit sous `/secrets` n'est PAS du
-    périmètre sauvegardé par cette commande.
+  @context — la carte de @ctx::from_args. Deux clés lues : `rustic_env` et `restic_tags`. L'hôte
+    du snapshot vient de l'env `RESTIC_HOST` du Pod, comme avant #206.
 
 Returns:
-  Unité — aucun `return` ; ./backup.rhai jette la valeur d'@import_run. La lane ne lit
-    qu'un canal 0-ou-throw : snapshot réussi = hook post atteint.
+  Unité.
 
 Raises:
-  Le @throw du fichier, texte verbatim `restic backup FAILED returning ${rc}` (rc interpolé),
-    gardé par `if rc != 0` et rien d'autre. Il traverse @import_run (qui n'avale que ses
-    deux skip-markers) et tue la lane : exit-4 côté Rust (./backup.sdd,
-    /agent/src/service/backup.sdd).
-  Levées engine non gardées : @shell_run ne lève que si le `sh -c` ne peut être lancé, mais
-    rend `0` à un process tué par signal (vynil-core `src/shell.rs`) ; `context`
-    non-map lève au premier `context.`.
-  Absences sans throw : clé scalaire absente = `()` interpolé littéral — une carte sans
-    `restic_tags` fait tourner `--tag ""` et laisse le rc de restic décider.
-
-Handles:
-  Exactement deux destins : rc `0` → hook post, unité ; rc non nul → throw, hook post jamais
-    atteint. Aucun code « toléré », aucun retry, aucune lecture de la sortie.
-  Slots @import_run("backup_run_pre", context) / @import_run("backup_run_post", context) —
-    non livrés dans ./, ./../tenant, ./../lib → skip-markers debug ; un hook qui lève
-    remonte (seuls les deux markers sont avalés).
-  Pas de gate `.sh` d'étage dans ./backup.sdd : le remplacement global est son `backup.sh`,
-    le remplacement fin est l'ombre de module éponyme.
+  `rustic backup FAILED returning ${rc}` sur tout rc non nul, dont `3` (au moins un fichier
+    source illisible : `rustic` enregistre quand même le snapshot) et `128 + signal` pour un
+  process tué (vynil-core 0.11.0).
 
 Must:
-  Dérouler exactement : hook pre → @log_info("Starting restic backup") → commande → garde
-    `rc != 0` → hook post ; aucun autre log, aucune autre branche.
+  Dérouler : hook `backup_run_pre` → @log_info("Starting rustic backup") → commande → garde
+    `rc != 0` → hook `backup_run_post`.
   Invoquer verbatim :
-    `export RESTIC_REPOSITORY="${context.s3_url}";restic backup /backup ${context.restic_args} --tag "${context.restic_tags}"`
-    — cible `/backup` littérale, `restic_args` avant `--tag`, valeur des tags entre
-    guillemets doubles.
-  Traiter tout rc non nul comme fatal sur ce site (comparaison exclusive à `0`).
-  Laisser stdout/stderr de restic hérités vers le log du Job (@shell_run) : le script ne
-    capture pas la sortie, ne vérifie pas que le snapshot est paru, ne note aucun id.
+    `${context.rustic_env}rustic --no-progress backup /backup --host "$RESTIC_HOST" --tag "${context.restic_tags}"`
+  Garder le chemin `/backup`, l'hôte et les tags d'avant #206 : la rétention groupe par hôte et
+    chemins, les nouveaux snapshots prolongent donc la série existante.
 
 Depends on:
-  ./../lib/backup_context.sdd — producteur des trois clés lues.
-  ./backup.sdd — appelant, position dans la séquence, sémantique exit-4 du throw.
-  API moteur vynil-core — @import_run (version 2 args), @shell_run, @log_info
-    (registrars /common/src/rhaihandler.sdd).
-
-References:
-  ./../tenant/backup_run.rhai — jumeau byte-identique, sans spec à ce jour.
-  ./backup_init.rhai — l'étage d'avant : si son init a échoué en silence, c'est ce @throw
-    qui révèle le dépôt absent.
-  /agent/tests/rhai_backup_redis.rs — harnais le plus proche, zéro coverage (cf. Tasks).
-
-Tasks:
-  [ ] Tester les Scenario sur un mock engine résolvant scripts/service :
-      /agent/tests/rhai_backup_redis.rs est le mock TENANT (scripts/lib + scripts/tenant) et
-      ne nomme que `backup_prepare_redis`/`restore_redis` — coverage nulle pour cet étage et
-      son jumeau octet-pour-octet.
-  [?] Fatalité stricte `rc != 0` : les codes de backup partiellement terminé que restic peut
-    rendre sont donc fatals — confirmer la posture sévère plutôt qu'une liste de codes
-    tolérés.
-  [?] Un restic tué par signal rend rc `0` à @shell_run : un backup OOM-killed est compté
-    réussi. Décider si `0` suffit comme preuve ou s'il faut checker la sortie/les snapshots.
-  [?] `restic_tags` vide produit `--tag ""` littéral : sauter le flag quand vide, ou garantir
-    des tags non vides côté producteur ?
-
-Done when:
-  Les Scenario tiennent sur un mock service, les trois [?] sont tranchés, et les deux copies
-    restent verrouillées en lockstep.
+  ./../lib/backup_context.sdd
+  ./backup.sdd
 
 Scenario: snapshot nominal
-  Given un contexte avec `restic_tags` = `"namespace:a,instance:b"` et un @shell_run
-    répondant `0`
+  Given `restic_tags` = `"namespace:a,instance:b"` et un @shell_run répondant `0`
   When @run(context) s'exécute
-  Then la commande verbatim de `Must` tourne, `backup_run_post` est import_run après,
-    l'unité est rendue, et `Starting restic backup` reste le seul log
+  Then la commande de `Must` tourne puis `backup_run_post` est import_run
 
-Scenario: rc non nul, throw véridique
-  Given @shell_run rendant `2`
+Scenario: fichier source illisible
+  Given @shell_run rendant `3`
   When @run s'exécute
-  Then la chaîne levée est exactement `restic backup FAILED returning 2`, et
-    `backup_run_post` n'est jamais appelé
-  And @import_run ne filtre pas ce throw : la lane Rust sort en exit-4 (./backup.sdd)
+  Then la chaîne levée est exactement `rustic backup FAILED returning 3` et `backup_run_post`
+    n'est jamais appelé
 
-Scenario: process tué, faux succès
-  Given un restic backup tué par signal (rc remonté `0` par @shell_run)
-  When @run s'exécute
-  Then le module atteint le hook post et rend l'unité : la lane poursuit comme si le
-    snapshot avait réussi
+Tasks:
+  [ ] #206 Basculer les deux jumeaux sur `rustic`, tests d'abord.
 
-Scenario: tags vides
-  Given `context.restic_tags` = `""` (environnement nu côté @ctx::from_args)
-  When @run s'exécute
-  Then la commande exécutée contient `--tag ""` sans garde ajoutée ici, et c'est le rc de
-    restic sur cette commande qui décide du succès ou du throw
+Done when:
+  Les Scenario passent sur les deux jumeaux.

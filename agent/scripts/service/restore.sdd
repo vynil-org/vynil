@@ -27,9 +27,9 @@ Accepts:
     via la carte mergée, `s3_url` et `package_dir` (interpolation de la commande restore.sh).
     @ctx::from_args mute cette CARTE en place et la retourne comme `context`, donc les
     écritures `args.package_dir` / `context.package_dir` nomment une seule valeur — le contrat
-    env à 19 clés et le pass-through intact de `package_dir` sont la propriété de ./../lib/backup_context.sdd.
+    env à 20 clés et le pass-through intact de `package_dir` sont la propriété de ./../lib/backup_context.sdd.
   Consommateurs downstream de @context (ce fichier ne lit jamais les listes — il ne dit que quelle étape
-    tourne) : `snapshot` + `s3_url` + `restic_args` (consommés par ./restore_run.rhai — la
+    tourne) : `snapshot` + `rustic_env` (consommés par ./restore_run.rhai — la
     décision du QUOI-restaurer, env `RESTIC_SNAPSHOT` copiée verbatim), `secret_list` +
     `namespace` + `template_dir` passé through par le CLI (./restore_secret.rhai), `pg_list`
     (./restore_postgresql.rhai), `mysql_list` (./restore_mysql.rhai),
@@ -64,9 +64,8 @@ Raises:
     niveau ni par aucune étape service shippée).
   Les re-throws d'étapes propagent identiquement : @import_run n'avale que les deux marqueurs de skip
     (`No ${name} module, skipping.` / `No ${name}::run function, skipping.` ; owners
-    /common/src/rhaihandler.sdd + le shim vynil-core), donc un `restic backup FAILED returning ${rc}`
-    de ./restore_run.rhai (le misnomer verbatim : c'est l'étape RESTORE qui threw
-    "backup"), un `psql failed for ${pg}` de ./restore_postgresql.rhai, un `mysql restoration failed for ${mysql}`
+    /common/src/rhaihandler.sdd + le shim vynil-core), donc un `rustic restore FAILED returning ${rc}`
+    de ./restore_run.rhai, un `psql failed for ${pg}` de ./restore_postgresql.rhai, un `mysql restoration failed for ${mysql}`
     de ./restore_mysql.rhai ou un raise du cluster bridge de ./restore_secret.rhai aborte le run.
   À l'import : l'unique statement top-level du corps de module `import "backup_context" as ctx;`
     se résout au chargement du module ; un miss de résolution est une erreur d'eval de la lane Rust avant le
@@ -82,10 +81,9 @@ Handles:
     complète ; `restore_pre` a de toute façon tourné avant cette gate.
   Choix du snapshot — l'env `RESTIC_SNAPSHOT` est le seul décideur du QUOI : @ctx::from_args le
     copie verbatim dans `snapshot` et ./restore_run.rhai l'interpole directement dans
-    `restic restore ${context.snapshot} --exclude-xattr security.selinux --target /` ; aucune
+    `rustic restore "${context.snapshot}" / --numeric-id --verify-existing` ; aucune
     résolution latest, listage ni filtrage ne se passe à ce niveau, et un env vide
-    envoie quand même un token snapshot vide sur la ligne de commande, laissant la résolution et
-    l'échec au code de retour de restic. La destination n'arrive pareillement qu'en
+    est refusé par ./restore_run.rhai avant toute commande (`rustic restore: empty snapshot`). La destination n'arrive pareillement qu'en
     `BASE_REPO_URL` + `SUB_PATH` normalisés en `s3_url`.
   Le routage des engines se fait par EXISTENCE DE FICHIER UNIQUEMENT, jamais par le contenu des listes : chacun de
     secret/postgresql/mysql prend sa propre branche script-ou-module indépendamment et dans l'ordre
@@ -108,8 +106,8 @@ Handles:
     debug-log ; ils existent comme slots `scripts/` de package.
   Gestion de l'environnement RESTIC — ce fichier n'exporte QUE sur la ligne restore.sh, le préfixe inline
     `export RESTIC_REPOSITORY="${context.s3_url}";` ; les quatre autres custom scripts tournent
-    nus en `${context.package_dir}/scripts/<name>` sans export. Le TLS chevauche `restic_args`
-    (`" --insecure-tls"`, appendu par ./restore_run.rhai) et l'env du Pod ; `RESTIC_HOST` et
+    nus en `${context.package_dir}/scripts/<name>` sans export. ./restore_run.rhai prend son
+    dépôt et son réglage TLS dans `rustic_env` ; `RESTIC_HOST` et
     `RESTIC_TAGS` ne sont jamais lus ni écrits ici.
   Aucune branche cron/schedule — le scheduling vit exclusivement dans les lanes backup de ./install.sdd ;
     ce module, atteint par `agent service restore` dans un Job de restore dispatché ou tout
@@ -157,11 +155,11 @@ Must not:
 
 Depends on:
   ./../lib/backup_context.rhai — le seul import ; la moitié @from_args du contrat env→context à
-    19 clés (spec ./../lib/backup_context.sdd, qui gèle from_args et ce fichier comme son
+    20 clés (spec ./../lib/backup_context.sdd, qui gèle from_args et ce fichier comme son
     consommateur).
   Les modules d'étapes shippés de ce répertoire, tous specs en attente et chacun auto-levant :
-    ./maintenance_start.rhai, ./restore_run.rhai (restic restore ${context.snapshot}
-    --exclude-xattr security.selinux --target / ${context.restic_args}), ./restore_secret.rhai
+    ./maintenance_start.rhai, ./restore_run.rhai (rustic restore
+    ${context.snapshot} / --numeric-id --verify-existing), ./restore_secret.rhai
     (apply de Secret depuis les fichiers `/backup/${secret}`, nom cible venant de l'env
     `secret_${name}_target`, partielles hbs venant de `context.template_dir`),
     ./restore_postgresql.rhai (psql depuis `/backup/postgresql_${pg}[_cleaned].sql`),
@@ -196,12 +194,10 @@ Scenario: custom restore.sh replaces the whole lane
 Scenario: snapshot env decides the restored snapshot verbatim
   Given l'env process `RESTIC_SNAPSHOT` positionné à `abcd1234` avec les envs de repo présents
   When le flow stock atteint ./restore_run.rhai
-  Then `restic restore abcd1234 --exclude-xattr security.selinux --target /` tourne avec les
-    `restic_args` mergés — ce fichier n'inspecte, ne valide ni ne résout en latest le token
+  Then `rustic restore "abcd1234" / --numeric-id --verify-existing` s'exécute — ce fichier n'inspecte, ne valide ni ne résout en latest le token
   But given `RESTIC_SNAPSHOT` non positionné
-  Then `snapshot` vaut `""`, le token vide chevauche quand même la ligne de commande, et le rc
-    non-zero propre à restic remonte comme le throw mal-nommé de l'étape — aucun fail-fast à l'un
-    ni l'autre niveau
+  Then `rustic restore: empty snapshot` est levé par le stage et aucune commande de restore
+    n'est lancée
 
 Scenario: engine ladder order and per-leg replacement
   Given aucun `restore_prepare.sh` et aucun script par-leg
@@ -229,7 +225,7 @@ Scenario: stock image skips unshipped hooks and returns via the post-hook
     appartient à ./restore_run.rhai
 
 Scenario: stage throw aborts mid-window
-  Given la séquence a atteint ./restore_run.rhai et que restic restore sort avec 2
+  Given la séquence a atteint ./restore_run.rhai et que rustic restore sort avec 2
   Then le throw propre à l'étape se propage à travers @import_run : la gate prepare, chaque leg
     engine, maintenance_stop et le hook restore_post ne tournent jamais et la lane Rust sort avec 5 derrière
     `Rhai script error: `
@@ -239,9 +235,6 @@ Tasks:
       sur scripts/lib + scripts/tenant et ne nomme que `restore_redis`/`backup_prepare_redis` —
       zéro couverture de cet orchestrator ni d'aucune étape du restore service (rhai_lib.rs est
       lib-only et n'appelle aucune fn restore).
-  [?] L'étape restore mal-nomme sa propre failure : ./restore_run.rhai threw
-      `restic backup FAILED returning ${rc}` pour un RESTORE — corriger le texte ou le figer par un
-      test avant que quoi que ce soit en downstream route dessus.
   [?] `restore_prepare.sh` n'a ni branche else ni module : décider si la gate prepare
       devrait remplacer le block d'engines (symétrie ./backup.rhai) ou est délibérément un
       hook additif que l'échelle exécute après.
@@ -262,8 +255,6 @@ Tasks:
   [?] Gap de legs service-vs-tenant : @ctx::from_args décode toujours `mongo_list` et
       `redis_list` mais cette lane n'a pas de leg restore pour eux (le jumeau tenant si) — décider
       si le service supporte ces engines ou si le décodage env se restreint par kind.
-  [?] Un `RESTIC_SNAPSHOT` vide construit quand même un `restic restore ... --target /` vivant — décider
-      si la lane doit fail-fast sur le sélecteur vide ou continuer à chevaucher le rc de restic.
 
 Done when:
   Chaque Scenario porte un test mock-engine passant contre ./restore.rhai (liste de résolution

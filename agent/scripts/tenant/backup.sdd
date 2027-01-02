@@ -10,7 +10,7 @@ Purpose:
     tenant dans un Pod de backup dispatché : décode l'env du process du Pod lui-même dans la
     carte args via @ctx::from_args, puis parcourt une séquence d'étapes @import_run fixe —
     pre-hook, init du repo restic, maintenance-start, les cinq moteurs prepare dans l'ordre
-    secret → postgresql → mysql → mongodb → redis, restic backup, maintenance-stop, check du
+    secret → postgresql → mysql → mongodb → redis, rustic backup, maintenance-stop, check du
     repo, post-hook — où un script package peut remplacer toute la lane et chaque moteur
     prepare peut être remplacé individuellement par son propre script package. Aucun CR
     n'est jamais en main : l'instance est invisible à ce niveau (gelé par
@@ -33,7 +33,7 @@ Accepts:
     `${args.package_dir}`) plus, via la carte fusionnée, `s3_url` et `package_dir`
     (interpolation de commandes shell). @ctx::from_args mute cette CARTE en place et la
     retourne sous `context`, donc les orthographes `args.package_dir` / `context.package_dir`
-    nomment une seule valeur — le contrat env de 19 clés, le décodage
+    nomment une seule valeur — le contrat env de 20 clés, le décodage
     `MONGO_LIST`/`REDIS_LIST` → `mongo_list`/`redis_list` dont cette lane nourrit les deux
     moteurs additionnels, et le pass-through intact de `package_dir` sont la propriété de
     ./../lib/backup_context.sdd.
@@ -83,7 +83,7 @@ Raises:
   Les re-throws d'étapes se propagent identiquement : @import_run n'avale que les deux
     marqueurs skip (`No ${name} module, skipping.` / `No ${name}::run function, skipping.` ;
     propriétaires /common/src/rhaihandler.sdd + le shim vynil-core), donc un throw
-    s'échappant d'une étape abort le run — p. ex. `restic check FAILED returning ${rc}` de
+    s'échappant d'une étape abort le run — p. ex. `rustic check FAILED returning ${rc}` de
     ./backup_check.rhai, `mongodump failed for ${mongo}` de
     ./backup_prepare_mongodb.rhai, ou `No running pod found for ${redis} (sts: ${sts})`,
     `redis SAVE failed for ${redis}`, `kubectl cp failed for ${redis}` de
@@ -187,15 +187,15 @@ Must not:
 
 Depends on:
   ./../lib/backup_context.rhai — l'import unique ; la moitié @from_args du contrat
-    env→context de 19 clés (spec ./../lib/backup_context.sdd, qui nomme ce fichier parmi
+    env→context de 20 clés (spec ./../lib/backup_context.sdd, qui nomme ce fichier parmi
     les quatre callers de @from_args).
   Les modules d'étape livrés de ce répertoire, tous specs pending et chacun auto-throwant :
-    ./backup_init.rhai (restic cat config, init sur rc 10), ./maintenance_start.rhai,
+    ./backup_init.rhai (rustic cat config, puis rustic init en cas d'échec, fatal), ./maintenance_start.rhai,
     ./backup_prepare_secret.rhai, ./backup_prepare_postgresql.rhai,
     ./backup_prepare_mysql.rhai, ./backup_prepare_mongodb.rhai (mongodump --archive par
     entrée `mongo_list`, oplog-d'abord avec retry no-oplog), ./backup_prepare_redis.rhai
     (redis-cli SAVE + kubectl cp de `dump.rdb` par entrée `redis_list`), ./backup_run.rhai
-    (restic backup /backup avec --tag ${context.restic_tags}), ./maintenance_stop.rhai,
+    (rustic backup /backup avec --tag ${context.restic_tags}), ./maintenance_stop.rhai,
     ./backup_check.rhai et ./backup_prune.rhai.
   API du moteur vynil-core — le shim @import_run avec ses deux marqueurs skip,
     @is_file, @shell_run (code de retour int), @log_info (registrars selon
@@ -262,7 +262,7 @@ Scenario: redis dump aborts the lane mid-prepare
   Then le leg est le run shell exporté et le module livré ne se charge jamais
 
 Scenario: stage throw after backup_run aborts the tail
-  Given la séquence a atteint ./backup_run.rhai et restic backup sort 2
+  Given la séquence a atteint ./backup_run.rhai et rustic backup sort 2
   Then le throw propre à l'étape se propage via @import_run : maintenance_stop,
     backup_check et le hook backup_post ne tournent jamais et la lane Rust sort 4 derrière
     `Rhai script error: `
@@ -300,8 +300,7 @@ Tasks:
       plutôt qu'un override partiel.
   [?] backup_init tourne même quand les cinq listes de moteurs sont vides (et sur le
       `s3:/` dégradé) : décider si un init sur une destination sans-env/dégénérée doit fail
-      fast ici ou continue de surfer les rc propres de restic (que ./backup_init.rhai
-      ignore aussi sauf égal à 10).
+      fast ici (./backup_init.rhai lève désormais sur un init en échec).
 
 Done when:
   Chaque Scenario porte un test mock-engine passant contre ./backup.rhai (liste de
