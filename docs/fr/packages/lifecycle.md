@@ -155,6 +155,11 @@ existants sont repris tels quels. `restic` reste présent dans l'image pour les 
 paquet qui l'appellent avec `s3_url` et `restic_args`. `rustic` ne pose aucun verrou et ignore
 ceux de `restic` : ne lancez pas de purge `restic` sur un dépôt pendant qu'il est utilisé.
 
+**Le bucket de sauvegarde doit exister.** C'est le premier niveau du chemin de
+`BASE_REPO_URL`, dans le Secret `backup-settings`. L'agent ne le crée pas, alors que
+`restic init` le faisait : s'il manque, la première sauvegarde d'un dépôt échoue. Les dossiers
+sous le bucket n'ont pas à être créés.
+
 ### Ce qui va dans `vitals/`
 
 La sauvegarde prend les vitals de ces kinds : `PersistentVolumeClaim`, `Secret`, `Cluster`
