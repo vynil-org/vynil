@@ -4,7 +4,7 @@
 
 fn run(instance, context) {
     import "required_backup" as rb;
-    if !rb::wanted(instance, context) {
+    if !rb::has_vitals(instance) {
         return;
     }
     let ns = instance.metadata.namespace;
@@ -21,12 +21,17 @@ fn run(instance, context) {
         rb::remove_job(ns, upgrade_job, "pre-upgrade-backup");
         return;
     }
+    if !rb::configured(instance, context) {
+        return;
+    }
 
     rb::ensure(instance, context, #{
         suffix: "pre-delete-backup",
         label: "Pre-delete",
         escape: `vynil.solidite.fr/skip-backup-on-delete="true"`,
-        passage: ()
+        passage: (),
+        // La lane détruit ensuite le CronJob : rien à rétablir.
+        suspend: true
     });
     rb::remove_job(ns, upgrade_job, "pre-upgrade-backup");
 }

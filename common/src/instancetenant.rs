@@ -382,6 +382,14 @@ pub fn tenant_rhai_register(engine: &mut Engine) {
             TenantInstance::rhai_set_status_backup_failed,
         )
         .register_fn(
+            "set_status_backup_pending",
+            TenantInstance::rhai_set_status_backup_pending,
+        )
+        .register_fn(
+            "set_status_backup_done",
+            TenantInstance::rhai_set_status_backup_done,
+        )
+        .register_fn(
             "set_status_init_failed",
             TenantInstance::rhai_set_status_init_failed,
         )

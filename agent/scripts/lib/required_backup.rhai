@@ -21,10 +21,48 @@ fn job_name(appslug, suffix) {
     }
 }
 
-// Rien à sauvegarder sans vitals ni sauvegarde activée.
-fn wanted(instance, context) {
+fn has_vitals(instance) {
     instance.status != () && instance.status.vitals != () && instance.status.vitals.len() > 0
-        && context.namespace.use_backup == true
+}
+
+// Le contexte dit « pas de sauvegarde » : le vérifier. Son script, surchargeable,
+// avale une lecture de namespace en échec. Le CronJob de l'instance, lui, prouve
+// que la sauvegarde était active à la dernière installation.
+fn configured(instance, context) {
+    if context.namespace.use_backup == true {
+        return true;
+    }
+    let ns = instance.metadata.namespace;
+    let cron_name = `${context.instance.appslug}-backups`;
+    try {
+        k8s::resource("Namespace").get(ns);
+    } catch (e) {
+        if !is_not_found(e) {
+            fail_backup(instance, `Cannot read Namespace ${ns}: ${e}`);
+        }
+    }
+    try {
+        k8s::resource("CronJob", ns).get(cron_name);
+    } catch (e) {
+        if is_not_found(e) {
+            return false;
+        }
+        fail_backup(instance, `Cannot read CronJob ${cron_name}: ${e}`);
+    }
+    true
+}
+
+// Un statut qui ne se publie pas n'arrête pas la lane.
+fn publish(instance, state, message) {
+    try {
+        if state == "pending" {
+            instance.set_status_backup_pending(message);
+        } else {
+            instance.set_status_backup_done(message);
+        }
+    } catch (e) {
+        host::log_warn(`Cannot publish the backup status: ${e}`);
+    }
 }
 
 fn failed_motif(opts, name) {
@@ -69,7 +107,10 @@ fn owner_uid(obj, kind, inst_name) {
 
 // Le prédicat de wait_for est inliné : l'attente se termine sur Complete=True ou
 // Failed=True. Il ne lève jamais : un status absent signifie « pas encore fini ».
-fn wait_finished(instance, api, name) {
+fn wait_finished(instance, api, name, escape) {
+    // Publié avant l'attente : le Job appelant est remplacé au bout de quelques
+    // minutes, un Job qui ne démarre pas ne remonterait jamais autrement.
+    publish(instance, "pending", `Waiting for backup job ${name} to finish: if it does not start, check its Pod, or set annotation ${escape} on the instance to skip the backup`);
     try {
         api.get_obj(name).wait_for(
             |o| {
@@ -134,7 +175,7 @@ fn remove_job(ns, name, component) {
 
 // Sauvegarde les vitals, ou lève. `opts` : suffix (aussi le label component), label,
 // escape (l'annotation à poser pour passer outre), passage (() ou texte noté sur le Job :
-// un Job d'un autre passage est remplacé).
+// un Job d'un autre passage est remplacé), suspend (suspendre le CronJob avant d'attendre).
 fn ensure(instance, context, opts) {
     let ns = instance.metadata.namespace;
     let appslug = context.instance.appslug;
@@ -176,7 +217,9 @@ fn ensure(instance, context, opts) {
             foreign.wait_deleted(5 * 60);
         } else if job_done(existing) {
             // Terminé avec succès : la sauvegarde est acquise, même si le
-            // CronJob a déjà été balayé par delete_backup.
+            // CronJob a déjà été balayé par delete_backup. Le passage qui l'a
+            // attendu a pu être tué avant de le dire.
+            publish(instance, "done", `Backup job ${name} completed`);
             remove_pods(ns, name);
             return;
         } else if job_failed(existing) {
@@ -185,16 +228,50 @@ fn ensure(instance, context, opts) {
             fail_backup(instance, failed_motif(opts, name));
         } else {
             // Encore en cours : l'attendre, puis juger sur l'état rafraîchi.
-            wait_finished(instance, job_api, name);
+            wait_finished(instance, job_api, name, opts.escape);
             if job_failed(job_api.get(name)) {
                 fail_backup(instance, failed_motif(opts, name));
             }
+            publish(instance, "done", `Backup job ${name} completed`);
             remove_pods(ns, name);
             return;
         }
     }
 
     // ── Chemin de création ──
+
+    // La définition du Job est reprise de spec.jobTemplate.spec du CronJob
+    // <appslug>-backups, telle quelle (y compris s'il est suspendu), sans être
+    // re-rendue. CronJob absent alors qu'une sauvegarde est configurée :
+    // installation interrompue — la lane lève, seule l'annotation débloque.
+    let cron_name = `${appslug}-backups`;
+    let cron = ();
+    try {
+        cron = k8s::resource("CronJob", ns).get(cron_name);
+    } catch (e) {
+        if is_not_found(e) {
+            fail_backup(
+                instance,
+                `CronJob ${cron_name} is absent while a backup is configured (was the installation interrupted?): create it, or set annotation ${opts.escape} to skip the backup`
+            );
+        }
+        // fail_backup lève dans le cas NotFound ; ici, autre erreur d'API.
+        fail_backup(instance, `Cannot read CronJob ${cron_name}: ${e}`);
+    }
+
+    // Suspendu avant d'attendre : aucune sauvegarde planifiée ne doit démarrer à
+    // côté de la dernière, rustic ne pose aucun verrou.
+    if opts.suspend {
+        try {
+            // L'objet entier : `patch` est un server-side apply, un envoi partiel
+            // retirerait les champs posés par l'installation.
+            let suspended = cron;
+            suspended.spec.suspend = true;
+            k8s::resource("CronJob", ns).replace(cron_name, suspended);
+        } catch (e) {
+            fail_backup(instance, `Cannot suspend CronJob ${cron_name}: ${e}`);
+        }
+    }
 
     // Attendre la fin des sauvegardes encore actives de l'instance. Un Job planifié
     // appartient à son CronJob : il se reconnaît à ses labels, pas à son propriétaire.
@@ -215,26 +292,7 @@ fn ensure(instance, context, opts) {
             continue;
         }
         host::log_info(`Waiting for backup job ${j.metadata.name} to finish`);
-        wait_finished(instance, job_api, j.metadata.name);
-    }
-
-    // La définition du Job est reprise de spec.jobTemplate.spec du CronJob
-    // <appslug>-backups, telle quelle (y compris s'il est suspendu), sans être
-    // re-rendue. CronJob absent alors qu'une sauvegarde est configurée :
-    // installation interrompue — la lane lève, seule l'annotation débloque.
-    let cron_name = `${appslug}-backups`;
-    let cron = ();
-    try {
-        cron = k8s::resource("CronJob", ns).get(cron_name);
-    } catch (e) {
-        if is_not_found(e) {
-            fail_backup(
-                instance,
-                `CronJob ${cron_name} is absent while a backup is configured (was the installation interrupted?): create it, or set annotation ${opts.escape} to skip the backup`
-            );
-        }
-        // fail_backup lève dans le cas NotFound ; ici, autre erreur d'API.
-        fail_backup(instance, `Cannot read CronJob ${cron_name}: ${e}`);
+        wait_finished(instance, job_api, j.metadata.name, opts.escape);
     }
 
     // Ni TTL ni annotation d'expiration posés sur le Job : il reste consultable
@@ -271,10 +329,11 @@ fn ensure(instance, context, opts) {
         );
     }
 
-    wait_finished(instance, job_api, name);
+    wait_finished(instance, job_api, name, opts.escape);
     if job_failed(job_api.get(name)) {
         fail_backup(instance, failed_motif(opts, name));
     }
+    publish(instance, "done", `Backup job ${name} completed`);
     remove_pods(ns, name);
     host::log_info(`${opts.label} backup job ${name} completed`);
 }

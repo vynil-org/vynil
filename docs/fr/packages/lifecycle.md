@@ -95,6 +95,11 @@ passer.
 Pour contourner la sauvegarde et supprimer quand même, poser l'annotation
 `vynil.solidite.fr/skip-backup-on-delete: "true"` sur l'instance (un warning est journalisé).
 
+Pendant que la suppression attend un Job de sauvegarde, l'instance porte la condition
+`Backuped=False` et un événement `BackupPending` qui nomme ce Job : s'il ne démarre pas, regardez
+son Pod. Le CronJob de sauvegarde est suspendu pendant ce temps. Un namespace illisible arrête la
+suppression, et la présence d'un CronJob de sauvegarde suffit à exiger la sauvegarde.
+
 ### Sauvegarde avant montée de version
 
 Quand la version du paquet change (retour en arrière compris), et aux mêmes conditions que la

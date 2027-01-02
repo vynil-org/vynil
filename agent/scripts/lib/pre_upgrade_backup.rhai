@@ -6,7 +6,7 @@ fn run(instance, context) {
     import "required_backup" as rb;
     let current = context.instance.current;
     let requested = context.instance.requested;
-    if current == () || current == "" || current == requested || !rb::wanted(instance, context) {
+    if current == () || current == "" || current == requested || !rb::has_vitals(instance) {
         return;
     }
 
@@ -22,11 +22,16 @@ fn run(instance, context) {
         );
         return;
     }
+    if !rb::configured(instance, context) {
+        return;
+    }
 
     rb::ensure(instance, context, #{
         suffix: "pre-upgrade-backup",
         label: "Pre-upgrade",
         escape: `vynil.solidite.fr/skip-backup-on-upgrade="${requested}"`,
-        passage: `${current} -> ${requested}`
+        passage: `${current} -> ${requested}`,
+        // Pas de suspension : la réinstallation ne la lèverait pas forcément.
+        suspend: false
     });
 }

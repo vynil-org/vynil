@@ -28,6 +28,9 @@ Must:
     antérieure compris.
   Appliquer les mêmes conditions que ./pre_delete_backup.sdd : vitals, `use_backup`, Secret
     `backup-settings`.
+  Vérifier comme lui un `use_backup` faux avant d'y croire, et publier comme lui l'attente et le
+    succès sur l'instance.
+  Ne pas suspendre le CronJob : la réinstallation ne lèverait pas forcément la suspension.
   Partager son mécanisme : Job séparé repris du CronJob `<appslug>-backups` (encore dans l'ancienne
     version), `ownerReference` vers l'instance, attente des sauvegardes actives, reprise sans
     doublon, Pods supprimés après succès, Job en échec conservé. Le code commun est factorisé,
@@ -73,8 +76,12 @@ Scenario: contournement pour une version
   Given l'annotation `skip-backup-on-upgrade: "1.1.0"`
   Then la montée vers 1.1.0 passe sans sauvegarde, celle vers 1.2.0 en prend une
 
+Scenario: sauvegarde active que le contexte n'a pas vue
+  Given `use_backup` faux et le CronJob `<appslug>-backups` présent
+  Then le Job de montée de version est créé
+
 Scenario: sauvegarde non configurée
-  Given `use_backup` faux
+  Given `use_backup` faux et aucun CronJob
   Then la montée de version se déroule comme avant
 
 Tasks:
