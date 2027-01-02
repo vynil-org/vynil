@@ -424,6 +424,33 @@ impl K8sInstanceMock {
         Ok(self.clone())
     }
 
+    /// Records a backup failure in the mock (#206, pre-delete backup).
+    ///
+    /// # Errors
+    ///
+    /// Never fails; the mock always succeeds.
+    pub fn set_status_backup_failed(&mut self, _reason: String) -> RhaiRes<Self> {
+        Ok(self.clone())
+    }
+
+    /// No-op, comme `set_status_backup_failed`.
+    ///
+    /// # Errors
+    ///
+    /// Never fails; the mock always succeeds.
+    pub fn set_status_backup_pending(&mut self, _reason: String) -> RhaiRes<Self> {
+        Ok(self.clone())
+    }
+
+    /// No-op, comme `set_status_backup_failed`.
+    ///
+    /// # Errors
+    ///
+    /// Never fails; the mock always succeeds.
+    pub fn set_status_backup_done(&mut self, _reason: String) -> RhaiRes<Self> {
+        Ok(self.clone())
+    }
+
     // ── Services ────────────────────────────────────────────────────────
 
     /// Stores the published services in the mocked `status`.
@@ -838,7 +865,16 @@ fn register_instance_children(engine: &mut Engine) {
         .register_fn(
             "set_status_schedule_backup_failed",
             K8sInstanceMock::set_status_schedule_backup_failed,
-        );
+        )
+        .register_fn(
+            "set_status_backup_failed",
+            K8sInstanceMock::set_status_backup_failed,
+        )
+        .register_fn(
+            "set_status_backup_pending",
+            K8sInstanceMock::set_status_backup_pending,
+        )
+        .register_fn("set_status_backup_done", K8sInstanceMock::set_status_backup_done);
 }
 
 pub fn k8smock_rhai_register(engine: &mut Engine, mocks: Vec<Dynamic>, created: Arc<Mutex<Vec<Dynamic>>>) {
@@ -1056,5 +1092,37 @@ mod tests {
                 "set_exports doit refuser toute valeur hors carte #{{key, hash, content}} de chaînes : {bad}"
             );
         }
+    }
+
+    // ── Scenario (#206, pre_delete_backup.sdd): set_status_backup_failed no-op ──
+    //
+    // Comme ses cousins (`set_status_schedule_backup_failed`…), le mock enregistre
+    // la fonction sans jamais échouer : la lane de suppression des tests Rhai ne
+    // dépend pas d'un API server.
+
+    #[test]
+    fn mock_set_status_backup_failed_is_a_registered_noop() {
+        let base = json!({
+            "kind": "ServiceInstance",
+            "metadata": { "name": "web", "namespace": "app" },
+            "status": {},
+        });
+        let mut engine = Engine::new();
+        k8smock_rhai_register(
+            &mut engine,
+            vec![to_dynamic(base).expect("base convertible")],
+            Arc::new(Mutex::new(vec![])),
+        );
+
+        let outcome = engine
+            .eval::<bool>(
+                r#"
+                let inst = get_service_instance("app", "web");
+                inst.set_status_backup_failed("job failed");
+                inst.set_status_backup_failed("reason") != ()
+                "#,
+            )
+            .expect("set_status_backup_failed doit être enregistrée et réussir sur le mock");
+        assert!(outcome, "le no-op retourne l'instance");
     }
 }

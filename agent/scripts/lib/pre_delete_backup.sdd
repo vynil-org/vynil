@@ -1,0 +1,157 @@
+Spec: PreDeleteBackupScript
+
+Platform: bibliothèque de scripts Rhai (moteur vynil-core)
+
+Purpose:
+  Prendre une dernière sauvegarde des vitals d'un `ServiceInstance` ou `TenantInstance` avant que la
+    lane delete ne détruise quoi que ce soit (#206, #45 point 3). La sauvegarde tourne dans un Job
+    séparé du Job de suppression : l'operator supprime et recrée ce dernier tant qu'il dépasse son
+    délai d'attente (3 minutes), une sauvegarde lancée dedans serait tuée en boucle.
+
+Exposes:
+  @run(@instance, @context) — appelé par ./../service/delete.rhai et ./../tenant/delete.rhai en
+    toute première instruction, avant le hook `delete_pre` : un hook de paquet peut détruire.
+
+Accepts:
+  @instance — lu pour `metadata.namespace`, `metadata.name`, `metadata.uid`, `metadata.annotations`
+    et `status.vitals`.
+  @context — lu pour `namespace.use_backup`, `instance.appslug` et `instance["package"].name`.
+
+Returns:
+  `()`. Revenir signifie : la suppression peut continuer.
+
+Raises:
+  Lève, après `instance.set_status_backup_failed(<motif>)`, dès qu'une sauvegarde est attendue et
+    n'est pas acquise : lecture du Secret `backup-settings` en échec autre que NotFound, CronJob
+    `<appslug>-backups` absent, création du Job refusée, Job en échec, attente expirée (1 h).
+
+Must:
+  Ne rien faire et revenir si `status.vitals` est absent ou vide, ou si le Secret `backup-settings`
+    n'existe pas (réponse NotFound). Aucune sauvegarde n'est configurée.
+  Ne pas croire `use_backup` faux sans vérifier : le script de contexte, surchargeable, avale une
+    lecture de namespace en échec. Lire alors le Namespace (échec autre que NotFound : lever) puis le
+    CronJob `<appslug>-backups` (échec autre que NotFound : lever). CronJob absent : revenir.
+    Présent : la sauvegarde était active à la dernière installation, la prendre.
+  Avant d'attendre un Job, publier sur l'instance qu'elle l'attend, en le nommant
+    (`set_status_backup_pending`) : l'operator remplace le Job de suppression au bout de 3 minutes,
+    un Job qui ne démarre pas ne remonterait jamais autrement. Après le succès, le dire
+    (`set_status_backup_done`). Un échec de ces publications de statut n'arrête pas la lane.
+  Avant d'attendre les Jobs actifs, suspendre le CronJob : une sauvegarde planifiée ne doit pas
+    démarrer à côté de la dernière, `rustic` ne pose aucun verrou.
+  Revenir avec un warning qui nomme l'instance si elle porte l'annotation
+    `vynil.solidite.fr/skip-backup-on-delete: "true"`. Seule la valeur `"true"` compte.
+  Nommer le Job `<appslug>-pre-delete-backup`, tronqué pour tenir en 63 caractères sans perdre le
+    suffixe.
+  Reprendre la définition du Job dans `spec.jobTemplate.spec` du CronJob `<appslug>-backups`, y
+    compris si ce CronJob est suspendu, sans la re-rendre.
+  Étiqueter le Job `app.kubernetes.io/component=pre-delete-backup` : le balayage de
+    ./../service/delete_backup.rhai vise `backup` et `restore`, le Job doit lui survivre.
+  Poser sur le Job un `ownerReference` vers l'instance (uid compris) : il reste consultable tant que
+    la suppression dure et disparaît avec l'instance.
+  Avant de créer le Job, attendre la fin des Jobs encore actifs qui portent les labels
+    `component=backup`, `instance` et `name` de l'instance. Leur propriétaire est le CronJob.
+  Une fois la sauvegarde acquise, supprimer les Pods du Job et attendre leur disparition, avant de
+    revenir : un Pod terminé retient le volume et bloquerait la suppression des vitals (constaté en
+    recette). Le Job reste.
+  Avec l'annotation de contournement, supprimer le Job de pré-suppression s'il existe, Pods compris,
+    pour la même raison.
+  Être rejouable : un Job existant du même propriétaire est repris, jamais doublé. Terminé avec
+    succès, revenir sans rien relancer, même si le CronJob a déjà disparu. En cours, l'attendre.
+  Un Job existant d'un autre propriétaire (uid différent) est supprimé, sa disparition attendue,
+    puis recréé.
+  Laisser en place un Job en échec, pour ses logs, et lever. Le supprimer à la main relance une
+    sauvegarde au prochain essai. Le motif dit les deux issues : supprimer ce Job, ou poser
+    l'annotation de contournement.
+
+Must not:
+  Lancer la sauvegarde dans le process du Job de suppression.
+  Poser de TTL ni d'annotation d'expiration sur le Job.
+  Traiter une erreur d'API comme une absence de configuration de sauvegarde.
+
+Handles:
+  Job de suppression tué pendant l'attente : au passage suivant, le Job de sauvegarde est repris.
+  Namespace en cours de suppression : la création du Job est refusée, la lane lève ; seule
+    l'annotation débloque.
+  Installation interrompue (vitals posés, CronJob jamais créé) : la lane lève, l'annotation débloque.
+
+Scenario: aucune sauvegarde configurée
+  Given une instance sans `status.vitals`, ou sans Secret `backup-settings`, ou avec `use_backup`
+    faux et sans CronJob
+  When @run s'exécute
+  Then il revient sans rien créer
+
+Scenario: sauvegarde réussie avant suppression
+  Given une instance avec vitals, un Secret `backup-settings` et le CronJob `shop-backups`
+  When @run s'exécute et que le Job `shop-pre-delete-backup` réussit
+  Then le Job reprend le `jobTemplate` du CronJob, porte l'`ownerReference`, et @run revient
+
+Scenario: sauvegarde en échec
+  Given le Job `shop-pre-delete-backup` en échec
+  When @run s'exécute
+  Then il pose le statut d'échec et lève, le Job reste, aucun vital n'est supprimé
+
+Scenario: lane rejouée après succès
+  Given le Job réussi et le CronJob déjà balayé par `delete_backup`
+  When la lane delete est rejouée
+  Then @run revient sans rien créer ni lever
+
+Scenario: lane rejouée pendant la sauvegarde
+  Given le Job encore actif
+  When la lane delete est rejouée
+  Then @run attend ce Job et n'en crée pas d'autre
+
+Scenario: CronJob absent alors qu'une sauvegarde est configurée
+  Given des vitals, le Secret `backup-settings`, ni CronJob ni Job
+  When @run s'exécute
+  Then il pose le statut d'échec et lève
+
+Scenario: Secret illisible
+  Given la lecture de `backup-settings` qui répond une erreur autre que NotFound
+  When @run s'exécute
+  Then il lève
+
+Scenario: les Pods de sauvegarde ne retiennent pas les volumes
+  Given le Job de pré-suppression réussi et son Pod terminé
+  When @run revient, au premier passage comme à un passage rejoué
+  Then le Pod a disparu et le Job reste
+
+Scenario: contournement après un échec
+  Given le Job de pré-suppression en échec et l'annotation de contournement
+  When @run s'exécute
+  Then le Job et ses Pods sont supprimés avant qu'il ne revienne
+
+Scenario: namespace illisible
+  Given `use_backup` faux et la lecture du Namespace qui répond une erreur autre que NotFound
+  When @run s'exécute
+  Then il pose le statut d'échec et lève
+
+Scenario: sauvegarde active que le contexte n'a pas vue
+  Given `use_backup` faux et le CronJob `shop-backups` présent
+  When @run s'exécute
+  Then le Job de pré-suppression est créé
+
+Scenario: attente visible sur l'instance
+  Given un Job de sauvegarde planifiée actif
+  When @run s'exécute
+  Then le CronJob est suspendu, le statut « en attente » nommant ce Job est publié avant l'attente,
+    puis celui du Job de pré-suppression, et le succès après
+
+Scenario: contournement demandé
+  Given l'annotation `vynil.solidite.fr/skip-backup-on-delete: "true"`
+  When @run s'exécute
+  Then il revient avec un warning, sans rien créer
+
+Scenario: sauvegarde planifiée déjà en cours
+  Given un Job `component=backup` actif
+  When @run s'exécute
+  Then le Job de pré-suppression n'est créé qu'après la fin de celui-ci
+
+Tasks:
+  [x] #206 Écrire `agent/tests/rhai_pre_delete_backup.rs` depuis les Scenarios, puis le script.
+  [x] #206 Appeler @run en tête des deux `delete.rhai`, avant `delete_pre`.
+  [x] #206 `set_status_backup_failed` dans `common/src/instance_macros.rs` : condition `Backuped`
+    à `False` (déjà dans le CRD, inutilisée) et événement Warning.
+  [x] #206 Documenter le blocage et l'annotation dans `docs/` (en et fr).
+
+Done when:
+  Chaque Scenario a un test passant, les deux lanes delete appellent @run, et `specdd lint` est vert.

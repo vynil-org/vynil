@@ -119,6 +119,9 @@ Handles:
     `delete_post` sont jetés.
 
 Must:
+  (#206) Appeler `pre_delete_backup::run(instance, context)` (./../lib/pre_delete_backup.sdd) en toute première
+    instruction, avant `delete_pre` et tout autre stage, sans try : une levée arrête la lane
+    alors que rien n'est encore détruit.
   Exécuter exactement ces lanes, chacune une fois, dans cet ordre :
     `@import_run("delete_pre")` avec la fusion de map ; gate
     `@is_dir(`${context.package_dir}/posts`)` → `@import_run("delete_posts", ...)` ;
@@ -149,8 +152,9 @@ Must:
     l'observabilité delete siège dans les modules d'étape et les debug de skip du shim.
   Charger ./../lib/tofu_gen.rhai (et transitivement ./../lib/tofu.rhai) à l'import via
     l'unique `import "tofu_gen" as tfg` de premier niveau — avant tout appel `run`, y
-    compris pour les packages sans aucun fichier `.tf` ; c'est le seul énoncé d'import-time
-    à part la déclaration @fn.
+    compris pour les packages sans aucun fichier `.tf` ; avec
+    `pre_delete_backup` (#206), ce sont les deux seuls énoncés d'import-time à part la
+    déclaration @fn.
   Résoudre chaque module d'étape/hook contre les quatre répertoires resolver gelés par la
     lane Rust (`{package_dir}/scripts`, `{config_dir}`, `{script_dir}/tenant`,
     `{script_dir}/lib`, le plus tôt gagne), donc un répertoire `scripts/` de package
@@ -296,6 +300,7 @@ Scenario: stage throw aborts with no delete-side marker
   Pas de test mappé.
 
 Tasks:
+  [x] #206 Appeler `pre_delete_backup`.
   [ ] Mapper les Scenarios vers une suite delete tenant : aucun test n'exécute ce fichier
       aujourd'hui — /agent/tests/rhai_lifecycle.rs est service-only et
       /agent/tests/rhai_backup_redis.rs montre que le harness de mock tenant fonctionne

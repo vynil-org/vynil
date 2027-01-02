@@ -80,6 +80,25 @@ retrieves each object via `k8s::resource(...)`, deletes it, and waits for it to 
 > without its hooks) is inherently *best-effort* and may leave residual resources.
 > See the tenant→service limitation in [Troubleshooting](../operations/troubleshooting.md).
 
+### Final backup before deletion
+
+Before any stage runs, the deletion lane calls `pre_delete_backup::run(instance, context)`
+(`scripts/lib/pre_delete_backup.rhai`). When the instance has `vitals`, scheduled backups
+are enabled (`use_backup`) and the `backup-settings` Secret exists, it creates a dedicated
+Job `<appslug>-pre-delete-backup` — reusing the `jobTemplate` of the `<appslug>-backups`
+CronJob as-is — and **blocks the deletion** until that Job reports `Complete=True` or
+`Failed=True` (a failed Job never loops the wait; the lane raises, sets the `Backuped=False`
+status and a Warning event). The lane is replayable: an existing Job owned by the instance
+is waited on, never duplicated; a completed one lets the lane through.
+
+To skip the backup and proceed with the deletion anyway, set the annotation
+`vynil.solidite.fr/skip-backup-on-delete: "true"` on the instance (a warning is logged).
+
+While the deletion waits for a backup Job, the instance carries the condition `Backuped=False` and
+a `BackupPending` event naming that Job: check its Pod if it does not start. The backup CronJob is
+suspended during that time. A namespace that cannot be read stops the deletion, and an existing
+backup CronJob is enough to require the backup.
+
 ## Extension points (hooks)
 
 For each phase and each operation, `*_pre`/`*_post` hooks can be provided by

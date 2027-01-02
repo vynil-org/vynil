@@ -92,6 +92,9 @@ Handles:
     garde ; les retours de `delete_backup` et `delete_post` sont jetés.
 
 Must:
+  (#206) Appeler `pre_delete_backup::run(instance, context)` (./../lib/pre_delete_backup.sdd) en toute première
+    instruction, avant `delete_pre` et tout autre stage, sans try : une levée arrête la lane
+    alors que rien n'est encore détruit.
   Exécuter exactement ces lanes, une fois chacune, dans cet ordre : `import_run("delete_pre")`
     avec la fusion map ; gate `is_dir(`${context.package_dir}/posts`)` →
     `import_run("delete_posts", ...)` ; gate `scalables` → `delete_scalables` ;
@@ -120,8 +123,9 @@ Must:
     delete est dans les stage modules.
   Charger ./../lib/tofu_gen.rhai (et transitivement ./../lib/tofu.rhai) au moment de l'import
     via le seul `import "tofu_gen" as tfg` de premier niveau — avant tout appel `run`, y
-    compris pour les packages sans aucun fichier `.tf` ; c'est la seule instruction
-    temps-import hormis la déclaration @fn.
+    compris pour les packages sans aucun fichier `.tf` ; avec
+    `pre_delete_backup` (#206), ce sont les deux seules instructions temps-import hormis la
+    déclaration @fn.
   Résoudre chaque module stage/hook contre les quatre répertoires de résolution gelés par la
     lane Rust, donc un répertoire `scripts/` de package masque les lanes livrées — l'affectation
     tofu sans garde fait d'un `delete_tofu` masqué dont le `run` ne retourne pas une map une
@@ -251,6 +255,7 @@ Scenario: stage throw aborts with no delete-side marker
   Pas de test mappé.
 
 Tasks:
+  [x] #206 Appeler `pre_delete_backup`.
   [ ] Mapper les Scenarios sur /agent/tests/rhai_lifecycle.rs : aller au-delà de
       @service_delete_runs_without_error — ajouter des packages de fixture avec répertoires
       de catégories et stage modules mock pour épingler l'ordre des dix appels, les prédicats
